@@ -442,11 +442,6 @@ LEFT JOIN feedback fb ON fb.target_type = 'article' AND fb.target_id = a.id`
 
 const articleSelectSQL = `SELECT ` + articleColumns + articleJoins
 
-// rowScanner is implemented by pgx.Row and pgx.Rows.
-type rowScanner interface {
-	Scan(dest ...any) error
-}
-
 // articleScan holds the nullable columns that model.Article represents with
 // pointer fields.
 type articleScan struct {
