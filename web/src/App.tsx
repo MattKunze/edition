@@ -82,7 +82,7 @@ export default function App(): JSX.Element {
 
   if (!store.auth) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas text-sm text-muted">
+      <div className="edition-app-shell flex items-center justify-center bg-canvas safe-px-4 text-sm text-muted">
         Loading...
       </div>
     )
@@ -704,7 +704,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }
 
   return (
-    <div className="flex min-h-screen bg-canvas text-ink">
+    <div className="edition-app-shell edition-reader-shell flex bg-canvas text-ink">
       <Sidebar
         sidebar={store.sidebar}
         activeScope={store.scope}
@@ -725,7 +725,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 hidden min-h-[56px] items-center gap-2 border-b border-border bg-canvas/92 px-4 pt-[env(safe-area-inset-top)] backdrop-blur-xl md:flex lg:gap-3 lg:px-6">
+        <header className="edition-desktop-header sticky top-0 z-20 hidden min-h-[56px] items-center gap-2 border-b border-border bg-canvas/92 pt-[var(--safe-top)] pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] backdrop-blur-xl md:flex lg:gap-3 lg:pl-[calc(1.5rem+var(--safe-left))] lg:pr-[calc(1.5rem+var(--safe-right))]">
           <h1 className="min-w-0 truncate text-base font-semibold tracking-[-0.015em] text-ink">
             {title}
           </h1>
@@ -898,8 +898,11 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           </div>
         </header>
 
-        <header className="sticky top-0 z-20 border-b border-border bg-canvas/90 pt-[env(safe-area-inset-top)] backdrop-blur-xl md:hidden">
-          <div className="flex h-12 items-center gap-2 px-4">
+        <header className="edition-mobile-chrome sticky top-0 z-20 border-b border-border bg-canvas/90 pt-[var(--safe-top)] backdrop-blur-xl md:hidden">
+          <div
+            data-testid="mobile-header-row"
+            className="edition-mobile-header-row flex h-12 items-center gap-2 safe-px-4"
+          >
             {store.scope === 'all' && filter === 'unread' ? (
               <button
                 type="button"
@@ -955,12 +958,34 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 Chrono
               </button>
             </div>
+            <div
+              role="group"
+              aria-label="Read filter"
+              className="hidden shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80 sm:flex"
+            >
+              <button
+                type="button"
+                aria-pressed={filter === 'unread'}
+                onClick={() => store.setFilter('unread')}
+                className={compactSegmentClass(filter === 'unread')}
+              >
+                Unread
+              </button>
+              <button
+                type="button"
+                aria-pressed={filter === 'all'}
+                onClick={() => store.setFilter('all')}
+                className={compactSegmentClass(filter === 'all')}
+              >
+                All
+              </button>
+            </div>
           </div>
 
           {mobileSearchOpen || query.length > 0 ? (
             <div
               data-testid="mobile-search-bar"
-              className="flex flex-wrap items-center gap-2 border-t border-border-subtle px-4 py-2.5"
+              className="flex flex-wrap items-center gap-2 border-t border-border-subtle safe-px-4 py-2.5"
             >
               <div className="relative min-w-0 flex-1">
                 <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle" />
@@ -1006,7 +1031,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             </div>
           ) : null}
         </header>
-        <div className="border-b border-border bg-canvas md:hidden">
+        <div className="edition-mobile-chrome border-b border-border bg-canvas md:hidden">
           <TopicPills
             sidebar={store.sidebar}
             activeScope={store.scope}
@@ -1019,7 +1044,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           <div
             role="status"
             data-testid="offline-status-bar"
-            className="flex items-center justify-between gap-3 border-b border-border bg-surface px-4 py-1.5 text-[13px] text-muted md:px-6"
+            className="flex items-center justify-between gap-3 border-b border-border bg-surface safe-px-banner py-1.5 text-[13px] text-muted"
           >
             <span className="inline-flex min-w-0 items-center gap-2">
               {store.syncing ? (
@@ -1054,7 +1079,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         {store.error ? (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 border-b border-red-200 bg-red-50 px-6 py-2 text-sm text-red-700"
+            className="flex items-center justify-between gap-3 border-b border-red-200 bg-red-50 safe-px-banner py-2 text-sm text-red-700"
           >
             <span>{store.error}</span>
             <button
@@ -1070,7 +1095,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
 
         <main
           {...pullToRefresh.handlers}
-          className="flex-1 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8"
+          className="edition-main flex-1 pb-[calc(5.25rem+var(--safe-bottom))] md:pb-8"
         >
           {pullToRefresh.pullDistance > 0 || pullToRefresh.refreshing ? (
             <div
@@ -1132,7 +1157,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             }
           />
           {store.hasMore ? (
-            <div className="mx-auto max-w-[780px] border-t border-border px-4 py-6 sm:px-8">
+            <div className="mx-auto max-w-[780px] border-t border-border safe-px-stream py-6">
               <button
                 type="button"
                 onClick={() => void store.loadMore()}
@@ -1224,32 +1249,34 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       />
 
       {store.toast ? (
-        <div
-          role="status"
-          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg bg-ink px-4 py-2.5 text-[13px] text-white shadow-lg md:bottom-5"
-        >
-          <span>{store.toast.message}</span>
-          {store.toast.undo ? (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(4.75rem+var(--safe-bottom))] z-50 flex justify-center safe-px-4 md:bottom-[calc(1.25rem+var(--safe-bottom))]">
+          <div
+            role="status"
+            className="pointer-events-auto flex max-w-full items-center gap-3 rounded-lg bg-ink px-4 py-2.5 text-[13px] text-white shadow-lg"
+          >
+            <span>{store.toast.message}</span>
+            {store.toast.undo ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const undo = store.toast?.undo
+                  if (undo) void undo()
+                  store.dismissToast()
+                }}
+                className="font-medium text-blue-200 transition-colors hover:text-white"
+              >
+                Undo
+              </button>
+            ) : null}
             <button
               type="button"
-              onClick={() => {
-                const undo = store.toast?.undo
-                if (undo) void undo()
-                store.dismissToast()
-              }}
-              className="font-medium text-blue-200 transition-colors hover:text-white"
+              aria-label="Dismiss notification"
+              onClick={store.dismissToast}
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base leading-none text-zinc-400 transition-colors hover:text-white"
             >
-              Undo
+              ×
             </button>
-          ) : null}
-          <button
-            type="button"
-            aria-label="Dismiss notification"
-            onClick={store.dismissToast}
-            className="flex h-5 w-5 items-center justify-center rounded text-base leading-none text-zinc-400 transition-colors hover:text-white"
-          >
-            ×
-          </button>
+          </div>
         </div>
       ) : null}
     </div>

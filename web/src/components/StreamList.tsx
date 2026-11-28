@@ -77,7 +77,7 @@ export function StreamList({
     return (
       <div
         role="status"
-        className="mx-auto max-w-[780px] px-5 py-14 text-sm text-muted sm:px-8"
+        className="mx-auto max-w-[780px] safe-px-stream py-14 text-sm text-muted"
       >
         Loading...
       </div>
@@ -86,7 +86,7 @@ export function StreamList({
 
   if (!loading && items.length === 0) {
     return (
-      <div className="mx-auto max-w-[780px] px-5 py-14 text-sm text-muted sm:px-8">
+      <div className="mx-auto max-w-[780px] safe-px-stream py-14 text-sm text-muted">
         {emptyMessage ?? "You're all caught up."}
       </div>
     )
@@ -98,7 +98,8 @@ export function StreamList({
   return (
     <ul
       role="list"
-      className="mx-auto min-h-full max-w-[780px] divide-y divide-border bg-canvas px-4 py-2 sm:px-8"
+      data-testid="stream-list"
+      className="mx-auto min-h-full max-w-[780px] divide-y divide-border bg-canvas safe-px-stream py-2"
     >
       {items.map((item, index) => (
         <Fragment key={itemKey(item)}>

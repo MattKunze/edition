@@ -279,7 +279,7 @@ export function TopicManagerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-0 backdrop-blur-[2px] sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 safe-modal-backdrop backdrop-blur-[2px]"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
@@ -289,7 +289,7 @@ export function TopicManagerModal({
         role="dialog"
         aria-modal="true"
         aria-label="Manage topics"
-        className="flex h-full w-full flex-col overflow-hidden bg-canvas shadow-2xl sm:h-[86vh] sm:max-h-[780px] sm:max-w-2xl sm:rounded-xl sm:border sm:border-border"
+        className="flex h-full w-full flex-col overflow-hidden bg-canvas safe-modal-sheet shadow-2xl sm:h-[86dvh] sm:max-h-[780px] sm:max-w-2xl sm:rounded-xl sm:border sm:border-border"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3.5">

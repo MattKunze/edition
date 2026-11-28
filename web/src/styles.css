@@ -25,6 +25,13 @@
     "Newsreader", Georgia, Cambria, "Times New Roman", Times, serif;
 }
 
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+
 html,
 body,
 #root {
@@ -32,6 +39,148 @@ body,
   background-color: var(--color-canvas);
   color: var(--color-ink);
   overscroll-behavior-y: contain;
+}
+
+.edition-app-shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow-x: clip;
+}
+
+@layer utilities {
+  /* Physical 4-edge safe-area padding utilities (hardware cutouts stay physical in RTL). */
+  .safe-px-4 {
+    padding-left: calc(1rem + var(--safe-left));
+    padding-right: calc(1rem + var(--safe-right));
+  }
+
+  .safe-px-banner {
+    padding-left: calc(1rem + var(--safe-left));
+    padding-right: calc(1rem + var(--safe-right));
+  }
+
+  @media (min-width: 768px) {
+    .safe-px-banner {
+      padding-left: calc(1.5rem + var(--safe-left));
+      padding-right: calc(1.5rem + var(--safe-right));
+    }
+  }
+
+  .safe-px-2 {
+    padding-left: calc(0.5rem + var(--safe-left));
+    padding-right: calc(0.5rem + var(--safe-right));
+  }
+
+  .safe-px-stream {
+    padding-left: calc(1rem + var(--safe-left));
+    padding-right: calc(1rem + var(--safe-right));
+  }
+
+  @media (min-width: 640px) {
+    .safe-px-stream {
+      padding-left: calc(2rem + var(--safe-left));
+      padding-right: calc(2rem + var(--safe-right));
+    }
+  }
+
+  .safe-scroll-px-4 {
+    scroll-padding-left: calc(1rem + var(--safe-left));
+    scroll-padding-right: calc(1rem + var(--safe-right));
+  }
+
+  .safe-modal-centered {
+    padding-top: calc(1rem + var(--safe-top));
+    padding-right: calc(1rem + var(--safe-right));
+    padding-bottom: calc(1rem + var(--safe-bottom));
+    padding-left: calc(1rem + var(--safe-left));
+  }
+
+  .safe-modal-top-offset {
+    padding-top: calc(5rem + var(--safe-top));
+    padding-right: calc(1rem + var(--safe-right));
+    padding-bottom: calc(1rem + var(--safe-bottom));
+    padding-left: calc(1rem + var(--safe-left));
+  }
+
+  .safe-modal-backdrop {
+    padding: 0;
+  }
+
+  .safe-modal-sheet {
+    padding-top: var(--safe-top);
+    padding-right: var(--safe-right);
+    padding-bottom: var(--safe-bottom);
+    padding-left: var(--safe-left);
+  }
+
+  @media (min-width: 640px) {
+    .safe-modal-backdrop {
+      padding-top: calc(1.25rem + var(--safe-top));
+      padding-right: calc(1.25rem + var(--safe-right));
+      padding-bottom: calc(1.25rem + var(--safe-bottom));
+      padding-left: calc(1.25rem + var(--safe-left));
+    }
+
+    .safe-modal-sheet {
+      padding: 0;
+    }
+  }
+}
+
+/* Compact top and bottom mobile chrome on short landscape viewports (e.g. Duo outer landscape 594x368 svh). */
+@media (max-height: 460px) and (max-width: 767px) {
+  .edition-mobile-header-row {
+    height: 2.5rem;
+  }
+
+  .edition-topic-pill {
+    padding-top: 0.375rem;
+    padding-bottom: 0.375rem;
+  }
+
+  .edition-mobile-tab {
+    min-height: 2.375rem;
+    flex-direction: row;
+    gap: 0.375rem;
+  }
+
+  .edition-main {
+    padding-bottom: calc(3.75rem + var(--safe-bottom));
+  }
+}
+
+/* Progressive enhancement: hinge-aligned two-pane layout in iPhone Duo book pose when enabled. */
+@media (horizontal-viewport-segments: 2) {
+  .edition-reader-shell {
+    display: grid;
+    grid-template-columns:
+      env(viewport-segment-width 0 0)
+      env(viewport-segment-width 1 0);
+    column-gap: calc(
+      env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0)
+    );
+  }
+
+  .edition-reader-shell [data-testid="sidebar"] {
+    position: sticky;
+    top: 0;
+    width: auto;
+    height: 100dvh;
+    transform: none;
+  }
+
+  .edition-reader-shell .edition-desktop-header {
+    display: flex;
+  }
+
+  .edition-reader-shell .edition-mobile-chrome,
+  .edition-reader-shell [data-testid="mobile-tab-bar"] {
+    display: none;
+  }
+
+  .edition-reader-shell .edition-main {
+    padding-bottom: calc(2rem + var(--safe-bottom));
+  }
 }
 
 button,

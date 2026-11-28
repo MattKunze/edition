@@ -8,7 +8,7 @@ export interface TopicPillsProps {
 }
 
 const tabBase =
-  'shrink-0 border-b-2 px-1 py-2.5 text-[13px] transition-colors duration-150 focus:outline-none focus-visible:rounded-sm focus-visible:text-cobalt focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cobalt'
+  'edition-topic-pill shrink-0 border-b-2 px-1 py-2.5 text-[13px] transition-colors duration-150 focus:outline-none focus-visible:rounded-sm focus-visible:text-cobalt focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cobalt'
 const tabActive = 'border-cobalt font-medium text-ink'
 const tabIdle = 'border-transparent text-muted hover:text-ink'
 
@@ -33,7 +33,7 @@ export function TopicPills({
     <nav
       data-testid="topic-pills"
       aria-label="Topics"
-      className="no-scrollbar flex gap-2 overflow-x-auto whitespace-nowrap px-4"
+      className="no-scrollbar flex gap-2 overflow-x-auto whitespace-nowrap safe-px-4 safe-scroll-px-4"
     >
       <button
         type="button"

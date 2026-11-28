@@ -15,7 +15,7 @@ export interface MobileTabBarProps {
 }
 
 function tabClass(active: boolean): string {
-  return `flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg py-1 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-cobalt ${
+  return `edition-mobile-tab flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg py-1 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-cobalt ${
     active ? 'text-cobalt' : 'text-muted hover:text-ink'
   }`
 }
@@ -38,7 +38,7 @@ export function MobileTabBar({
     <nav
       aria-label="Mobile navigation"
       data-testid="mobile-tab-bar"
-      className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-canvas/92 px-2 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl md:hidden"
+      className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-canvas/92 safe-px-2 pt-1 pb-[max(0.25rem,var(--safe-bottom))] backdrop-blur-xl md:hidden"
     >
       <div className="mx-auto flex max-w-md items-center justify-around gap-1">
         <button

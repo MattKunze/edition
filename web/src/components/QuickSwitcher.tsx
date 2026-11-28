@@ -154,7 +154,7 @@ export function QuickSwitcher({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-ink/35 p-4 pt-20 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-ink/35 safe-modal-top-offset backdrop-blur-[2px]"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}

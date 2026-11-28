@@ -820,4 +820,14 @@ describe('App', () => {
     fireEvent.click(within(tabBar).getByRole('button', { name: 'Library' }))
     expect(screen.getByRole('button', { name: 'Close sidebar' })).toBeInTheDocument()
   })
+
+  it('TestFourEdgeSafeAreaLayoutClassesAreWiredAcrossMobileSurfaces', async () => {
+    await renderLoadedApp()
+
+    expect(screen.getByTestId('mobile-header-row')).toHaveClass('safe-px-4')
+    expect(screen.getByTestId('topic-pills')).toHaveClass('safe-px-4', 'safe-scroll-px-4')
+    expect(screen.getByTestId('mobile-tab-bar')).toHaveClass('safe-px-2')
+    expect(screen.getByTestId('stream-list')).toHaveClass('safe-px-stream')
+    expect(screen.getByTestId('sidebar')).toHaveClass('pl-[var(--safe-left)]')
+  })
 })

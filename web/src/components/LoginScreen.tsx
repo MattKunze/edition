@@ -26,7 +26,7 @@ export function LoginScreen({ onLogin, error }: LoginScreenProps): JSX.Element {
   const message = failed ? 'Incorrect password.' : (error ?? null)
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-canvas px-4 text-ink">
+    <div className="edition-app-shell flex items-center justify-center bg-canvas safe-px-4 pt-[var(--safe-top)] pb-[var(--safe-bottom)] text-ink">
       <form onSubmit={handleSubmit} className="w-full max-w-sm">
         <h1 className="font-serif text-[32px] font-semibold leading-none tracking-[-0.03em] text-ink">
           Edition
