@@ -440,14 +440,14 @@ export function FeedManagerModal({
           ) : null}
 
           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-stone-500">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-medium text-stone-600">OPML:</span>
               <input
                 type="file"
                 aria-label="OPML file"
                 accept=".opml,.xml,text/xml,application/xml"
                 onChange={handleImport}
-                className="max-w-[200px] text-xs text-stone-600 file:mr-2 file:rounded file:border file:border-stone-300 file:bg-white file:px-2 file:py-0.5 file:text-xs file:font-medium file:text-stone-700 hover:file:bg-stone-100"
+                className="max-w-[165px] text-xs text-stone-600 file:mr-2 file:rounded file:border file:border-stone-300 file:bg-white file:px-2 file:py-0.5 file:text-xs file:font-medium file:text-stone-700 hover:file:bg-stone-100"
               />
               <a
                 href={exportOPMLUrl ?? '/api/feeds/opml'}
