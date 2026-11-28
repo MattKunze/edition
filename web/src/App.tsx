@@ -1031,7 +1031,10 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             </div>
           ) : null}
         </header>
-        <div className="edition-mobile-chrome border-b border-border bg-canvas md:hidden">
+        <div
+          data-testid="topic-pills-shell"
+          className="edition-mobile-chrome border-b border-border bg-canvas pr-[var(--safe-right)] pl-[var(--safe-left)] md:hidden"
+        >
           <TopicPills
             sidebar={store.sidebar}
             activeScope={store.scope}

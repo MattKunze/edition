@@ -33,7 +33,7 @@ export function TopicPills({
     <nav
       data-testid="topic-pills"
       aria-label="Topics"
-      className="no-scrollbar flex gap-2 overflow-x-auto whitespace-nowrap safe-px-4 safe-scroll-px-4"
+      className="no-scrollbar flex gap-2 overflow-x-auto whitespace-nowrap px-4 scroll-px-4"
     >
       <button
         type="button"

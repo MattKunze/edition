@@ -825,7 +825,10 @@ describe('App', () => {
     await renderLoadedApp()
 
     expect(screen.getByTestId('mobile-header-row')).toHaveClass('safe-px-4')
-    expect(screen.getByTestId('topic-pills')).toHaveClass('safe-px-4', 'safe-scroll-px-4')
+    expect(screen.getByTestId('topic-pills-shell')).toHaveClass(
+      'pr-[var(--safe-right)]',
+      'pl-[var(--safe-left)]',
+    )
     expect(screen.getByTestId('mobile-tab-bar')).toHaveClass('safe-px-2')
     expect(screen.getByTestId('stream-list')).toHaveClass('safe-px-stream')
     expect(screen.getByTestId('sidebar')).toHaveClass('pl-[var(--safe-left)]')
