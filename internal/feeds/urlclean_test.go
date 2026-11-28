@@ -1,0 +1,120 @@
+package feeds
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestCanonicalizeURL(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "strips tracking params fragment and normalizes host and trailing slash",
+			raw:  "HTTPS://Example.COM/Foo/?utm_source=newsletter&utm_medium=email&fbclid=abc&gclid=def&ref=home#section-2",
+			want: "https://example.com/Foo",
+		},
+		{
+			name: "strips the remaining tracking params",
+			raw:  "https://example.com/story?mc_cid=1&mc_eid=2&ref_src=3&igshid=4&si=5&utm_campaign=x",
+			want: "https://example.com/story",
+		},
+		{
+			name: "keeps meaningful params and sorts them by key",
+			raw:  "https://example.com/Path/?v=1&p=123&utm_term=x",
+			want: "https://example.com/Path?p=123&v=1",
+		},
+		{
+			name: "preserves repeated values in order",
+			raw:  "https://example.com/feed?b=2&a=1&a=2",
+			want: "https://example.com/feed?a=1&a=2&b=2",
+		},
+		{
+			name: "preserves root path",
+			raw:  "https://Example.com/",
+			want: "https://example.com/",
+		},
+		{
+			name: "returns parse error input unchanged",
+			raw:  "://not a url",
+			want: "://not a url",
+		},
+		{
+			name: "returns relative input unchanged",
+			raw:  "/only/a/path?utm_source=x",
+			want: "/only/a/path?utm_source=x",
+		},
+		{
+			name: "strips default http port",
+			raw:  "http://Example.com:80/Path/",
+			want: "http://example.com/Path",
+		},
+		{
+			name: "strips default https port",
+			raw:  "https://Example.com:443/Path/",
+			want: "https://example.com/Path",
+		},
+		{
+			name: "keeps non-default port",
+			raw:  "https://example.com:8443/Path/",
+			want: "https://example.com:8443/Path",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CanonicalizeURL(tc.raw); got != tc.want {
+				t.Fatalf("CanonicalizeURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExtractLinkedURLs(t *testing.T) {
+	t.Run("extracts external links, resolves, filters, canonicalizes, and dedupes", func(t *testing.T) {
+		articleURL := "https://news.example.com/post/1"
+		body := `<html><body>
+			<a href="//cdn.example.net/protocol-relative/">protocol relative</a>
+			<a href="https://news.example.com/post/1">self</a>
+			<a href="/post/1/related">same host relative</a>
+			<a href="https://twitter.com/intent/tweet?url=https%3A%2F%2Fnews.example.com">tweet</a>
+			<a href="https://x.com/intent/post?text=hello">x post</a>
+			<a href="https://facebook.com/sharer/sharer.php?u=https%3A%2F%2Fnews.example.com">share</a>
+			<a href="https://other.example.org/photo.PNG">photo</a>
+			<a href="https://other.example.org/clip.mp4">clip</a>
+			<a href="https://other.example.org/story/?utm_source=newsletter">story</a>
+			<a href="https://other.example.org/story/#comments">story duplicate</a>
+			<a href="javascript:void(0)">js</a>
+			<a href="mailto:hi@example.com">mail</a>
+			<a href="#top">fragment</a>
+			<a href="">empty</a>
+			<a>missing href</a>
+		</body></html>`
+		want := []string{
+			"https://cdn.example.net/protocol-relative",
+			"https://other.example.org/story",
+		}
+
+		if got := ExtractLinkedURLs(articleURL, body); !reflect.DeepEqual(got, want) {
+			t.Fatalf("ExtractLinkedURLs() = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("returns empty slice when there are no links", func(t *testing.T) {
+		got := ExtractLinkedURLs("https://example.com/post", "<p>No links here</p>")
+		if got == nil || len(got) != 0 {
+			t.Fatalf("ExtractLinkedURLs() = %#v, want an empty non-nil slice", got)
+		}
+	})
+
+	t.Run("does not treat a www subdomain as the same host", func(t *testing.T) {
+		body := `<a href="https://example.com/story">external</a>`
+		want := []string{"https://example.com/story"}
+
+		if got := ExtractLinkedURLs("https://www.example.com/post", body); !reflect.DeepEqual(got, want) {
+			t.Fatalf("ExtractLinkedURLs() = %#v, want %#v", got, want)
+		}
+	})
+}
