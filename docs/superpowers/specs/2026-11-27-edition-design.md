@@ -2,7 +2,7 @@
 
 **Project:** Edition (`github.com/obra/edition`)
 **Date:** 2026-11-27
-**Status:** Draft (pending review and approval)
+**Status:** Approved (2026-11-28)
 
 ## 1. Intent and Why
 
