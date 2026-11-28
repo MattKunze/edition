@@ -332,6 +332,35 @@ func TestFeedValidationAndCategoryUpdate(t *testing.T) {
 	}
 }
 
+// TestCreateFeedRejectsNonHTTPURLs proves feed subscriptions only accept
+// absolute http and https URLs.
+func TestCreateFeedRejectsNonHTTPURLs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	pool := db.NewTestPool(t)
+	svc := service.NewFeedService(pool, nil, nil, nil)
+
+	for _, rawURL := range []string{
+		"javascript:alert(1)",
+		"data:text/html,hi",
+		"ftp://example.com/feed",
+		"example.com/feed",
+	} {
+		if _, err := svc.CreateFeed(ctx, rawURL, "Unsafe", nil); !errors.Is(err, service.ErrInvalidInput) {
+			t.Errorf("CreateFeed(%q) error = %v, want ErrInvalidInput", rawURL, err)
+		}
+	}
+
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM feeds`).Scan(&count); err != nil {
+		t.Fatalf("count feeds: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("feed count after rejected creates = %d, want 0", count)
+	}
+}
+
 func TestDiscoverAndOPMLDelegation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

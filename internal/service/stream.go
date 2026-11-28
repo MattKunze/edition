@@ -261,6 +261,11 @@ func (s *StreamService) GetStream(ctx context.Context, q model.StreamQuery) (*mo
 	if err != nil {
 		return nil, err
 	}
+	// Feed and saved chrono streams are one flat ordered list, so SQL applies
+	// the cursor offset and limit instead of loading every match.
+	if q.Sort == "chrono" && (q.Scope == "feed" || q.Scope == "saved") {
+		return s.getChronoArticlePage(ctx, q, limit, offset)
+	}
 
 	entries := make([]streamEntry, 0)
 	switch q.Scope {
@@ -269,14 +274,14 @@ func (s *StreamService) GetStream(ctx context.Context, q model.StreamQuery) (*mo
 		if err != nil {
 			return nil, err
 		}
-		articleEntries, err := s.loadArticleEntries(ctx, q)
+		articleEntries, err := s.loadArticleEntries(ctx, q, limit, offset)
 		if err != nil {
 			return nil, err
 		}
 		entries = append(entries, clusterEntries...)
 		entries = append(entries, articleEntries...)
 	case "feed", "saved":
-		articleEntries, err := s.loadArticleEntries(ctx, q)
+		articleEntries, err := s.loadArticleEntries(ctx, q, limit, offset)
 		if err != nil {
 			return nil, err
 		}
@@ -327,6 +332,25 @@ func (s *StreamService) GetStream(ctx context.Context, q model.StreamQuery) (*mo
 		page.NextCursor = encodeStreamCursor(end)
 	}
 	return page, nil
+}
+
+// streamCandidateMinimum is the smallest recency window a ranked or mixed
+// stream scan reads.
+const streamCandidateMinimum = 2000
+
+// streamCandidateSlack pads a ranked scan so in-memory ranking still has
+// candidates to promote past the requested page.
+const streamCandidateSlack = 200
+
+// streamCandidateLimit bounds how many lightweight article rows a ranked or
+// mixed stream scan reads. The page itself needs at most limit rows, and the
+// scan keeps a generous recency window rather than the whole archive.
+func streamCandidateLimit(offset, limit int) int {
+	rows := offset + limit*4 + streamCandidateSlack
+	if rows < streamCandidateMinimum {
+		return streamCandidateMinimum
+	}
+	return rows
 }
 
 // rankScore clamps affinity to [-1, 1] and combines it with recency and feed
@@ -442,6 +466,18 @@ LEFT JOIN feedback fb ON fb.target_type = 'article' AND fb.target_id = a.id`
 
 const articleSelectSQL = `SELECT ` + articleColumns + articleJoins
 
+// streamArticleColumns is the lightweight projection behind stream rows. The
+// full body is fetched on demand by GetArticle, so listing never loads whole
+// HTML and text columns; only a bounded snippet rides along.
+const streamArticleColumns = `a.id, a.feed_id, f.title, a.guid, a.url, COALESCE(a.canonical_url, ''),
+	a.linked_urls, a.title, COALESCE(a.author, ''),
+	LEFT(COALESCE(NULLIF(a.content_text, ''), a.extracted_text, ''), 300),
+	a.published_at, a.fetched_at, a.is_read, a.read_at, a.is_saved, a.saved_at,
+	a.state_updated_at, a.freshrss_id,
+	COALESCE(fb.value, 0)::int,
+	COALESCE(fb.value::real, s.affinity_score, 0)::float8,
+	COALESCE(s.is_dimmed, false) OR COALESCE(fb.value = -1, false)`
+
 // articleScan holds the nullable columns that model.Article represents with
 // pointer fields.
 type articleScan struct {
@@ -488,11 +524,42 @@ func scanArticle(row rowScanner) (model.Article, error) {
 	return scan.articleValue(), nil
 }
 
-// loadArticleEntries loads the flat article items for a stream: unclustered
-// articles in the all/topic scopes, and every article in the feed/saved
-// scopes.
-func (s *StreamService) loadArticleEntries(ctx context.Context, q model.StreamQuery) ([]streamEntry, error) {
-	builder := &statementBuilder{}
+// streamArticleScan holds the columns streamArticleColumns selects.
+type streamArticleScan struct {
+	article    model.Article
+	snippet    string
+	readAt     *time.Time
+	savedAt    *time.Time
+	freshrssID *int64
+	feedback   int
+	affinity   float64
+}
+
+func (a *streamArticleScan) dests() []any {
+	return []any{
+		&a.article.ID, &a.article.FeedID, &a.article.FeedTitle, &a.article.GUID,
+		&a.article.URL, &a.article.CanonicalURL, &a.article.LinkedURLs,
+		&a.article.Title, &a.article.Author, &a.snippet,
+		&a.article.PublishedAt, &a.article.FetchedAt, &a.article.IsRead,
+		&a.readAt, &a.article.IsSaved, &a.savedAt, &a.article.StateUpdatedAt,
+		&a.freshrssID, &a.feedback, &a.affinity, &a.article.IsDimmed,
+	}
+}
+
+func (a *streamArticleScan) articleValue() model.Article {
+	article := a.article
+	article.ReadAt = a.readAt
+	article.SavedAt = a.savedAt
+	article.FreshRSSID = a.freshrssID
+	article.FeedbackValue = int16(a.feedback)
+	article.AffinityScore = float32(a.affinity)
+	article.Snippet = a.snippet
+	return article
+}
+
+// articleConditions builds the WHERE conditions and arguments shared by the
+// flat-article stream queries.
+func articleConditions(builder *statementBuilder, q model.StreamQuery) []string {
 	conditions := make([]string, 0, 5)
 	switch q.Scope {
 	case "all", "topic":
@@ -514,9 +581,76 @@ func (s *StreamService) loadArticleEntries(ctx context.Context, q model.StreamQu
 		conditions = append(conditions,
 			"a.search_tsv @@ websearch_to_tsquery('english', "+builder.arg(q.Query)+")")
 	}
+	return conditions
+}
 
-	sql := articleSelectSQL + "\nWHERE " + strings.Join(conditions, "\n  AND ")
-	rows, err := s.pool.Query(ctx, sql, builder.args...)
+// loadArticleEntries loads the flat article items for a stream: unclustered
+// articles in the all/topic scopes, and every article in the feed/saved
+// scopes. The scan is bounded by streamCandidateLimit so a large archive never
+// streams whole tables into memory.
+func (s *StreamService) loadArticleEntries(ctx context.Context, q model.StreamQuery, limit, offset int) ([]streamEntry, error) {
+	builder := &statementBuilder{}
+	conditions := articleConditions(builder, q)
+	sql := `SELECT ` + streamArticleColumns + articleJoins +
+		"\nWHERE " + strings.Join(conditions, "\n  AND ") +
+		"\nORDER BY a.published_at DESC, a.id DESC" +
+		"\nLIMIT " + builder.arg(streamCandidateLimit(offset, limit))
+	return s.scanStreamArticles(ctx, sql, builder.args)
+}
+
+// getChronoArticlePage returns one SQL-paginated page of a flat chronological
+// feed or saved stream.
+func (s *StreamService) getChronoArticlePage(ctx context.Context, q model.StreamQuery, limit, offset int) (*model.StreamPage, error) {
+	entries, hasMore, err := s.loadChronoArticlePage(ctx, q, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	page := &model.StreamPage{Items: make([]model.StreamItem, 0, len(entries))}
+	for i := range entries {
+		entries[i].item.RankScore = rankScore(
+			entries[i].item.AffinityScore,
+			entries[i].publishedAt,
+			entries[i].item.DistinctFeedCount,
+			now,
+		)
+		page.Items = append(page.Items, entries[i].item)
+	}
+	if hasMore {
+		page.HasMore = true
+		page.NextCursor = encodeStreamCursor(offset + len(page.Items))
+	}
+	return page, nil
+}
+
+// loadChronoArticlePage loads one SQL-paginated page of a flat chronological
+// feed or saved stream. The limit+1 row reveals whether another page exists.
+func (s *StreamService) loadChronoArticlePage(ctx context.Context, q model.StreamQuery, limit, offset int) ([]streamEntry, bool, error) {
+	builder := &statementBuilder{}
+	conditions := articleConditions(builder, q)
+	orderBy := "a.published_at DESC, a.id ASC"
+	if q.Scope == "saved" {
+		orderBy = "a.saved_at DESC NULLS LAST, a.id DESC"
+	}
+	sql := `SELECT ` + streamArticleColumns + articleJoins +
+		"\nWHERE " + strings.Join(conditions, "\n  AND ") +
+		"\nORDER BY " + orderBy +
+		"\nLIMIT " + builder.arg(limit+1) +
+		"\nOFFSET " + builder.arg(offset)
+	entries, err := s.scanStreamArticles(ctx, sql, builder.args)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(entries) > limit {
+		return entries[:limit], true, nil
+	}
+	return entries, false, nil
+}
+
+// scanStreamArticles runs a lightweight article query and assembles the
+// stream entries, loading topic badges for only the rows it scanned.
+func (s *StreamService) scanStreamArticles(ctx context.Context, sql string, args []any) ([]streamEntry, error) {
+	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query stream articles: %w", err)
 	}
@@ -525,10 +659,11 @@ func (s *StreamService) loadArticleEntries(ctx context.Context, q model.StreamQu
 	articles := make([]model.Article, 0)
 	articleIDs := make([]int64, 0)
 	for rows.Next() {
-		article, err := scanArticle(rows)
-		if err != nil {
+		var scan streamArticleScan
+		if err := rows.Scan(scan.dests()...); err != nil {
 			return nil, fmt.Errorf("scan stream article: %w", err)
 		}
+		article := scan.articleValue()
 		articles = append(articles, article)
 		articleIDs = append(articleIDs, article.ID)
 	}
@@ -562,6 +697,7 @@ func articleStreamItem(article model.Article) model.StreamItem {
 		FeedTitle:         article.FeedTitle,
 		URL:               article.URL,
 		Author:            article.Author,
+		Snippet:           article.Snippet,
 		IsRead:            article.IsRead,
 		IsSaved:           article.IsSaved,
 		IsDimmed:          article.IsDimmed,

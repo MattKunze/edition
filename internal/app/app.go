@@ -265,13 +265,16 @@ func (a *App) registerHandlers() {
 		if err := a.Hydrator.HydrateArticle(ctx, p.ArticleID); err != nil {
 			return fmt.Errorf("hydrate article %d: %w", p.ArticleID, err)
 		}
+		if !a.aiReady {
+			return nil
+		}
 		if err := a.Queue.Enqueue(ctx, jobs.KindEmbed, fmt.Sprintf("embed:%d", p.ArticleID), p); err != nil {
 			return fmt.Errorf("enqueue embed for article %d: %w", p.ArticleID, err)
 		}
 		return nil
 	})
 
-	a.Queue.Register(jobs.KindEmbed, func(ctx context.Context, payload []byte) error {
+	a.registerAIHandler(jobs.KindEmbed, func(ctx context.Context, payload []byte) error {
 		var p articlePayload
 		if err := decodeJobPayload(payload, &p); err != nil {
 			return err
@@ -282,7 +285,7 @@ func (a *App) registerHandlers() {
 		return nil
 	})
 
-	a.Queue.Register(jobs.KindStoryCluster, func(ctx context.Context, payload []byte) error {
+	a.registerAIHandler(jobs.KindStoryCluster, func(ctx context.Context, payload []byte) error {
 		var p articlePayload
 		if err := decodeJobPayload(payload, &p); err != nil {
 			return err
@@ -296,7 +299,7 @@ func (a *App) registerHandlers() {
 		return nil
 	})
 
-	a.Queue.Register(jobs.KindClusterOverview, func(ctx context.Context, payload []byte) error {
+	a.registerAIHandler(jobs.KindClusterOverview, func(ctx context.Context, payload []byte) error {
 		var p clusterPayload
 		if err := decodeJobPayload(payload, &p); err != nil {
 			return err
@@ -307,7 +310,7 @@ func (a *App) registerHandlers() {
 		return nil
 	})
 
-	a.Queue.Register(jobs.KindTopicAssign, func(ctx context.Context, payload []byte) error {
+	a.registerAIHandler(jobs.KindTopicAssign, func(ctx context.Context, payload []byte) error {
 		var p articlePayload
 		if err := decodeJobPayload(payload, &p); err != nil {
 			return err
@@ -321,7 +324,7 @@ func (a *App) registerHandlers() {
 		return nil
 	})
 
-	a.Queue.Register(jobs.KindTopicDiscover, func(ctx context.Context, payload []byte) error {
+	a.registerAIHandler(jobs.KindTopicDiscover, func(ctx context.Context, payload []byte) error {
 		var p topicDiscoverPayload
 		if err := decodeJobPayload(payload, &p); err != nil {
 			return err
@@ -347,6 +350,18 @@ func (a *App) registerHandlers() {
 	})
 }
 
+// registerAIHandler installs an AI-backed handler that no-ops when the app has
+// no LunaRoute credentials. Jobs left over from an import or from a server
+// that previously had a key then finish cleanly instead of dead-lettering.
+func (a *App) registerAIHandler(kind string, fn func(ctx context.Context, payload []byte) error) {
+	a.Queue.Register(kind, func(ctx context.Context, payload []byte) error {
+		if !a.aiReady {
+			return nil
+		}
+		return fn(ctx, payload)
+	})
+}
+
 // rankRefreshDedupeKey buckets background rank_refresh jobs into 30-second
 // windows so bursty clustering/topic batches do not queue hundreds of duplicate
 // full-window recomputations.
@@ -362,9 +377,9 @@ func decodeJobPayload(payload []byte, dst any) error {
 	return nil
 }
 
-// RunServer starts the feed poller, AI job workers, periodic topic discovery,
-// and the HTTP server. It returns when ctx is canceled or the server stops
-// with an error, after a graceful shutdown.
+// RunServer starts the feed poller, job workers, periodic topic discovery when
+// AI is configured, and the HTTP server. It returns when ctx is canceled or
+// the server stops with an error, after a graceful shutdown.
 func (a *App) RunServer(ctx context.Context) error {
 	if a.ownsPool {
 		defer a.Pool.Close()
@@ -383,16 +398,16 @@ func (a *App) RunServer(ctx context.Context) error {
 		}
 	}()
 
-	if a.aiReady {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := a.Queue.Run(ctx, queueWorkers); err != nil {
-				slog.Error("job queue stopped", "error", err)
-			}
-		}()
-	} else {
-		slog.Warn("AI workers are idle: set LUNAROUTE_API_KEY to run embedding, clustering, and topic jobs")
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if err := a.Queue.Run(ctx, queueWorkers); err != nil {
+			slog.Error("job queue stopped", "error", err)
+		}
+	}()
+
+	if !a.aiReady {
+		slog.Warn("AI jobs are disabled: set LUNAROUTE_API_KEY to run embedding, clustering, and topic jobs")
 	}
 
 	if a.aiReady {
@@ -403,7 +418,11 @@ func (a *App) RunServer(ctx context.Context) error {
 		}()
 	}
 
-	server := &http.Server{Addr: a.Cfg.Addr, Handler: a.Handler}
+	server := &http.Server{
+		Addr:              a.Cfg.Addr,
+		Handler:           a.Handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	serverErr := make(chan error, 1)
 	go func() {
 		serverErr <- server.ListenAndServe()

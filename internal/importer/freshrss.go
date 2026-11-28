@@ -285,9 +285,9 @@ func stageRow(entry freshRSSEntry, feedID int64, feedURL string) []any {
 		title = "(untitled)"
 	}
 	contentHTML, contentText := feeds.SanitizeHTML(entry.content.String)
-	entryURL := entry.link.String
+	entryURL := feeds.SafeHTTPURL(entry.link.String)
 	if entryURL == "" {
-		entryURL = feedURL
+		entryURL = feeds.SafeHTTPURL(feedURL)
 	}
 
 	guid := entry.guid.String

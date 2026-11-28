@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/obra/edition/internal/feeds"
 	"github.com/obra/edition/internal/model"
 )
 
@@ -123,7 +124,7 @@ func (s *FeedService) DiscoverFeeds(ctx context.Context, rawURL string) ([]model
 // poller is configured.
 func (s *FeedService) CreateFeed(ctx context.Context, url string, title string, categoryID *int64) (*model.Feed, error) {
 	url = strings.TrimSpace(url)
-	if url == "" {
+	if url == "" || feeds.SafeHTTPURL(url) == "" {
 		return nil, ErrInvalidInput
 	}
 	title = strings.TrimSpace(title)
