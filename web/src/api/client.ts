@@ -1,0 +1,276 @@
+import type {
+  Article,
+  AuthStatus,
+  BulkReadResult,
+  Category,
+  DiscoveredFeed,
+  FeedbackResponse,
+  HealthStatus,
+  MarkAllReadResponse,
+  ReadStateResult,
+  SaveResult,
+  SidebarData,
+  SidebarFeed,
+  StreamFilter,
+  StreamItem,
+  StreamPage,
+  StreamScope,
+  StreamSort,
+} from './types'
+
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+async function errorMessage(response: Response): Promise<string> {
+  try {
+    const body: unknown = await response.json()
+    if (body !== null && typeof body === 'object' && 'error' in body) {
+      const value = (body as { error: unknown }).error
+      if (typeof value === 'string' && value.length > 0) {
+        return value
+      }
+    }
+  } catch {
+    // Body was not JSON; fall through to the status fallback.
+  }
+  return `HTTP ${response.status}`
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(path, { credentials: 'same-origin', ...init })
+  if (!response.ok) {
+    throw new ApiError(response.status, await errorMessage(response))
+  }
+  if (response.status === 204) {
+    return undefined as T
+  }
+  return (await response.json()) as T
+}
+
+function jsonRequest<T>(path: string, method: string, body: unknown): Promise<T> {
+  return request<T>(path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+function arrayOrEmpty<T>(value: T[] | null | undefined): T[] {
+  return Array.isArray(value) ? value : []
+}
+
+function normalizeStreamItem(item: StreamItem): StreamItem {
+  return {
+    ...item,
+    articles: arrayOrEmpty(item.articles),
+    topics: arrayOrEmpty(item.topics),
+  }
+}
+
+function unwrapFeed(
+  data: SidebarFeed | SidebarFeed[] | { feed?: SidebarFeed | null },
+): SidebarFeed {
+  if (Array.isArray(data)) {
+    const feed = data[0]
+    if (!feed) {
+      throw new ApiError(502, 'Feed response was empty')
+    }
+    return feed
+  }
+  if ('feed' in data) {
+    if (data.feed) {
+      return data.feed
+    }
+    throw new ApiError(502, 'Feed response was empty')
+  }
+  return data as SidebarFeed
+}
+
+export interface StreamQuery {
+  scope: StreamScope
+  id?: number | null
+  sort?: StreamSort
+  filter?: StreamFilter
+  q?: string
+  cursor?: string
+  limit?: number
+}
+
+export interface FeedCreateInput {
+  url: string
+  title?: string
+  category_id?: number | null
+}
+
+export interface FeedPatch {
+  title?: string
+  paused?: boolean
+  category_id?: number | null
+}
+
+export const apiClient = {
+  getAuthStatus(): Promise<AuthStatus> {
+    return request<AuthStatus>('/api/auth/status')
+  },
+
+  login(password: string): Promise<AuthStatus> {
+    return jsonRequest<AuthStatus>('/api/auth/login', 'POST', { password })
+  },
+
+  logout(): Promise<void> {
+    return request<void>('/api/auth/logout', { method: 'POST' })
+  },
+
+  async getSidebar(): Promise<SidebarData> {
+    const data = await request<SidebarData>('/api/sidebar')
+    return {
+      ...data,
+      topics: arrayOrEmpty(data.topics),
+      feeds: arrayOrEmpty(data.feeds),
+      categories: arrayOrEmpty(data.categories),
+    }
+  },
+
+  async getStream(query: StreamQuery): Promise<StreamPage> {
+    const params = new URLSearchParams()
+    params.set('scope', query.scope)
+    if (query.id !== undefined && query.id !== null) {
+      params.set('id', String(query.id))
+    }
+    if (query.sort !== undefined) {
+      params.set('sort', query.sort)
+    }
+    if (query.filter !== undefined) {
+      params.set('filter', query.filter)
+    }
+    if (query.q !== undefined) {
+      params.set('q', query.q)
+    }
+    if (query.cursor !== undefined) {
+      params.set('cursor', query.cursor)
+    }
+    if (query.limit !== undefined) {
+      params.set('limit', String(query.limit))
+    }
+    const page = await request<StreamPage>(`/api/stream?${params.toString()}`)
+    return {
+      items: arrayOrEmpty(page.items).map(normalizeStreamItem),
+      next_cursor: page.next_cursor ?? undefined,
+      has_more: Boolean(page.has_more),
+    }
+  },
+
+  getArticle(id: number): Promise<Article> {
+    return request<Article>(`/api/articles/${id}`)
+  },
+
+  setArticleRead(id: number, isRead: boolean): Promise<ReadStateResult> {
+    return jsonRequest<ReadStateResult>(`/api/articles/${id}/read`, 'POST', {
+      is_read: isRead,
+    })
+  },
+
+  setClusterRead(id: number, isRead: boolean): Promise<ReadStateResult> {
+    return jsonRequest<ReadStateResult>(`/api/clusters/${id}/read`, 'POST', {
+      is_read: isRead,
+    })
+  },
+
+  markAllRead(payload: {
+    scope: StreamScope
+    id?: number | null
+    before_timestamp: string
+  }): Promise<MarkAllReadResponse> {
+    return jsonRequest<MarkAllReadResponse>('/api/stream/mark-all-read', 'POST', payload)
+  },
+
+  setArticlesRead(articleIds: number[], isRead: boolean): Promise<BulkReadResult> {
+    return jsonRequest<BulkReadResult>('/api/articles/read-bulk', 'POST', {
+      article_ids: articleIds,
+      is_read: isRead,
+    })
+  },
+
+  setArticleSaved(id: number, isSaved: boolean): Promise<SaveResult> {
+    return jsonRequest<SaveResult>(`/api/articles/${id}/save`, 'POST', {
+      is_saved: isSaved,
+    })
+  },
+
+  setFeedback(
+    targetType: 'article' | 'cluster' | 'topic',
+    targetId: number,
+    value: -1 | 0 | 1,
+  ): Promise<FeedbackResponse> {
+    return jsonRequest<FeedbackResponse>('/api/feedback', 'POST', {
+      target_type: targetType,
+      target_id: targetId,
+      value,
+    })
+  },
+
+  async getFeeds(): Promise<{ feeds: SidebarFeed[]; categories: Category[] }> {
+    const data = await request<
+      { feeds?: SidebarFeed[] | null; categories?: Category[] | null } | SidebarFeed[]
+    >('/api/feeds')
+    if (Array.isArray(data)) {
+      return { feeds: data, categories: [] }
+    }
+    return {
+      feeds: arrayOrEmpty(data.feeds),
+      categories: arrayOrEmpty(data.categories),
+    }
+  },
+
+  async discoverFeeds(url: string): Promise<DiscoveredFeed[]> {
+    const data = await jsonRequest<DiscoveredFeed[] | { feeds?: DiscoveredFeed[] | null }>(
+      '/api/feeds/discover',
+      'POST',
+      { url },
+    )
+    if (Array.isArray(data)) {
+      return data
+    }
+    return arrayOrEmpty(data.feeds)
+  },
+
+  async createFeed(input: FeedCreateInput): Promise<SidebarFeed> {
+    const data = await jsonRequest<
+      SidebarFeed | SidebarFeed[] | { feed?: SidebarFeed | null }
+    >('/api/feeds', 'POST', input)
+    return unwrapFeed(data)
+  },
+
+  async updateFeed(id: number, patch: FeedPatch): Promise<SidebarFeed> {
+    const data = await jsonRequest<
+      SidebarFeed | SidebarFeed[] | { feed?: SidebarFeed | null }
+    >(`/api/feeds/${id}`, 'PATCH', patch)
+    return unwrapFeed(data)
+  },
+
+  deleteFeed(id: number): Promise<void> {
+    return request<void>(`/api/feeds/${id}`, { method: 'DELETE' })
+  },
+
+  importOPML(file: File): Promise<{ imported: number }> {
+    const form = new FormData()
+    form.append('file', file)
+    return request<{ imported: number }>('/api/feeds/opml', {
+      method: 'POST',
+      body: form,
+    })
+  },
+
+  exportOPMLUrl: '/api/feeds/opml',
+
+  getHealth(): Promise<HealthStatus> {
+    return request<HealthStatus>('/api/health')
+  },
+}

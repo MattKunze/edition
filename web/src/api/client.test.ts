@@ -1,0 +1,217 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { apiClient, ApiError } from './client'
+import type { SidebarFeed, StreamItem } from './types'
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  } as unknown as Response
+}
+
+function installFetch(
+  handler: (url: URL, init?: RequestInit) => Response | Promise<Response>,
+) {
+  const mock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const raw =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    const url = new URL(raw, 'http://localhost')
+    return Promise.resolve(handler(url, init))
+  })
+  vi.stubGlobal('fetch', mock)
+  return mock
+}
+
+const feed: SidebarFeed = {
+  id: 1,
+  kind: 'rss',
+  title: 'Feed One',
+  url: 'https://example.com/feed',
+  unread_count: 0,
+  error_count: 0,
+  paused: false,
+}
+
+const streamItem: StreamItem = {
+  kind: 'cluster',
+  id: 100,
+  headline: 'Cluster',
+  published_at: '2026-11-27T10:00:00Z',
+  is_read: false,
+  is_saved: false,
+  is_dimmed: false,
+  affinity_score: 0,
+  rank_score: 0,
+  feedback_value: 0,
+  distinct_feed_count: 1,
+  article_count: 0,
+  topics: [],
+  articles: [],
+}
+
+describe('apiClient', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('throws ApiError with the server message or an HTTP status fallback', async () => {
+    installFetch(() => jsonResponse({ error: 'bad password' }, 401))
+    const error: unknown = await apiClient.getAuthStatus().catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: 401, message: 'bad password' })
+
+    installFetch(() => jsonResponse({}, 500))
+    await expect(apiClient.getAuthStatus()).rejects.toMatchObject({
+      status: 500,
+      message: 'HTTP 500',
+    })
+  })
+
+  it('returns undefined for a 204 response', async () => {
+    installFetch(
+      () =>
+        ({
+          ok: true,
+          status: 204,
+          json: async () => {
+            throw new Error('204 has no body')
+          },
+        }) as unknown as Response,
+    )
+
+    await expect(apiClient.deleteFeed(3)).resolves.toBeUndefined()
+  })
+
+  it('sends JSON bodies with same-origin credentials on mutation routes', async () => {
+    const fetchMock = installFetch(() => jsonResponse({}))
+
+    await apiClient.login('hunter2')
+    await apiClient.setArticleRead(5, true)
+    await apiClient.setClusterRead(6, false)
+    await apiClient.setArticlesRead([1, 2], false)
+    await apiClient.setArticleSaved(9, true)
+    await apiClient.setFeedback('topic', 3, -1)
+    await apiClient.markAllRead({
+      scope: 'all',
+      id: null,
+      before_timestamp: '2026-11-28T00:00:00.000Z',
+    })
+
+    const calls = fetchMock.mock.calls
+    expect(calls.map(([input]) => String(input))).toEqual([
+      '/api/auth/login',
+      '/api/articles/5/read',
+      '/api/clusters/6/read',
+      '/api/articles/read-bulk',
+      '/api/articles/9/save',
+      '/api/feedback',
+      '/api/stream/mark-all-read',
+    ])
+    for (const [, init] of calls) {
+      expect(init?.credentials).toBe('same-origin')
+      expect(new Headers(init?.headers).get('content-type')).toBe('application/json')
+    }
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ password: 'hunter2' })
+    expect(JSON.parse(String(calls[1][1]?.body))).toEqual({ is_read: true })
+    expect(JSON.parse(String(calls[2][1]?.body))).toEqual({ is_read: false })
+    expect(JSON.parse(String(calls[3][1]?.body))).toEqual({
+      article_ids: [1, 2],
+      is_read: false,
+    })
+    expect(JSON.parse(String(calls[5][1]?.body))).toEqual({
+      target_type: 'topic',
+      target_id: 3,
+      value: -1,
+    })
+  })
+
+  it('normalizes sidebar and stream arrays and omits a null scope id', async () => {
+    const fetchMock = installFetch((url) => {
+      if (url.pathname === '/api/sidebar') {
+        return jsonResponse({
+          all_unread: 4,
+          saved_count: 1,
+          topics: null,
+          categories: undefined,
+        })
+      }
+      return jsonResponse({
+        items: [{ ...streamItem, articles: null, topics: null }],
+        next_cursor: null,
+        has_more: null,
+      })
+    })
+
+    await expect(apiClient.getSidebar()).resolves.toEqual({
+      all_unread: 4,
+      saved_count: 1,
+      topics: [],
+      feeds: [],
+      categories: [],
+    })
+
+    const page = await apiClient.getStream({
+      scope: 'all',
+      id: null,
+      sort: 'ranked',
+      filter: 'unread',
+      limit: 20,
+    })
+    expect(page.items).toHaveLength(1)
+    expect(page.items[0].articles).toEqual([])
+    expect(page.items[0].topics).toEqual([])
+    expect(page.next_cursor).toBeUndefined()
+    expect(page.has_more).toBe(false)
+
+    const streamCall = fetchMock.mock.calls.find(([input]) =>
+      String(input).startsWith('/api/stream'),
+    )
+    const streamUrl = new URL(String(streamCall![0]), 'http://localhost')
+    expect(streamUrl.searchParams.get('scope')).toBe('all')
+    expect(streamUrl.searchParams.has('id')).toBe(false)
+    expect(streamUrl.searchParams.get('limit')).toBe('20')
+  })
+
+  it('tolerates bare arrays and envelope objects on feed routes', async () => {
+    installFetch((url) => {
+      if (url.pathname === '/api/feeds') {
+        return jsonResponse([feed])
+      }
+      if (url.pathname === '/api/feeds/discover') {
+        return jsonResponse({ feeds: [{ url: 'https://example.com/rss', title: 'RSS', type: 'rss' }] })
+      }
+      return jsonResponse({ feed })
+    })
+
+    await expect(apiClient.getFeeds()).resolves.toEqual({ feeds: [feed], categories: [] })
+    await expect(apiClient.discoverFeeds('https://example.com')).resolves.toEqual([
+      { url: 'https://example.com/rss', title: 'RSS', type: 'rss' },
+    ])
+    await expect(
+      apiClient.createFeed({ url: 'https://example.com/feed' }),
+    ).resolves.toEqual(feed)
+    await expect(apiClient.updateFeed(1, { paused: true })).resolves.toEqual(feed)
+
+    installFetch(() => jsonResponse({ feeds: [feed], categories: [{ id: 2, name: 'Tech' }] }))
+    await expect(apiClient.getFeeds()).resolves.toEqual({
+      feeds: [feed],
+      categories: [{ id: 2, name: 'Tech' }],
+    })
+  })
+
+  it('uploads OPML as multipart form data without a manual content type', async () => {
+    const fetchMock = installFetch(() => jsonResponse({ imported: 2 }))
+    const file = new File(['<opml/>'], 'feeds.opml', { type: 'text/xml' })
+
+    await expect(apiClient.importOPML(file)).resolves.toEqual({ imported: 2 })
+
+    const [input, init] = fetchMock.mock.calls[0]
+    expect(String(input)).toBe('/api/feeds/opml')
+    expect(init?.method).toBe('POST')
+    expect(init?.headers).toBeUndefined()
+    expect(init?.body).toBeInstanceOf(FormData)
+    expect((init?.body as FormData).get('file')).toBe(file)
+  })
+})
