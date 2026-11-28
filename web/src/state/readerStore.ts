@@ -48,6 +48,7 @@ export interface ReaderStore {
   loadMore: () => Promise<void>
   prefetchArticles: (fromIndex: number, count?: number) => Promise<void>
   getCachedArticle: (articleId: number) => Article | undefined
+  loadArticle: (articleId: number) => Promise<void>
 
   toggleArticleRead: (articleId: number, isRead?: boolean) => Promise<void>
   toggleClusterRead: (
@@ -422,6 +423,21 @@ export function useReaderStore(): ReaderStore {
     (articleId: number): Article | undefined => articles[articleId],
     [articles],
   )
+
+  const loadArticle = useCallback(async (articleId: number): Promise<void> => {
+    if (articlesRef.current[articleId]) {
+      return
+    }
+    setError(null)
+    try {
+      const article = await apiClient.getArticle(articleId)
+      setArticles((prev) =>
+        prev[article.id] ? prev : { ...prev, [article.id]: article },
+      )
+    } catch (err) {
+      setError(describeError(err, 'load the article'))
+    }
+  }, [])
 
   const applyFeedbackState = useCallback(
     (
@@ -892,6 +908,7 @@ export function useReaderStore(): ReaderStore {
     loadMore,
     prefetchArticles,
     getCachedArticle,
+    loadArticle,
 
     toggleArticleRead,
     toggleClusterRead,

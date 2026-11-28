@@ -1,8 +1,9 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Article, StreamItem } from '../api/types'
-import StreamList, { itemKey, type StreamListProps } from './StreamList'
-import { formatAge } from './StreamRow'
+import type { FocusTarget } from '../hooks/useKeyboardNav'
+import { formatAge } from '../lib/format'
+import StreamList, { type StreamListProps } from './StreamList'
 
 const BASE_NOW = new Date('2026-11-27T20:42:00.000Z')
 
@@ -61,6 +62,40 @@ function makeItem(overrides: Partial<StreamItem> = {}): StreamItem {
   return { ...base, ...overrides }
 }
 
+function makeCluster(overrides: Partial<StreamItem> = {}): StreamItem {
+  const techmeme = makeArticle({
+    id: 201,
+    feed_title: 'Techmeme',
+    title: 'Techmeme report',
+    snippet: 'Techmeme brief text',
+    url: 'https://example.com/articles/201',
+    content_html: '<p>Techmeme source body</p>',
+    content_text: 'Techmeme source body',
+    published_at: hoursAgo(4),
+  })
+  const ft = makeArticle({
+    id: 202,
+    feed_title: 'FT',
+    title: 'FT report',
+    snippet: 'FT brief text',
+    url: 'https://example.com/articles/202',
+    content_html: '<p>FT source body</p>',
+    content_text: 'FT source body',
+    published_at: hoursAgo(3),
+  })
+  return makeItem({
+    kind: 'cluster',
+    id: 500,
+    headline: 'Big story',
+    overview_html: '<p>Overview briefing text</p>',
+    published_at: hoursAgo(3),
+    distinct_feed_count: 2,
+    article_count: 2,
+    articles: [techmeme, ft],
+    ...overrides,
+  })
+}
+
 function baseProps(
   items: StreamItem[],
   overrides: Partial<StreamListProps> = {},
@@ -68,13 +103,18 @@ function baseProps(
   return {
     items,
     sort: 'ranked',
-    selectedIndex: 0,
-    expandedKey: null,
-    activeTabIndex: 0,
+    focus: { itemIndex: 0, subIndex: null } satisfies FocusTarget,
+    openSubArticles: new Set<number>(),
+    openArticles: new Set<number>(),
+    foldedClusters: new Set<number>(),
+    peekUnfolded: new Set<number>(),
     articlesById: {},
+    loadingArticleIds: new Set<number>(),
     onSelect: vi.fn(),
-    onToggleExpand: vi.fn(),
-    onTabChange: vi.fn(),
+    onToggleSubArticles: vi.fn(),
+    onToggleSubArticle: vi.fn(),
+    onToggleStandalone: vi.fn(),
+    onPeek: vi.fn(),
     onArticleRead: vi.fn(),
     onClusterRead: vi.fn(),
     onSave: vi.fn(),
@@ -94,136 +134,152 @@ afterEach(() => {
 })
 
 describe('StreamList', () => {
-  it('TestClusterExpandsToOverviewByDefault', () => {
-    const techmeme = makeArticle({
-      id: 201,
-      feed_title: 'Techmeme',
-      title: 'Techmeme report',
-      content_html: '<p>Techmeme source body</p>',
-      published_at: hoursAgo(4),
-    })
-    const ft = makeArticle({
-      id: 202,
-      feed_title: 'FT',
-      title: 'FT report',
-      content_html: '<p>FT source body</p>',
-      published_at: hoursAgo(3),
-    })
-    const cluster = makeItem({
-      kind: 'cluster',
-      id: 500,
-      headline: 'Big story',
-      overview_html: '<p>Overview briefing text</p>',
-      published_at: hoursAgo(3),
-      distinct_feed_count: 2,
-      article_count: 2,
-      articles: [techmeme, ft],
-    })
-    const onTabChange = vi.fn()
-    const props = baseProps([cluster], {
-      expandedKey: itemKey(cluster),
-      onTabChange,
-    })
+  it('TestClusterExpandsOverviewAndNestedThreeLineBriefs', () => {
+    const cluster = makeCluster()
 
-    const { rerender } = render(<StreamList {...props} />)
+    render(<StreamList {...baseProps([cluster])} />)
 
-    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    )
     expect(screen.getByText('Overview briefing text')).toBeInTheDocument()
+    expect(screen.getByText('SOURCES (2)')).toBeInTheDocument()
+    expect(screen.getByText('Techmeme report')).toBeInTheDocument()
+    expect(screen.getByText('FT report')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Techmeme (4h)' }))
-    expect(onTabChange).toHaveBeenCalledWith(1)
-
-    rerender(<StreamList {...props} activeTabIndex={1} />)
-
-    expect(screen.getByRole('tab', { name: 'Techmeme (4h)' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    )
-    expect(screen.getByText('Techmeme source body')).toBeInTheDocument()
-    expect(screen.queryByText('Overview briefing text')).not.toBeInTheDocument()
+    const brief = screen.getByText('Techmeme brief text')
+    expect(brief).toHaveClass('line-clamp-3')
+    expect(screen.queryByText('Techmeme source body')).not.toBeInTheDocument()
+    expect(screen.queryByText('FT source body')).not.toBeInTheDocument()
   })
 
-  it('TestClusterWithoutOverviewFallsBackToFirstSource', () => {
-    const techmeme = makeArticle({
+  it('TestClusterWithoutOverviewShowsGeneratingCaptionAboveSources', () => {
+    const cluster = makeCluster({ overview_html: '   ' })
+
+    render(<StreamList {...baseProps([cluster])} />)
+
+    expect(screen.getByText('Generating overview...')).toBeInTheDocument()
+    expect(screen.getByText('Techmeme brief text')).toBeInTheDocument()
+    expect(screen.getByText('SOURCES (2)')).toBeInTheDocument()
+  })
+
+  it('TestOpenSubArticleRendersFullBodyInline', () => {
+    const cluster = makeCluster()
+    const hydrated = makeArticle({
       id: 201,
       feed_title: 'Techmeme',
       title: 'Techmeme report',
-      content_html: '<p>Techmeme source body</p>',
-      published_at: hoursAgo(4),
-    })
-    const ft = makeArticle({
-      id: 202,
-      feed_title: 'FT',
-      title: 'FT report',
-      content_html: '<p>FT source body</p>',
-      published_at: hoursAgo(3),
-    })
-    const cluster = makeItem({
-      kind: 'cluster',
-      id: 501,
-      headline: 'Pending story',
-      overview_html: '   ',
-      published_at: hoursAgo(3),
-      distinct_feed_count: 2,
-      article_count: 2,
-      articles: [techmeme, ft],
+      snippet: 'Techmeme brief text',
+      content_html: '<p>Hydrated alpha body</p>',
     })
 
     render(
       <StreamList
-        {...baseProps([cluster], { expandedKey: itemKey(cluster) })}
+        {...baseProps([cluster], {
+          openSubArticles: new Set([201]),
+          articlesById: { 201: hydrated },
+        })}
       />,
     )
 
-    expect(screen.getByText('Generating overview...')).toBeInTheDocument()
-    expect(
-      screen.queryByRole('tab', { name: 'Overview' }),
-    ).not.toBeInTheDocument()
-    expect(screen.getByRole('tab', { name: 'Techmeme (4h)' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    )
-    expect(screen.getByText('Techmeme source body')).toBeInTheDocument()
-    expect(screen.queryByText('FT source body')).not.toBeInTheDocument()
+    expect(screen.getByText('Hydrated alpha body')).toBeInTheDocument()
+    expect(screen.queryByText('Techmeme brief text')).not.toBeInTheDocument()
+    expect(screen.getByText('▾')).toBeInTheDocument()
   })
 
-  it('TestDimmedDividerInRankedAndInPlaceInChrono', () => {
+  it('TestSubArticleHeaderClickFocusesAndToggles', () => {
+    const cluster = makeCluster()
+    const onSelect = vi.fn()
+    const onToggleSubArticle = vi.fn()
+    const onSave = vi.fn()
+
+    render(
+      <StreamList
+        {...baseProps([cluster], { onSelect, onToggleSubArticle, onSave })}
+      />,
+    )
+
+    fireEvent.click(screen.getByText('Techmeme report'))
+    expect(onSelect).toHaveBeenCalledWith({ itemIndex: 0, subIndex: 0 })
+    expect(onToggleSubArticle).toHaveBeenCalledWith(201)
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0])
+    expect(onSave).toHaveBeenCalledWith(201, true)
+    expect(onToggleSubArticle).toHaveBeenCalledTimes(1)
+
+    const original = screen.getAllByRole('link', { name: 'Open original' })[0]
+    expect(original).toHaveAttribute('href', 'https://example.com/articles/201')
+    expect(original).toHaveAttribute('target', '_blank')
+    expect(original).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('TestFoldedClusterShowsCompactSourceBar', () => {
+    const cluster = makeCluster()
+    const onToggleSubArticles = vi.fn()
+
+    render(
+      <StreamList
+        {...baseProps([cluster], {
+          foldedClusters: new Set([500]),
+          onToggleSubArticles,
+        })}
+      />,
+    )
+
+    expect(screen.queryByText('SOURCES (2)')).not.toBeInTheDocument()
+    expect(screen.queryByText('Techmeme report')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /2 sources/ }))
+    expect(onToggleSubArticles).toHaveBeenCalledWith(500)
+  })
+
+  it('TestDimmedRendersOneLineStripInBothSorts', () => {
     const normal = makeItem({ id: 1, headline: 'Normal story' })
     const dimmed = makeItem({
       id: 2,
       headline: 'Dimmed story',
       is_dimmed: true,
+      feed_title: 'The Verge',
       articles: [makeArticle({ id: 2, title: 'Dimmed story' })],
     })
+    const onSelect = vi.fn()
+    const onPeek = vi.fn()
+    const onFeedback = vi.fn()
     const onArticleRead = vi.fn()
     const onClusterRead = vi.fn()
 
     const ranked = render(
       <StreamList
-        {...baseProps([normal, dimmed], { onArticleRead, onClusterRead })}
+        {...baseProps([normal, dimmed], {
+          onSelect,
+          onPeek,
+          onFeedback,
+          onArticleRead,
+          onClusterRead,
+        })}
       />,
     )
 
     expect(screen.getByText('Dimmed')).toBeInTheDocument()
-    const rankedRows = screen.getAllByRole('listitem')
-    expect(rankedRows).toHaveLength(3)
-    expect(rankedRows[0]).toHaveTextContent('Normal story')
-    expect(rankedRows[1]).toHaveTextContent('Dimmed')
-    expect(rankedRows[2]).toHaveTextContent('Dimmed story')
-
-    const rankedDimmedRow = screen.getByText('Dimmed story').closest('li')
-    expect(rankedDimmedRow).not.toBeNull()
-    expect(rankedDimmedRow).toHaveClass('opacity-60')
+    expect(screen.getByText('Dimmed · The Verge')).toBeInTheDocument()
+    const strip = screen.getByText('Dimmed story').closest('li')
+    expect(strip).not.toBeNull()
+    expect(strip).toHaveAttribute('data-dimmed', 'true')
+    expect(within(strip as HTMLElement).getByRole('button', { name: 'Unfold' })).toBeInTheDocument()
+    expect(within(strip as HTMLElement).getByRole('button', { name: 'Undo dim' })).toBeInTheDocument()
     expect(
-      within(rankedDimmedRow as HTMLElement).getByRole('button', {
-        name: 'Mark read',
-      }),
-    ).toBeInTheDocument()
+      within(strip as HTMLElement).queryByRole('button', { name: 'Into this' }),
+    ).not.toBeInTheDocument()
     expect(onArticleRead).not.toHaveBeenCalled()
     expect(onClusterRead).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unfold' }))
+    expect(onPeek).toHaveBeenCalledWith(2)
+    expect(onSelect).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByText('Dimmed story'))
+    expect(onSelect).toHaveBeenCalledWith({ itemIndex: 1, subIndex: null })
+    expect(onPeek).toHaveBeenCalledTimes(2)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Undo dim' }))
+    expect(onFeedback).toHaveBeenCalledWith('article', 2, 0)
 
     ranked.unmount()
 
@@ -231,245 +287,249 @@ describe('StreamList', () => {
       <StreamList
         {...baseProps([normal, dimmed], {
           sort: 'chrono',
-          onArticleRead,
-          onClusterRead,
+          onSelect,
+          onPeek,
+          onFeedback,
         })}
       />,
     )
 
     expect(screen.queryByText('Dimmed')).not.toBeInTheDocument()
-    const chronoRows = screen.getAllByRole('listitem')
-    expect(chronoRows).toHaveLength(2)
-    expect(chronoRows[0]).toHaveTextContent('Normal story')
-    expect(chronoRows[1]).toHaveTextContent('Dimmed story')
-
-    const chronoDimmedRow = screen.getByText('Dimmed story').closest('li')
-    expect(chronoDimmedRow).not.toBeNull()
-    expect(chronoDimmedRow).toHaveClass('opacity-50')
+    expect(screen.getByText('Dimmed · The Verge')).toBeInTheDocument()
     expect(
-      within(chronoDimmedRow as HTMLElement).getByRole('button', {
-        name: 'Mark read',
-      }),
-    ).toBeInTheDocument()
-    expect(onArticleRead).not.toHaveBeenCalled()
-    expect(onClusterRead).not.toHaveBeenCalled()
+      screen.getByText('Dimmed story').closest('li'),
+    ).toHaveAttribute('data-dimmed', 'true')
   })
 
-  it('TestRowActionsAndActivation', () => {
-    const article = makeArticle()
-    const item = makeItem({ articles: [article] })
-    const onSelect = vi.fn()
-    const onToggleExpand = vi.fn()
-    const onArticleRead = vi.fn()
-    const onSave = vi.fn()
-    const onFeedback = vi.fn()
+  it('TestPeekedDimmedRendersFullCard', () => {
+    const dimmed = makeItem({
+      id: 2,
+      headline: 'Dimmed story',
+      is_dimmed: true,
+      feed_title: 'The Verge',
+      articles: [makeArticle({ id: 2, title: 'Dimmed story' })],
+    })
 
     render(
       <StreamList
+        {...baseProps([dimmed], { peekUnfolded: new Set([2]) })}
+      />,
+    )
+
+    expect(screen.queryByRole('button', { name: 'Unfold' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Into this' })).toBeInTheDocument()
+    expect(screen.getByText('Dimmed story')).toBeInTheDocument()
+  })
+
+  it('TestShortLinkblogRendersPreviewInlineWithSafeLinks', () => {
+    const item = makeItem({
+      id: 4,
+      headline: 'Linkblog roundup',
+      preview_html:
+        '<p>Visit <a href="https://example.com/roundup">Example</a> and <a href="javascript:alert(1)">bad link</a>.</p>',
+      snippet: undefined,
+      articles: [],
+    })
+    const onToggleStandalone = vi.fn()
+    const { container } = render(
+      <StreamList {...baseProps([item], { onToggleStandalone })} />,
+    )
+
+    const link = screen.getByRole('link', { name: 'Example' })
+    expect(link).toHaveAttribute('href', 'https://example.com/roundup')
+    expect(container.querySelector('a[href^="javascript:"]')).toBeNull()
+    expect(screen.getByText(/Visit/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Hydrated view/ }))
+    expect(onToggleStandalone).toHaveBeenCalledWith(4)
+  })
+
+  it('TestLongStandaloneShowsThreeLineBriefAndReadFullPost', () => {
+    const item = makeItem({ id: 1, headline: 'Standalone article', snippet: 'A long lead brief' })
+    const onToggleStandalone = vi.fn()
+
+    const { rerender } = render(
+      <StreamList {...baseProps([item], { onToggleStandalone })} />,
+    )
+
+    const brief = screen.getByText('A long lead brief')
+    expect(brief).toHaveClass('line-clamp-3')
+    expect(screen.queryByText('Full cached body')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Read full post/ }))
+    expect(onToggleStandalone).toHaveBeenCalledWith(1)
+
+    rerender(
+      <StreamList
         {...baseProps([item], {
-          onSelect,
-          onToggleExpand,
-          onArticleRead,
-          onSave,
-          onFeedback,
+          openArticles: new Set([1]),
+          articlesById: {
+            1: makeArticle({ id: 1, content_html: '<p>Full cached body</p>' }),
+          },
+          onToggleStandalone,
         })}
+      />,
+    )
+
+    expect(screen.getByText('Full cached body')).toBeInTheDocument()
+    expect(screen.queryByText('A long lead brief')).not.toBeInTheDocument()
+  })
+
+  it('TestSummaryThumbnailFloatsAndFallsBack', () => {
+    const cluster = makeCluster({
+      image_url: 'https://example.com/images/lead.jpg',
+    })
+    const { container, rerender } = render(
+      <StreamList {...baseProps([cluster])} />,
+    )
+
+    const image = container.querySelector<HTMLImageElement>(
+      'img[data-summary-thumbnail]',
+    )
+    expect(image).not.toBeNull()
+    expect(image).toHaveAttribute('src', 'https://example.com/images/lead.jpg')
+    expect(image).toHaveAttribute('alt', '')
+    expect(image).toHaveAttribute('loading', 'lazy')
+    expect(image).toHaveAttribute('decoding', 'async')
+    expect(image).toHaveAttribute('referrerpolicy', 'no-referrer')
+    expect(image).toHaveClass('float-right')
+
+    fireEvent.error(image as HTMLImageElement)
+    expect(
+      container.querySelector('img[data-summary-thumbnail]'),
+    ).toBeNull()
+
+    rerender(
+      <StreamList
+        {...baseProps([makeCluster({ image_url: 'javascript:alert(1)' })])}
+      />,
+    )
+    expect(
+      container.querySelector('img[data-summary-thumbnail]'),
+    ).toBeNull()
+
+    rerender(
+      <StreamList
+        {...baseProps([
+          makeItem({
+            id: 4,
+            headline: 'Linkblog roundup',
+            image_url: 'https://example.com/images/lead.jpg',
+            preview_html:
+              '<p><img src="https://example.com/images/lead.jpg" alt="" />inline</p>',
+            articles: [],
+          }),
+        ])}
+      />,
+    )
+    expect(
+      container.querySelector('img[data-summary-thumbnail]'),
+    ).toBeNull()
+  })
+
+  it('TestFocusSpotlightOnCardAndSubArticle', () => {
+    const cluster = makeCluster()
+
+    const { rerender } = render(<StreamList {...baseProps([cluster])} />)
+
+    const card = document.querySelector<HTMLElement>('[data-focus-key="item-0"]')
+    expect(card).not.toBeNull()
+    expect(card).toHaveAttribute('aria-selected', 'true')
+    expect(card).toHaveClass(
+      'border-l-[3px]',
+      'border-l-blue-700',
+      'shadow-sm',
+    )
+    expect(
+      document.querySelector('[data-focus-key="sub-0-0"]'),
+    ).toHaveAttribute('aria-selected', 'false')
+
+    rerender(
+      <StreamList
+        {...baseProps([cluster], {
+          focus: { itemIndex: 0, subIndex: 0 },
+        })}
+      />,
+    )
+
+    expect(
+      document.querySelector('[data-focus-key="item-0"]'),
+    ).toHaveAttribute('aria-selected', 'false')
+    const subRow = document.querySelector<HTMLElement>(
+      '[data-focus-key="sub-0-0"]',
+    )
+    expect(subRow).toHaveAttribute('aria-selected', 'true')
+    expect(subRow).toHaveClass(
+      'border-l-2',
+      'border-l-blue-700',
+      'bg-blue-50/40',
+      'rounded-r-md',
+    )
+  })
+
+  it('TestCardActionsTargetTheirOwnIds', () => {
+    const cluster = makeCluster({ feedback_value: 1 })
+    const onClusterRead = vi.fn()
+    const onFeedback = vi.fn()
+    const onSelect = vi.fn()
+
+    const { rerender } = render(
+      <StreamList
+        {...baseProps([cluster], { onClusterRead, onFeedback, onSelect })}
       />,
     )
 
     fireEvent.click(screen.getByRole('button', { name: 'Into this' }))
-    expect(onFeedback).toHaveBeenCalledWith('article', 101, 1)
+    expect(onFeedback).toHaveBeenCalledWith('cluster', 500, 0)
 
     fireEvent.click(screen.getByRole('button', { name: 'Not into this' }))
-    expect(onFeedback).toHaveBeenCalledWith('article', 101, -1)
+    expect(onFeedback).toHaveBeenCalledWith('cluster', 500, -1)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(onSave).toHaveBeenCalledWith(101, true)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Mark read' }))
-    expect(onArticleRead).toHaveBeenCalledWith(101, true)
-
-    expect(onSelect).not.toHaveBeenCalled()
-    expect(onToggleExpand).not.toHaveBeenCalled()
-
-    fireEvent.click(screen.getByText('Standalone article'))
-    expect(onSelect).toHaveBeenCalledWith(0)
-    expect(onToggleExpand).toHaveBeenCalledWith(0)
-  })
-
-  it('TestClusterRowActionsTargetTheCluster', () => {
-    const cluster = makeItem({
-      kind: 'cluster',
-      id: 500,
-      headline: 'Big story',
-      distinct_feed_count: 2,
-      article_count: 2,
-      articles: [
-        makeArticle({ id: 201, feed_title: 'Techmeme' }),
-        makeArticle({ id: 202, feed_title: 'FT' }),
-      ],
-    })
-    const onSelect = vi.fn()
-    const onToggleExpand = vi.fn()
-    const onClusterRead = vi.fn()
-    const onSave = vi.fn()
-
-    render(
-      <StreamList
-        {...baseProps([cluster], {
-          onSelect,
-          onToggleExpand,
-          onClusterRead,
-          onSave,
-        })}
-      />,
-    )
-
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-    expect(onSave).toHaveBeenCalledWith(500, true)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Mark read' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Mark cluster read' }))
     expect(onClusterRead).toHaveBeenCalledWith(cluster, true)
 
+    const clusterActions = screen.getByRole('group', { name: 'Cluster actions' })
+    expect(
+      within(clusterActions).queryByRole('button', { name: 'Save' }),
+    ).not.toBeInTheDocument()
     expect(onSelect).not.toHaveBeenCalled()
-    expect(onToggleExpand).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByText('Big story'))
-    expect(onSelect).toHaveBeenCalledWith(0)
-    expect(onToggleExpand).toHaveBeenCalledWith(0)
-  })
+    expect(onSelect).toHaveBeenCalledWith({ itemIndex: 0, subIndex: null })
 
-  it('TestExpandedArticleRendersFeedTextAndReadableToggle', () => {
-    const published = new Date(2026, 10, 27, 15, 42, 0)
-    const article = makeArticle({
-      content_html: '<p>Feed body text</p>',
-      extracted_html: '<p>Readable body text</p>',
-      extraction_status: 'ok',
-      published_at: published.toISOString(),
-    })
-    const item = makeItem({
-      articles: [article],
-      published_at: article.published_at,
-    })
+    const article = makeItem({ id: 101, headline: 'Standalone article' })
     const onArticleRead = vi.fn()
     const onSave = vi.fn()
-    const onFeedback = vi.fn()
-
-    render(
+    rerender(
       <StreamList
-        {...baseProps([item], {
-          expandedKey: 'article:101',
-          articlesById: {},
-          onArticleRead,
-          onSave,
-          onFeedback,
-        })}
+        {...baseProps([article], { onArticleRead, onSave })}
       />,
     )
 
-    const panel = screen.getByRole('region', { name: 'Standalone article' })
-    const panelQueries = within(panel)
-
-    expect(panelQueries.getByText('Feed body text')).toBeInTheDocument()
-    expect(panelQueries.getByText('Jane Doe')).toBeInTheDocument()
-    expect(panelQueries.getByText(/Nov 27, 2026, 3:42/)).toBeInTheDocument()
-
-    const originalLinks = panelQueries.getAllByRole('link', {
-      name: 'Open original',
-    })
-    expect(originalLinks).toHaveLength(2)
-    for (const link of originalLinks) {
-      expect(link).toHaveAttribute('href', article.url)
-      expect(link).toHaveAttribute('target', '_blank')
-      expect(link).toHaveAttribute('rel', 'noopener noreferrer')
-    }
-
-    fireEvent.click(
-      panelQueries.getByRole('button', { name: 'Show readable text' }),
-    )
-    expect(panelQueries.getByText('Readable body text')).toBeInTheDocument()
-    expect(panelQueries.queryByText('Feed body text')).not.toBeInTheDocument()
-    expect(
-      panelQueries.getByRole('button', { name: 'Show feed text' }),
-    ).toBeInTheDocument()
-
-    fireEvent.click(panelQueries.getByRole('button', { name: 'Save' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(onSave).toHaveBeenCalledWith(101, true)
 
-    fireEvent.click(panelQueries.getByRole('button', { name: 'Mark read' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Mark read' }))
     expect(onArticleRead).toHaveBeenCalledWith(101, true)
-
-    fireEvent.click(panelQueries.getByRole('button', { name: 'Into' }))
-    expect(onFeedback).toHaveBeenCalledWith('article', 101, 1)
   })
 
-  it('TestSelectedRowIsTintedAndMarked', () => {
-    const first = makeItem({ id: 101, headline: 'First story' })
-    const second = makeItem({
-      id: 102,
-      headline: 'Second story',
-      articles: [makeArticle({ id: 102, title: 'Second story' })],
-    })
+  it('TestUnsafeOriginalLinksAreOmitted', () => {
+    const article = makeArticle({ url: 'javascript:alert(1)' })
+    const item = makeItem({ articles: [article] })
 
-    render(<StreamList {...baseProps([first, second], { selectedIndex: 1 })} />)
-
-    const selectedRow = screen.getByText('Second story').closest('li')
-    expect(selectedRow).not.toBeNull()
-    expect(selectedRow).toHaveAttribute('aria-selected', 'true')
-    expect(selectedRow).toHaveClass(
-      'border-l-2',
-      'border-blue-700',
-      'bg-blue-50/40',
-    )
-
-    const firstRow = screen.getByText('First story').closest('li')
-    expect(firstRow).not.toBeNull()
-    expect(firstRow).toHaveAttribute('aria-selected', 'false')
-  })
-
-  it('TestSwipeHandlersAndOffsetApplyToActiveRow', () => {
-    const first = makeItem({ id: 101, headline: 'First story' })
-    const second = makeItem({
-      id: 102,
-      headline: 'Second story',
-      articles: [makeArticle({ id: 102, title: 'Second story' })],
-    })
-    const handlers = {
-      onPointerDown: vi.fn(),
-      onPointerMove: vi.fn(),
-      onPointerUp: vi.fn(),
-      onPointerCancel: vi.fn(),
-    }
-    const getRowHandlers = vi.fn(() => handlers)
-
-    render(
+    const { container } = render(
       <StreamList
-        {...baseProps([first, second], {
-          swipe: { activeIndex: 1, offsetX: -36, getRowHandlers },
+        {...baseProps([item], {
+          openArticles: new Set([101]),
+          articlesById: { 101: article },
         })}
       />,
     )
 
-    expect(getRowHandlers).toHaveBeenCalledWith(0)
-    expect(getRowHandlers).toHaveBeenCalledWith(1)
-
-    const secondRow = screen.getByText('Second story').closest('li')
-    expect(secondRow).not.toBeNull()
-    const secondSurface = (secondRow as HTMLElement).querySelector(
-      '.relative',
-    ) as HTMLElement
-    expect(secondSurface).toHaveStyle({ transform: 'translateX(-36px)' })
-    expect(secondSurface).not.toHaveClass('transition-transform')
-
-    fireEvent.pointerDown(secondSurface)
-    expect(handlers.onPointerDown).toHaveBeenCalledTimes(1)
-
-    const firstRow = screen.getByText('First story').closest('li')
-    expect(firstRow).not.toBeNull()
-    const firstSurface = (firstRow as HTMLElement).querySelector(
-      '.relative',
-    ) as HTMLElement
-    expect(firstSurface.style.transform).toBe('')
-    expect(firstSurface).toHaveClass('transition-transform')
+    expect(
+      screen.queryByRole('link', { name: 'Open original' }),
+    ).not.toBeInTheDocument()
+    expect(container.querySelector('a[href^="javascript:"]')).toBeNull()
   })
 
   it('TestLoadingAndEmptyStates', () => {
@@ -489,221 +549,15 @@ describe('StreamList', () => {
     expect(screen.getByText('Nothing to read')).toBeInTheDocument()
   })
 
-  it('TestExpandedArticlePrefersCachedArticle', () => {
-    const fallback = makeArticle({
-      content_html: '<p>Fallback body</p>',
-    })
-    const cached = makeArticle({
-      content_html: '<p>Cached body</p>',
-    })
-    const item = makeItem({ articles: [fallback] })
+  it('TestOverviewClampToggle', () => {
+    const cluster = makeCluster()
+    render(<StreamList {...baseProps([cluster])} />)
 
-    render(
-      <StreamList
-        {...baseProps([item], {
-          expandedKey: 'article:101',
-          articlesById: { 101: cached },
-        })}
-      />,
-    )
+    const body = screen.getByText('Overview briefing text').parentElement
+    expect(body).toHaveClass('line-clamp-5')
 
-    expect(screen.getByText('Cached body')).toBeInTheDocument()
-    expect(screen.queryByText('Fallback body')).not.toBeInTheDocument()
-  })
-
-  it('TestExpandedArticleWithoutContent', () => {
-    const article = makeArticle({
-      content_html: '',
-      extracted_html: '<p>Readable body text</p>',
-      extraction_status: 'failed',
-    })
-    const item = makeItem({ articles: [article] })
-
-    render(
-      <StreamList
-        {...baseProps([item], { expandedKey: 'article:101' })}
-      />,
-    )
-
-    const panel = screen.getByRole('region', { name: 'Standalone article' })
-    const panelQueries = within(panel)
-    expect(panelQueries.getByText('No content available.')).toBeInTheDocument()
-    expect(
-      panelQueries.queryByRole('button', { name: 'Show readable text' }),
-    ).not.toBeInTheDocument()
-  })
-
-  it('TestExpandedClusterActionsAndSourceCallbacks', () => {
-    const techmeme = makeArticle({
-      id: 201,
-      feed_title: 'Techmeme',
-      title: 'Techmeme report',
-      content_html: '<p>Techmeme source body</p>',
-      published_at: hoursAgo(4),
-    })
-    const cluster = makeItem({
-      kind: 'cluster',
-      id: 500,
-      headline: 'Big story',
-      overview_html: '<p>Overview briefing text</p>',
-      feedback_value: 1,
-      distinct_feed_count: 1,
-      article_count: 1,
-      articles: [techmeme],
-    })
-    const onClusterRead = vi.fn()
-    const onArticleRead = vi.fn()
-    const onArticleSave = vi.fn()
-    const onFeedback = vi.fn()
-
-    render(
-      <StreamList
-        {...baseProps([cluster], {
-          expandedKey: itemKey(cluster),
-          activeTabIndex: 1,
-          onClusterRead,
-          onArticleRead,
-          onSave: onArticleSave,
-          onFeedback,
-        })}
-      />,
-    )
-
-    const clusterActions = screen.getByRole('group', {
-      name: 'Cluster actions',
-    })
-    fireEvent.click(
-      within(clusterActions).getByRole('button', { name: 'Into' }),
-    )
-    expect(onFeedback).toHaveBeenCalledWith('cluster', 500, 0)
-
-    fireEvent.click(
-      within(clusterActions).getByRole('button', { name: 'Not into' }),
-    )
-    expect(onFeedback).toHaveBeenCalledWith('cluster', 500, -1)
-
-    fireEvent.click(
-      within(clusterActions).getByRole('button', {
-        name: 'Mark cluster read',
-      }),
-    )
-    expect(onClusterRead).toHaveBeenCalledWith(cluster, true)
-
-    const articleActions = screen.getByRole('group', {
-      name: 'Article actions',
-    })
-    fireEvent.click(
-      within(articleActions).getByRole('button', { name: 'Save' }),
-    )
-    expect(onArticleSave).toHaveBeenCalledWith(201, true)
-
-    fireEvent.click(
-      within(articleActions).getByRole('button', { name: 'Mark read' }),
-    )
-    expect(onArticleRead).toHaveBeenCalledWith(201, true)
-  })
-
-  it('TestClusterActiveTabClampsOutOfRange', () => {
-    const techmeme = makeArticle({
-      id: 201,
-      feed_title: 'Techmeme',
-      title: 'Techmeme report',
-      content_html: '<p>Techmeme source body</p>',
-      published_at: hoursAgo(4),
-    })
-    const cluster = makeItem({
-      kind: 'cluster',
-      id: 500,
-      headline: 'Big story',
-      overview_html: '<p>Overview briefing text</p>',
-      distinct_feed_count: 1,
-      article_count: 1,
-      articles: [techmeme],
-    })
-
-    render(
-      <StreamList
-        {...baseProps([cluster], {
-          expandedKey: itemKey(cluster),
-          activeTabIndex: 99,
-        })}
-      />,
-    )
-
-    expect(screen.getByRole('tab', { name: 'Overview' })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    )
-    expect(screen.getByText('Overview briefing text')).toBeInTheDocument()
-    expect(screen.queryByText('Techmeme source body')).not.toBeInTheDocument()
-  })
-
-  it('TestExpandedArticleOmitsUnsafeOriginalLink', () => {
-    const article = makeArticle({ url: 'javascript:alert(1)' })
-    const item = makeItem({ articles: [article] })
-
-    render(
-      <StreamList
-        {...baseProps([item], { expandedKey: 'article:101' })}
-      />,
-    )
-
-    const panel = screen.getByRole('region', { name: 'Standalone article' })
-    expect(
-      within(panel).queryByRole('link', { name: 'Open original' }),
-    ).not.toBeInTheDocument()
-    expect(panel.querySelector('a[href^="javascript:"]')).toBeNull()
-  })
-
-  it('TestClusterSourceTabOmitsArticleFeedbackButtons', () => {
-    const source = makeArticle({
-      id: 201,
-      feed_title: 'Techmeme',
-      title: 'Techmeme report',
-      content_html: '<p>Techmeme source body</p>',
-      published_at: hoursAgo(4),
-    })
-    const cluster = makeItem({
-      kind: 'cluster',
-      id: 500,
-      headline: 'Big story',
-      overview_html: '<p>Overview briefing text</p>',
-      distinct_feed_count: 1,
-      article_count: 1,
-      articles: [source],
-    })
-
-    render(
-      <StreamList
-        {...baseProps([cluster], {
-          expandedKey: itemKey(cluster),
-          activeTabIndex: 1,
-        })}
-      />,
-    )
-
-    const clusterActions = screen.getByRole('group', {
-      name: 'Cluster actions',
-    })
-    expect(
-      within(clusterActions).getByRole('button', { name: 'Into' }),
-    ).toBeInTheDocument()
-
-    const articleActions = screen.getByRole('group', {
-      name: 'Article actions',
-    })
-    expect(
-      within(articleActions).queryByRole('button', { name: 'Into' }),
-    ).not.toBeInTheDocument()
-    expect(
-      within(articleActions).queryByRole('button', { name: 'Not into' }),
-    ).not.toBeInTheDocument()
-    expect(
-      within(articleActions).getByRole('button', { name: 'Save' }),
-    ).toBeInTheDocument()
-    expect(
-      within(articleActions).getByRole('link', { name: 'Open original' }),
-    ).toHaveAttribute('href', source.url)
+    fireEvent.click(screen.getByRole('button', { name: 'Show full overview' }))
+    expect(body).not.toHaveClass('line-clamp-5')
   })
 })
 

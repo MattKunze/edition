@@ -1,5 +1,7 @@
 import { useState, type JSX } from 'react'
 import type { Article } from '../api/types'
+import { sanitizeHtml } from '../lib/sanitizeHtml'
+import { safeExternalUrl } from '../lib/url'
 
 export interface ExpandedArticleProps {
   article: Article
@@ -29,13 +31,6 @@ function formatAbsoluteTimestamp(publishedAt: string): string {
   })
 }
 
-// safeExternalUrl returns url only when it is an absolute http(s) link, so a
-// stored javascript: or data: URL never reaches an href.
-function safeExternalUrl(url?: string): string | null {
-  if (!url) return null
-  return /^https?:\/\//i.test(url.trim()) ? url : null
-}
-
 export function ExpandedArticle({
   article,
   onToggleRead,
@@ -48,9 +43,11 @@ export function ExpandedArticle({
     article.extraction_status === 'ok' &&
     Boolean(article.extracted_html?.trim())
   const showingExtracted = showExtracted && canShowExtracted
-  const html = showingExtracted
-    ? (article.extracted_html ?? '')
-    : (article.content_html ?? '')
+  const html = sanitizeHtml(
+    showingExtracted
+      ? (article.extracted_html ?? '')
+      : (article.content_html ?? ''),
+  )
   const hasContent = html.trim().length > 0
   const externalUrl = safeExternalUrl(article.url)
 

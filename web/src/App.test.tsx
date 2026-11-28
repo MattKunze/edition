@@ -118,20 +118,26 @@ function articleEntity(
   }
 }
 
-const memberAlpha = articleEntity(
-  2,
-  1,
-  'Techmeme',
-  'Member Alpha Title',
-  '<p>Member article body alpha</p>',
-)
-const memberBeta = articleEntity(
-  3,
-  4,
-  'The Verge',
-  'Member Beta Title',
-  '<p>Member article body beta</p>',
-)
+const memberAlpha = {
+  ...articleEntity(
+    2,
+    1,
+    'Techmeme',
+    'Member Alpha Title',
+    '<p>Member article body alpha</p>',
+  ),
+  snippet: 'Alpha brief text',
+}
+const memberBeta = {
+  ...articleEntity(
+    3,
+    4,
+    'The Verge',
+    'Member Beta Title',
+    '<p>Member article body beta</p>',
+  ),
+  snippet: 'Beta brief text',
+}
 
 const standaloneItem: StreamItem = {
   kind: 'article',
@@ -172,8 +178,30 @@ const clusterItem: StreamItem = {
   articles: [memberAlpha, memberBeta],
 }
 
+const linkblogItem: StreamItem = {
+  kind: 'article',
+  id: 4,
+  headline: 'Linkblog Roundup',
+  preview_html:
+    '<p>Visit <a href="https://example.com/roundup">Example</a> and <a href="javascript:alert(1)">unsafe link</a>.</p>',
+  published_at: '2026-11-27T06:00:00Z',
+  feed_id: 4,
+  feed_title: 'The Verge',
+  url: 'https://example.com/articles/4',
+  is_read: false,
+  is_saved: false,
+  is_dimmed: false,
+  affinity_score: 0.2,
+  rank_score: 0.3,
+  feedback_value: 0,
+  distinct_feed_count: 1,
+  article_count: 1,
+  topics: [],
+  articles: [],
+}
+
 const streamPageFixture: StreamPage = {
-  items: [standaloneItem, clusterItem],
+  items: [standaloneItem, clusterItem, linkblogItem],
   has_more: false,
 }
 
@@ -208,11 +236,24 @@ function readerRoutes(overrides: Routes = {}): Routes {
       ),
     'GET /api/articles/2': () => jsonResponse(clone(memberAlpha)),
     'GET /api/articles/3': () => jsonResponse(clone(memberBeta)),
+    'GET /api/articles/4': () =>
+      jsonResponse(
+        clone(
+          articleEntity(
+            4,
+            4,
+            'The Verge',
+            'Linkblog Roundup',
+            '<p>Linkblog hydrated body</p>',
+          ),
+        ),
+      ),
     'POST /api/feedback': feedbackRoute,
     'POST /api/clusters/100/read': readRoute,
     'POST /api/articles/1/read': readRoute,
     'POST /api/articles/2/read': readRoute,
     'POST /api/articles/3/read': readRoute,
+    'POST /api/articles/4/read': readRoute,
     'POST /api/stream/mark-all-read': () => jsonResponse({ affected_article_ids: [] }),
     ...overrides,
   }
@@ -240,12 +281,22 @@ function readMutationCalls(fetchMock: ReturnType<typeof installFetch>) {
   })
 }
 
-async function expandCluster(): Promise<void> {
-  fireEvent.keyDown(document, { key: 'j' })
-  const clusterRow = screen.getByText('Cluster Fixture Headline').closest('li')
-  await waitFor(() => expect(clusterRow).toHaveAttribute('aria-selected', 'true'))
-  fireEvent.keyDown(document, { key: 'o' })
-  await screen.findByRole('tab', { name: 'Overview' })
+function focusedKey(): string | null {
+  const selected = document.querySelector<HTMLElement>(
+    '[data-focus-key][aria-selected="true"]',
+  )
+  return selected?.getAttribute('data-focus-key') ?? null
+}
+
+function postBody(
+  fetchMock: ReturnType<typeof installFetch>,
+  path: string,
+): unknown {
+  const call = fetchMock.mock.calls.find(
+    ([input, init]) =>
+      String(input) === path && (init?.method ?? 'GET').toUpperCase() === 'POST',
+  )
+  return call ? JSON.parse(String(call[1]?.body)) : undefined
 }
 
 afterEach(() => {
@@ -299,59 +350,110 @@ describe('App', () => {
     )
   })
 
-  it('TestJThenOExpandsClusterOverview', async () => {
+  it('TestClusterOverviewIsExpandedByDefaultWithThreeLineSourceBriefs', async () => {
     await renderLoadedApp()
+
+    expect(screen.getByText('Overview fixture paragraph.')).toBeInTheDocument()
+    expect(screen.getByText('SOURCES (2)')).toBeInTheDocument()
+    expect(screen.getByText('Member Alpha Title')).toBeInTheDocument()
+
+    const brief = screen.getByText('Alpha brief text')
+    expect(brief).toHaveClass('line-clamp-3')
+    expect(screen.queryByText('Member article body alpha')).not.toBeInTheDocument()
+  })
+
+  it('TestJStepsLinearlyAndMarksThePassedStoryRead', async () => {
+    const fetchMock = await renderLoadedApp()
+
+    expect(focusedKey()).toBe('item-0')
 
     fireEvent.keyDown(document, { key: 'j' })
-    const clusterRow = screen.getByText('Cluster Fixture Headline').closest('li')
-    await waitFor(() => expect(clusterRow).toHaveAttribute('aria-selected', 'true'))
-
-    fireEvent.keyDown(document, { key: 'o' })
-
-    const overviewTab = await screen.findByRole('tab', { name: 'Overview' })
-    expect(overviewTab).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByText('Overview fixture paragraph.')).toBeInTheDocument()
-  })
-
-  it('TestBracketSwitchesToSourceTab', async () => {
-    await renderLoadedApp()
-    await expandCluster()
-
-    fireEvent.keyDown(document, { key: ']' })
-
-    const sourceTab = await screen.findByRole('tab', { name: /Techmeme/ })
-    await waitFor(() => expect(sourceTab).toHaveAttribute('aria-selected', 'true'))
-    expect(screen.getByText('Member article body alpha')).toBeInTheDocument()
-  })
-
-  it('TestMMarksClusterReadAndUpdatesSidebar', async () => {
-    const fetchMock = await renderLoadedApp()
-    await expandCluster()
-
-    fetchMock.mockClear()
-    const sidebar = screen.getByTestId('sidebar')
-    expect(within(sidebar).getByTestId('scope-all')).toHaveTextContent('5')
-
-    fireEvent.keyDown(document, { key: 'm' })
-
-    await waitFor(() => {
-      const call = fetchMock.mock.calls.find(
-        ([input, init]) =>
-          String(input) === '/api/clusters/100/read' &&
-          (init?.method ?? 'GET').toUpperCase() === 'POST',
-      )
-      expect(call).toBeDefined()
-      const body = JSON.parse(String(call?.[1]?.body)) as { is_read: boolean }
-      expect(body).toEqual({ is_read: true })
-    })
-
+    await waitFor(() => expect(focusedKey()).toBe('item-1'))
     await waitFor(() =>
-      expect(within(sidebar).getByTestId('scope-all')).toHaveTextContent('4'),
+      expect(postBody(fetchMock, '/api/articles/1/read')).toEqual({ is_read: true }),
     )
+
+    fireEvent.keyDown(document, { key: 'j' })
+    await waitFor(() => expect(focusedKey()).toBe('sub-1-0'))
+    expect(readMutationCalls(fetchMock)).toHaveLength(1)
+
+    fireEvent.keyDown(document, { key: 'j' })
+    await waitFor(() => expect(focusedKey()).toBe('sub-1-1'))
+
+    fireEvent.keyDown(document, { key: 'k' })
+    await waitFor(() => expect(focusedKey()).toBe('sub-1-0'))
+    fireEvent.keyDown(document, { key: 'k' })
+    await waitFor(() => expect(focusedKey()).toBe('item-1'))
+    fireEvent.keyDown(document, { key: 'k' })
+    await waitFor(() => expect(focusedKey()).toBe('item-0'))
     expect(readMutationCalls(fetchMock)).toHaveLength(1)
   })
 
-  it('TestMinusDimsWithoutMarkingRead', async () => {
+  it('TestNJumpSkipsSourcesAndMarksTheSkippedClusterRead', async () => {
+    const fetchMock = await renderLoadedApp()
+
+    fireEvent.click(screen.getByText('Cluster Fixture Headline'))
+    await waitFor(() => expect(focusedKey()).toBe('item-1'))
+    fireEvent.keyDown(document, { key: 'j' })
+    await waitFor(() => expect(focusedKey()).toBe('sub-1-0'))
+
+    fireEvent.keyDown(document, { key: 'n' })
+    await waitFor(() => expect(focusedKey()).toBe('item-2'))
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/clusters/100/read')).toEqual({
+        is_read: true,
+      }),
+    )
+
+    fireEvent.keyDown(document, { key: 'p' })
+    await waitFor(() => expect(focusedKey()).toBe('item-1'))
+    expect(
+      fetchMock.mock.calls.filter(([input]) => String(input) === '/api/clusters/100/read'),
+    ).toHaveLength(1)
+  })
+
+  it('TestArrowRightOpensSourceThenArrowLeftWalksBackToSummaryAndFolds', async () => {
+    await renderLoadedApp()
+
+    fireEvent.click(screen.getByText('Cluster Fixture Headline'))
+    await waitFor(() => expect(focusedKey()).toBe('item-1'))
+
+    fireEvent.keyDown(document, { key: 'ArrowRight' })
+    await waitFor(() => expect(focusedKey()).toBe('sub-1-0'))
+    expect(await screen.findByText('Member article body alpha')).toBeInTheDocument()
+
+    fireEvent.keyDown(document, { key: 'ArrowLeft' })
+    await waitFor(() =>
+      expect(screen.queryByText('Member article body alpha')).not.toBeInTheDocument(),
+    )
+    expect(screen.getByText('Alpha brief text')).toBeInTheDocument()
+    expect(focusedKey()).toBe('sub-1-0')
+
+    fireEvent.keyDown(document, { key: 'ArrowLeft' })
+    await waitFor(() => expect(focusedKey()).toBe('item-1'))
+
+    fireEvent.keyDown(document, { key: 'ArrowLeft' })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /2 sources/ })).toBeInTheDocument(),
+    )
+    expect(screen.queryByText('SOURCES (2)')).not.toBeInTheDocument()
+  })
+
+  it('TestArrowRightOnStandaloneOpensHydratedBodyAndLeftCollapsesIt', async () => {
+    await renderLoadedApp()
+
+    expect(focusedKey()).toBe('item-0')
+    fireEvent.keyDown(document, { key: 'ArrowRight' })
+    expect(await screen.findByText('Lead story body')).toBeInTheDocument()
+
+    fireEvent.keyDown(document, { key: 'ArrowLeft' })
+    await waitFor(() =>
+      expect(screen.queryByText('Lead story body')).not.toBeInTheDocument(),
+    )
+    expect(screen.getByText('A lead story.')).toBeInTheDocument()
+  })
+
+  it('TestMinusDimsToSingleLineStripInRankedAndChrono', async () => {
     const fetchMock = await renderLoadedApp()
 
     fetchMock.mockClear()
@@ -360,27 +462,103 @@ describe('App', () => {
 
     fireEvent.keyDown(document, { key: '-' })
 
-    await waitFor(() => {
-      const call = fetchMock.mock.calls.find(
-        ([input, init]) =>
-          String(input) === '/api/feedback' &&
-          (init?.method ?? 'GET').toUpperCase() === 'POST',
-      )
-      expect(call).toBeDefined()
-      const body = JSON.parse(String(call?.[1]?.body)) as {
-        target_type: string
-        target_id: number
-        value: number
-      }
-      expect(body).toEqual({ target_type: 'article', target_id: 1, value: -1 })
-    })
-
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/feedback')).toEqual({
+        target_type: 'article',
+        target_id: 1,
+        value: -1,
+      }),
+    )
     expect(readMutationCalls(fetchMock)).toHaveLength(0)
     expect(within(sidebar).getByTestId('scope-all')).toHaveTextContent('5')
     expect(screen.getByText('Dimmed')).toBeInTheDocument()
+    expect(screen.getByText('Dimmed · Techmeme')).toBeInTheDocument()
 
-    const row = screen.getByText('Standalone Lead Story').closest('li')
-    await waitFor(() => expect(row).toHaveAttribute('data-dimmed', 'true'))
+    const strip = screen.getByText('Standalone Lead Story').closest('li')
+    await waitFor(() => expect(strip).toHaveAttribute('data-dimmed', 'true'))
+
+    fireEvent.keyDown(document, { key: 'r' })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Chronological' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    )
+    await waitFor(() =>
+      expect(screen.queryByText('Dimmed · Techmeme')).not.toBeInTheDocument(),
+    )
+
+    fireEvent.keyDown(document, { key: '-' })
+    await waitFor(() =>
+      expect(screen.getByText('Dimmed · Techmeme')).toBeInTheDocument(),
+    )
+    await waitFor(() =>
+      expect(screen.queryByText('Dimmed')).not.toBeInTheDocument(),
+    )
+    expect(screen.getByText('Standalone Lead Story').closest('li')).toHaveAttribute(
+      'data-dimmed',
+      'true',
+    )
+  })
+
+  it('TestArrowRightPeeksDimmedStripAndArrowLeftFoldsItBack', async () => {
+    await renderLoadedApp()
+
+    fireEvent.keyDown(document, { key: '-' })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Unfold' })).toBeInTheDocument(),
+    )
+
+    fireEvent.keyDown(document, { key: 'ArrowRight' })
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Unfold' })).not.toBeInTheDocument(),
+    )
+    expect(screen.getByRole('button', { name: /Read full post/ })).toBeInTheDocument()
+
+    fireEvent.keyDown(document, { key: 'ArrowLeft' })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Unfold' })).toBeInTheDocument(),
+    )
+  })
+
+  it('TestLinkblogPreviewIsInlineAndUnsafeLinksAreStripped', async () => {
+    const fetchMock = await renderLoadedApp()
+
+    const link = screen.getByRole('link', { name: 'Example' })
+    expect(link).toHaveAttribute('href', 'https://example.com/roundup')
+    expect(document.querySelector('a[href^="javascript:"]')).toBeNull()
+    expect(screen.getByText(/unsafe link/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('Linkblog Roundup'))
+    await waitFor(() => expect(focusedKey()).toBe('item-2'))
+    fireEvent.keyDown(document, { key: 'ArrowRight' })
+    expect(await screen.findByText('Linkblog hydrated body')).toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input) === '/api/articles/4'),
+    ).toBe(true)
+  })
+
+  it('TestMMarksClusterReadAndUpdatesSidebar', async () => {
+    const fetchMock = await renderLoadedApp()
+
+    fireEvent.click(screen.getByText('Cluster Fixture Headline'))
+    await waitFor(() => expect(focusedKey()).toBe('item-1'))
+
+    fetchMock.mockClear()
+    const sidebar = screen.getByTestId('sidebar')
+    expect(within(sidebar).getByTestId('scope-all')).toHaveTextContent('5')
+
+    fireEvent.keyDown(document, { key: 'm' })
+
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/clusters/100/read')).toEqual({
+        is_read: true,
+      }),
+    )
+
+    await waitFor(() =>
+      expect(within(sidebar).getByTestId('scope-all')).toHaveTextContent('4'),
+    )
   })
 
   it('TestLoginScreenWhenAuthRequired', async () => {

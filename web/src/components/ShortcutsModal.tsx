@@ -17,12 +17,31 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Navigation',
     rows: [
-      { keys: ['j'], description: 'Next item (collapses the open cluster first)' },
-      { keys: ['k'], description: 'Previous item' },
-      { keys: ['n'], description: 'Move selection down without expanding' },
-      { keys: ['p'], description: 'Move selection up without expanding' },
-      { keys: ['o', 'Enter'], description: 'Expand or collapse the selected item' },
-      { keys: ['[', ']'], description: 'Previous / next source tab in an expanded cluster' },
+      {
+        keys: ['j'],
+        description: 'Smart-page down a tall card, then step to the next card or source',
+      },
+      {
+        keys: ['k'],
+        description: 'Smart-page up a tall card, then step back without marking read',
+      },
+      {
+        keys: ['n', 'Shift+J'],
+        description: 'Jump to the next story and mark the skipped one read',
+      },
+      { keys: ['p', 'Shift+K'], description: 'Jump to the previous story' },
+      {
+        keys: ['→'],
+        description: 'Open the focused sub-article or essay',
+      },
+      {
+        keys: ['←'],
+        description: 'Collapse the focused source, then step back to its summary',
+      },
+      {
+        keys: ['o', 'Enter'],
+        description: 'Toggle the focused item, or fold a cluster sources list',
+      },
     ],
   },
   {
@@ -31,7 +50,10 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: ['m'], description: 'Toggle read / unread' },
       { keys: ['s'], description: 'Toggle saved' },
       { keys: ['+', '='], description: 'Toggle "Into this"' },
-      { keys: ['-'], description: 'Toggle "Not into this" (dim, stays unread)' },
+      {
+        keys: ['-'],
+        description: 'Toggle "Not into this": Dim to a quiet 1-line strip, stays unread',
+      },
       { keys: ['v'], description: 'Open the original in a new tab' },
     ],
   },
@@ -55,7 +77,10 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     title: 'Help',
     rows: [
       { keys: ['?'], description: 'Show this keyboard shortcut sheet' },
-      { keys: ['Esc'], description: 'Collapse an expanded item or close a modal / palette' },
+      {
+        keys: ['Esc'],
+        description: 'Collapse the focused item or close a modal / palette',
+      },
     ],
   },
 ]
