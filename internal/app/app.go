@@ -39,6 +39,8 @@ const (
 	defaultTopicLookbackDays = 30
 	// shutdownTimeout bounds graceful HTTP shutdown.
 	shutdownTimeout = 10 * time.Second
+	// feedHTTPTimeout bounds each outbound feed or article request.
+	feedHTTPTimeout = 30 * time.Second
 )
 
 // App holds every wired subsystem of an Edition server.
@@ -132,14 +134,14 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 
 	httpClient := o.httpClient
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = feeds.NewSafeHTTPClient(feedHTTPTimeout, cfg.AllowPrivateFeeds)
 	}
 
 	baseURL := o.baseURL
 	if baseURL == "" {
 		baseURL = cfg.LunaRouteBaseURL
 	}
-	lunarouteClient := lunaroute.NewClient(baseURL, cfg.LunaRouteAPIKey, httpClient)
+	lunarouteClient := lunaroute.NewClient(baseURL, cfg.LunaRouteAPIKey, o.httpClient)
 
 	embedder := o.embedder
 	if embedder == nil {

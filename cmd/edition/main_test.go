@@ -393,6 +393,8 @@ func testConfig() config.Config {
 		StoryDecideThreshold: 0.70,
 		TopicDecideThreshold: 0.65,
 		DimThreshold:         -0.35,
+		// The fixture feeds and story pages run on 127.0.0.1.
+		AllowPrivateFeeds: true,
 	}
 }
 
