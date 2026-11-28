@@ -224,8 +224,10 @@ export function FeedManagerModal({
       bucket.feeds.sort((a, b) => a.title.localeCompare(b.title))
     }
     buckets.sort((a, b) => {
-      if (a.isUncategorized !== b.isUncategorized) {
-        return a.isUncategorized ? 1 : -1
+      const aUncat = a.isUncategorized || a.name.toLowerCase() === 'uncategorized'
+      const bUncat = b.isUncategorized || b.name.toLowerCase() === 'uncategorized'
+      if (aUncat !== bUncat) {
+        return aUncat ? 1 : -1
       }
       return a.name.localeCompare(b.name)
     })
@@ -615,7 +617,7 @@ export function FeedManagerModal({
         role="dialog"
         aria-modal="true"
         aria-label="Manage feeds"
-        className="flex h-[100dvh] w-full flex-col overflow-hidden bg-white shadow-2xl sm:h-[88vh] sm:max-h-[820px] sm:max-w-5xl sm:rounded-xl sm:border sm:border-zinc-200"
+        className="flex h-full w-full flex-col overflow-hidden bg-white shadow-2xl sm:h-[88vh] sm:max-h-[820px] sm:max-w-5xl sm:rounded-xl sm:border sm:border-zinc-200"
       >
         {/* Top bar */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200 px-5 py-3.5">
@@ -624,7 +626,11 @@ export function FeedManagerModal({
               Manage feeds
             </h2>
             <span className="text-[13px] tabular-nums text-zinc-500">
-              {feeds.length} {feeds.length === 1 ? 'subscription' : 'subscriptions'}
+              {feeds.length}
+              <span className="hidden sm:inline">
+                {' '}
+                {feeds.length === 1 ? 'subscription' : 'subscriptions'}
+              </span>
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -1144,7 +1150,7 @@ export function FeedManagerModal({
                                       </div>
                                     </form>
                                   ) : (
-                                    <div className="group flex min-h-[42px] items-center gap-3 px-5 py-2 transition-colors duration-150 hover:bg-zinc-50">
+                                    <div className="group relative flex min-h-[42px] items-center gap-3 px-5 py-2 transition-colors duration-150 hover:bg-zinc-50">
                                       <button
                                         type="button"
                                         onClick={() => startEditing(feed)}
@@ -1176,7 +1182,7 @@ export function FeedManagerModal({
                                               {feed.title}
                                             </span>
                                             {host ? (
-                                              <span className="hidden truncate text-[13px] text-zinc-500 sm:inline">
+                                              <span className="hidden shrink-0 truncate text-[13px] text-zinc-500 sm:inline">
                                                 {host}
                                               </span>
                                             ) : null}
@@ -1195,70 +1201,68 @@ export function FeedManagerModal({
                                         </span>
                                       </button>
 
-                                      <div className="flex shrink-0 items-center gap-1">
-                                        {feed.unread_count > 0 && !confirming ? (
-                                          <span className="mr-1 hidden text-[13px] tabular-nums text-zinc-500 transition-opacity duration-150 md:inline md:group-hover:opacity-0 md:group-focus-within:opacity-0">
-                                            {feed.unread_count}
-                                          </span>
-                                        ) : null}
+                                      {feed.unread_count > 0 && !confirming ? (
+                                        <span className="shrink-0 text-[13px] tabular-nums text-zinc-500 transition-opacity duration-150 md:group-hover:opacity-0 md:group-focus-within:opacity-0">
+                                          {feed.unread_count}
+                                        </span>
+                                      ) : null}
 
-                                        <div
-                                          className={`flex items-center gap-0.5 transition-opacity duration-150 ${
-                                            confirming
-                                              ? 'opacity-100'
-                                              : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
-                                          }`}
+                                      <div
+                                        className={`flex shrink-0 items-center gap-0.5 transition-opacity duration-150 ${
+                                          confirming
+                                            ? 'opacity-100'
+                                            : 'opacity-100 md:pointer-events-none md:absolute md:right-4 md:top-1/2 md:-translate-y-1/2 md:bg-zinc-50 md:pl-3 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100'
+                                        }`}
+                                      >
+                                        <button
+                                          type="button"
+                                          aria-label={`Edit ${feed.title}`}
+                                          onClick={() => startEditing(feed)}
+                                          className={rowActionButton}
                                         >
-                                          <button
-                                            type="button"
-                                            aria-label={`Edit ${feed.title}`}
-                                            onClick={() => startEditing(feed)}
-                                            className={rowActionButton}
-                                          >
-                                            Edit
-                                          </button>
-                                          <button
-                                            type="button"
-                                            aria-label={`${feed.paused ? 'Resume' : 'Pause'} ${feed.title}`}
-                                            onClick={() => void handleTogglePause(feed)}
-                                            className={rowActionButton}
-                                          >
-                                            {feed.paused ? 'Resume' : 'Pause'}
-                                          </button>
-                                          {confirming ? (
-                                            <>
-                                              <button
-                                                type="button"
-                                                aria-label={`Confirm unsubscribe ${feed.title}`}
-                                                onClick={() => void handleDelete(feed)}
-                                                className="rounded-md bg-red-600 px-2.5 py-1 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-red-700"
-                                              >
-                                                Confirm
-                                              </button>
-                                              <button
-                                                type="button"
-                                                aria-label={`Cancel unsubscribe ${feed.title}`}
-                                                onClick={() =>
-                                                  setConfirmingDelete(null)
-                                                }
-                                                className={rowActionButton}
-                                              >
-                                                Cancel
-                                              </button>
-                                            </>
-                                          ) : (
+                                          Edit
+                                        </button>
+                                        <button
+                                          type="button"
+                                          aria-label={`${feed.paused ? 'Resume' : 'Pause'} ${feed.title}`}
+                                          onClick={() => void handleTogglePause(feed)}
+                                          className={`${rowActionButton} hidden md:inline-flex`}
+                                        >
+                                          {feed.paused ? 'Resume' : 'Pause'}
+                                        </button>
+                                        {confirming ? (
+                                          <>
                                             <button
                                               type="button"
-                                              aria-label={`Unsubscribe ${feed.title}`}
-                                              onClick={() =>
-                                                setConfirmingDelete(feed.id)
-                                              }
-                                              className="rounded px-2 py-1 text-[13px] font-medium text-zinc-500 transition-colors duration-150 hover:bg-red-50 hover:text-red-700"
+                                              aria-label={`Confirm unsubscribe ${feed.title}`}
+                                              onClick={() => void handleDelete(feed)}
+                                              className="rounded-md bg-red-600 px-2.5 py-1 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-red-700"
                                             >
-                                              Unsubscribe
+                                              Confirm
                                             </button>
-                                          )}
-                                        </div>
+                                            <button
+                                              type="button"
+                                              aria-label={`Cancel unsubscribe ${feed.title}`}
+                                              onClick={() =>
+                                                setConfirmingDelete(null)
+                                              }
+                                              className={rowActionButton}
+                                            >
+                                              Cancel
+                                            </button>
+                                          </>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            aria-label={`Unsubscribe ${feed.title}`}
+                                            onClick={() =>
+                                              setConfirmingDelete(feed.id)
+                                            }
+                                            className="hidden rounded px-2 py-1 text-[13px] font-medium text-zinc-500 transition-colors duration-150 hover:bg-red-50 hover:text-red-700 md:inline-flex"
+                                          >
+                                            Unsubscribe
+                                          </button>
+                                        )}
                                       </div>
                                     </div>
                                   )}
