@@ -66,6 +66,8 @@ type Article struct {
 	StateUpdatedAt   time.Time       `json:"state_updated_at"`
 	FreshRSSID       *int64          `json:"freshrss_id,omitempty"`
 	Snippet          string          `json:"snippet,omitempty"`
+	PreviewHTML      string          `json:"preview_html,omitempty"`
+	ImageURL         string          `json:"image_url,omitempty"`
 	Topics           []TopicBadge    `json:"topics,omitempty"`
 	AffinityScore    float32         `json:"affinity_score"`
 	IsDimmed         bool            `json:"is_dimmed"`
@@ -125,6 +127,8 @@ type StreamItem struct {
 	Headline          string       `json:"headline"`
 	OverviewHTML      string       `json:"overview_html,omitempty"`
 	Snippet           string       `json:"snippet,omitempty"`
+	PreviewHTML       string       `json:"preview_html,omitempty"`
+	ImageURL          string       `json:"image_url,omitempty"`
 	PublishedAt       time.Time    `json:"published_at"`
 	FeedID            int64        `json:"feed_id,omitempty"`
 	FeedTitle         string       `json:"feed_title,omitempty"`

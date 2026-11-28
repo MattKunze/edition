@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -199,4 +200,122 @@ func isShareIntent(host, urlPath string) bool {
 
 func isMediaPath(urlPath string) bool {
 	return mediaExtensions[strings.ToLower(path.Ext(urlPath))]
+}
+
+// leadImageSkipSubstrings mark tracking beacons, ad inventory, UI chrome,
+// spacers, and avatars rather than editorial artwork.
+var leadImageSkipSubstrings = []string{
+	"feedburner.com",
+	"doubleclick.net",
+	"/pixel",
+	"spacer",
+	"/pml.png",
+	"gravatar.com/avatar",
+}
+
+// minLeadImageEdge is the smallest explicit width or height attribute that
+// still counts as content. Smaller images are pixels, badges, and emojis.
+const minLeadImageEdge = 64
+
+// ExtractLeadImage returns the first content-sized image in an article's HTML
+// body, resolved against articleURL and restricted to safe http(s) URLs.
+// Tracking pixels, ad beacons, spacers, avatars, and .ico/.svg icons are
+// skipped. Returns "" when no image qualifies.
+func ExtractLeadImage(articleURL, htmlBody string) string {
+	if strings.TrimSpace(htmlBody) == "" {
+		return ""
+	}
+	doc, err := html.Parse(strings.NewReader(htmlBody))
+	if err != nil {
+		return ""
+	}
+	base, _ := url.Parse(articleURL)
+
+	lead := ""
+	var walk func(*html.Node) bool
+	walk = func(node *html.Node) bool {
+		if node.Type == html.ElementNode && node.Data == "img" {
+			if candidate := leadImageCandidate(base, node); candidate != "" {
+				lead = candidate
+				return true
+			}
+		}
+		for child := node.FirstChild; child != nil; child = child.NextSibling {
+			if walk(child) {
+				return true
+			}
+		}
+		return false
+	}
+	walk(doc)
+	return lead
+}
+
+// leadImageCandidate resolves one img element to a usable lead image URL.
+func leadImageCandidate(base *url.URL, node *html.Node) string {
+	if isTinyImage(node) {
+		return ""
+	}
+	src := nodeAttr(node, "src")
+	if src == "" || strings.HasPrefix(strings.ToLower(src), "data:") {
+		src = nodeAttr(node, "data-src")
+	}
+	if src == "" {
+		return ""
+	}
+	ref, err := url.Parse(src)
+	if err != nil {
+		return ""
+	}
+	if base != nil {
+		ref = base.ResolveReference(ref)
+	}
+	candidate := SafeHTTPURL(ref.String())
+	if candidate == "" || len(candidate) > MaxIndexedURLLength || isNonContentImage(candidate) {
+		return ""
+	}
+	return candidate
+}
+
+// isTinyImage reports whether an img declares an explicit width or height
+// small enough to be a pixel, badge, or emoji.
+func isTinyImage(node *html.Node) bool {
+	for _, name := range []string{"width", "height"} {
+		value := nodeAttr(node, name)
+		if value == "" {
+			continue
+		}
+		size, err := strconv.Atoi(value)
+		if err == nil && size > 0 && size < minLeadImageEdge {
+			return true
+		}
+	}
+	return false
+}
+
+// isNonContentImage reports whether a resolved URL points at a beacon, ad,
+// spacer, avatar, or icon rather than editorial artwork.
+func isNonContentImage(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return true
+	}
+	target := strings.ToLower(u.Host + u.Path)
+	for _, fragment := range leadImageSkipSubstrings {
+		if strings.Contains(target, fragment) {
+			return true
+		}
+	}
+	lowerPath := strings.ToLower(u.Path)
+	return strings.HasSuffix(lowerPath, ".ico") || strings.HasSuffix(lowerPath, ".svg")
+}
+
+// nodeAttr returns a trimmed attribute value by case-insensitive name.
+func nodeAttr(node *html.Node, name string) string {
+	for _, attr := range node.Attr {
+		if strings.EqualFold(attr.Key, name) {
+			return strings.TrimSpace(attr.Val)
+		}
+	}
+	return ""
 }

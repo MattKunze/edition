@@ -160,3 +160,78 @@ func TestSafeHTTPURL(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractLeadImage(t *testing.T) {
+	t.Run("returns the Hackaday hero image", func(t *testing.T) {
+		articleURL := "https://hackaday.com/2026/11/27/esp32-clock/"
+		body := `<p>A clock build.</p><img width="800" height="447" src="https://hackaday.com/wp-content/uploads/2026/11/esp32.png" alt="ESP32">`
+		want := "https://hackaday.com/wp-content/uploads/2026/11/esp32.png"
+
+		if got := ExtractLeadImage(articleURL, body); got != want {
+			t.Fatalf("ExtractLeadImage() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("skips the Techmeme pml icon and picks the story photo", func(t *testing.T) {
+		articleURL := "http://www.techmeme.com/261127/p14"
+		body := `<div class="ci"><img width="11" height="12" src="http://www.techmeme.com/i/pml.png"></div>` +
+			`<p>The story.</p><img src="http://www.techmeme.com/261127/i14.jpg">`
+		want := "http://www.techmeme.com/261127/i14.jpg"
+
+		if got := ExtractLeadImage(articleURL, body); got != want {
+			t.Fatalf("ExtractLeadImage() = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("rejects tracking pixels, beacons, scripts, data URIs, and icons", func(t *testing.T) {
+		articleURL := "https://example.com/story"
+		body := `<img src="https://tracker.example.net/pixel.gif" width="1" height="1">` +
+			`<img src="https://feeds.feedburner.com/~r/example/~4/beacon">` +
+			`<img src="https://ad.doubleclick.net/ddm/ad/x.png">` +
+			`<img src="javascript:alert(1)">` +
+			`<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">` +
+			`<img src="https://example.com/icons/logo.svg">` +
+			`<img src="https://example.com/favicon.ico">` +
+			`<img src="https://example.com/spacer.gif">` +
+			`<img src="https://secure.gravatar.com/avatar/abc123?s=40">` +
+			`<img src="https://example.com/i/pml.png">`
+
+		if got := ExtractLeadImage(articleURL, body); got != "" {
+			t.Fatalf("ExtractLeadImage() = %q, want no lead image", got)
+		}
+	})
+
+	t.Run("resolves relative and protocol-relative sources against the article URL", func(t *testing.T) {
+		articleURL := "https://news.example.com/posts/42"
+		tests := []struct {
+			name string
+			src  string
+			want string
+		}{
+			{name: "absolute path", src: "/images/lead.jpg", want: "https://news.example.com/images/lead.jpg"},
+			{name: "protocol relative", src: "//cdn.example.org/lead.jpg", want: "https://cdn.example.org/lead.jpg"},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				body := `<img src="` + tc.src + `">`
+				if got := ExtractLeadImage(articleURL, body); got != tc.want {
+					t.Fatalf("ExtractLeadImage() = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("falls back to data-src for lazy-loaded images", func(t *testing.T) {
+		articleURL := "https://example.com/story"
+		want := "https://cdn.example.com/lazy.jpg"
+		bodies := []string{
+			`<img data-src="https://cdn.example.com/lazy.jpg">`,
+			`<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="https://cdn.example.com/lazy.jpg">`,
+		}
+		for _, body := range bodies {
+			if got := ExtractLeadImage(articleURL, body); got != want {
+				t.Fatalf("ExtractLeadImage(%q) = %q, want %q", body, got, want)
+			}
+		}
+	})
+}

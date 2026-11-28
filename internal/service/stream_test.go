@@ -50,7 +50,9 @@ func seedTopic(t *testing.T, pool *pgxpool.Pool, slug, name string) int64 {
 type articleSpec struct {
 	Title         string
 	Author        string
+	ContentHTML   string
 	ContentText   string
+	ExtractedHTML string
 	ExtractedText string
 	PublishedAt   time.Time
 	IsRead        bool
@@ -62,11 +64,12 @@ func seedArticle(t *testing.T, pool *pgxpool.Pool, feedID int64, spec articleSpe
 	t.Helper()
 	slug := strings.ToLower(strings.ReplaceAll(spec.Title, " ", "-"))
 	return insertID(t, pool, `
-		INSERT INTO articles (feed_id, guid, url, title, author, content_text, extracted_text, published_at, is_read, is_saved, saved_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		INSERT INTO articles (feed_id, guid, url, title, author, content_html, content_text, extracted_html, extracted_text, published_at, is_read, is_saved, saved_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING id`,
 		feedID, spec.Title, "https://example.com/articles/"+slug,
-		spec.Title, spec.Author, spec.ContentText, spec.ExtractedText,
+		spec.Title, spec.Author, spec.ContentHTML, spec.ContentText,
+		spec.ExtractedHTML, spec.ExtractedText,
 		spec.PublishedAt, spec.IsRead, spec.IsSaved, spec.SavedAt)
 }
 
@@ -835,11 +838,11 @@ func TestStreamListingUsesCompactSnippetsAndFilterAllPagination(t *testing.T) {
 		t.Fatalf("GetStream feed chrono: %v", err)
 	}
 	item := streamItem(t, page, "article", longArticle)
-	if want := longText[:300]; item.Snippet != want {
-		t.Errorf("stream item Snippet = %q, want the first 300 characters of the body", item.Snippet)
+	if want := longText[:360]; item.Snippet != want {
+		t.Errorf("stream item Snippet = %q, want the first 360 characters of the body", item.Snippet)
 	}
-	if len(item.Snippet) != 300 {
-		t.Errorf("stream item Snippet length = %d, want 300", len(item.Snippet))
+	if len(item.Snippet) != 360 {
+		t.Errorf("stream item Snippet length = %d, want 360", len(item.Snippet))
 	}
 
 	got := []int64{}
@@ -859,5 +862,130 @@ func TestStreamListingUsesCompactSnippetsAndFilterAllPagination(t *testing.T) {
 	}
 	if !slices.Equal(got, wantOrder) {
 		t.Errorf("filter=all page IDs = %v, want %v", got, wantOrder)
+	}
+}
+
+// TestStreamClusterMemberSnippetsPreviewHTMLAndLeadImage proves the river
+// payload carries member snippets, inline previews for short posts, and lead
+// images for the final page without exposing full article bodies.
+func TestStreamClusterMemberSnippetsPreviewHTMLAndLeadImage(t *testing.T) {
+	pool := db.NewTestPool(t)
+	ctx := context.Background()
+	svc := service.NewStreamService(pool)
+
+	now := time.Now().UTC()
+	feed := seedFeed(t, pool, "River Feed")
+
+	pixelURL := "https://cdn.example.com/tracking-pixel.gif"
+	memberOneHTML := `<p>First outlet coverage.</p><img src="` + pixelURL + `" width="1" height="1">`
+	heroURL := "https://cdn.example.com/cluster-hero.jpg"
+	memberTwoHTML := `<p>Second outlet coverage with a hero photo.</p><img src="` + heroURL + `" width="800" height="450" alt="hero">`
+
+	memberOne := seedArticle(t, pool, feed, articleSpec{
+		Title:       "Cluster member with a pixel",
+		ContentText: "The first outlet covers the shared event with a tracking pixel.",
+		ContentHTML: memberOneHTML,
+		PublishedAt: now.Add(-2 * time.Hour),
+	})
+	memberTwo := seedArticle(t, pool, feed, articleSpec{
+		Title:       "Cluster member with a hero image",
+		ContentText: "The second outlet covers the shared event with a real hero photograph.",
+		ContentHTML: memberTwoHTML,
+		PublishedAt: now.Add(-90 * time.Minute),
+	})
+	clusterID := seedCluster(t, pool, "Shared event", now.Add(-90*time.Minute), memberOne, memberTwo)
+
+	shortText := strings.Repeat("Linkblog. ", 19) + "Last link." // exactly 200 characters
+	thumbURL := "https://cdn.example.com/linkblog-thumb.jpg"
+	shortHTML := `<p>Quick link: <a href="https://example.net/story">this story</a>.</p>` +
+		`<img src="` + thumbURL + `" width="640" height="360">`
+	shortID := seedArticle(t, pool, feed, articleSpec{
+		Title:       "Short linkblog",
+		ContentText: shortText,
+		ContentHTML: shortHTML,
+		PublishedAt: now.Add(-30 * time.Minute),
+	})
+
+	longText := strings.Repeat("Longform essay body sentence. ", 100) // exactly 3000 characters
+	essayURL := "https://cdn.example.com/essay-hero.jpg"
+	longHTML := strings.Repeat("<p>"+strings.Repeat("x", 90)+"</p>", 85) +
+		`<img src="` + essayURL + `" width="1200" height="630">`
+	longID := seedArticle(t, pool, feed, articleSpec{
+		Title:       "Long essay",
+		ContentText: longText,
+		ContentHTML: longHTML,
+		PublishedAt: now.Add(-3 * time.Hour),
+	})
+
+	page, err := svc.GetStream(ctx, model.StreamQuery{Scope: "all", Filter: "all"})
+	if err != nil {
+		t.Fatalf("GetStream all/all: %v", err)
+	}
+
+	clusterItem := streamItem(t, page, "cluster", clusterID)
+	if clusterItem.ImageURL != heroURL {
+		t.Errorf("cluster ImageURL = %q, want the member hero image %q", clusterItem.ImageURL, heroURL)
+	}
+	if len(clusterItem.Articles) != 2 {
+		t.Fatalf("cluster member count = %d, want 2", len(clusterItem.Articles))
+	}
+	membersByID := make(map[int64]model.Article, len(clusterItem.Articles))
+	for _, member := range clusterItem.Articles {
+		if member.Snippet == "" {
+			t.Errorf("cluster member %d Snippet is empty", member.ID)
+		}
+		if member.ContentHTML != "" {
+			t.Errorf("cluster member %d ContentHTML = %q, want empty in the stream payload", member.ID, member.ContentHTML)
+		}
+		membersByID[member.ID] = member
+	}
+	if got := membersByID[memberOne].ImageURL; got != "" {
+		t.Errorf("pixel-only member ImageURL = %q, want empty", got)
+	}
+	if got := membersByID[memberTwo].ImageURL; got != heroURL {
+		t.Errorf("hero member ImageURL = %q, want %q", got, heroURL)
+	}
+
+	shortItem := streamItem(t, page, "article", shortID)
+	if shortItem.PreviewHTML == "" {
+		t.Error("short linkblog PreviewHTML is empty")
+	}
+	if shortItem.PreviewHTML != shortHTML {
+		t.Errorf("short linkblog PreviewHTML = %q, want %q", shortItem.PreviewHTML, shortHTML)
+	}
+	if shortItem.ImageURL != thumbURL {
+		t.Errorf("short linkblog ImageURL = %q, want %q", shortItem.ImageURL, thumbURL)
+	}
+	if shortItem.Snippet != shortText {
+		t.Errorf("short linkblog Snippet = %q, want %q", shortItem.Snippet, shortText)
+	}
+
+	longItem := streamItem(t, page, "article", longID)
+	if longItem.PreviewHTML != "" {
+		t.Errorf("long essay PreviewHTML length = %d, want empty", len(longItem.PreviewHTML))
+	}
+	if longItem.Snippet == "" {
+		t.Error("long essay Snippet is empty")
+	}
+	if len(longItem.Snippet) != 360 {
+		t.Errorf("long essay Snippet length = %d, want 360", len(longItem.Snippet))
+	}
+	if longItem.ImageURL != essayURL {
+		t.Errorf("long essay ImageURL = %q, want %q", longItem.ImageURL, essayURL)
+	}
+
+	shortArticle, err := svc.GetArticle(ctx, shortID)
+	if err != nil {
+		t.Fatalf("GetArticle short linkblog: %v", err)
+	}
+	if shortArticle.ImageURL != thumbURL {
+		t.Errorf("GetArticle short linkblog ImageURL = %q, want %q", shortArticle.ImageURL, thumbURL)
+	}
+	longArticle, err := svc.GetArticle(ctx, longID)
+	if err != nil {
+		t.Fatalf("GetArticle long essay: %v", err)
+	}
+	if longArticle.ImageURL != essayURL {
+		t.Errorf("GetArticle long essay ImageURL = %q, want %q", longArticle.ImageURL, essayURL)
 	}
 }
