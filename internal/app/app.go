@@ -180,13 +180,17 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		DeciderModel:    cfg.DeciderModel,
 		LLMModel:        cfg.LLMModel,
 		DecideThreshold: cfg.TopicDecideThreshold,
-	})
+	}).WithEmbedder(embedder)
 	ranker := ranking.NewRanker(pool, cfg.EmbedModel, cfg.DimThreshold)
 
+	aiReady := cfg.LunaRouteAPIKey != "" || (o.embedder != nil && o.decider != nil && o.llm != nil)
 	stream := service.NewStreamService(pool)
 	mutations := service.NewMutationService(pool, ranker)
 	feedService := service.NewFeedService(pool, discoverer, poller, opml)
 	topicService := service.NewTopicService(pool, queue)
+	if aiReady {
+		topicService = topicService.WithPreviewer(topics)
+	}
 
 	auth, err := api.NewAuthManager(cfg.Password, cfg.PasswordHash, cfg.SessionSecret)
 	if err != nil {
@@ -234,7 +238,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Auth:         auth,
 		Handler:      handler,
 		ownsPool:     ownsPool,
-		aiReady:      cfg.LunaRouteAPIKey != "" || (o.embedder != nil && o.decider != nil && o.llm != nil),
+		aiReady:      aiReady,
 	}
 	application.registerHandlers()
 

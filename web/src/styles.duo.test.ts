@@ -42,4 +42,8 @@ describe('iPhone Duo Safari CSS architecture', () => {
     expect(stylesCss).toContain('env(viewport-segment-width 0 0)')
     expect(stylesCss).toContain('env(viewport-segment-width 1 0)')
   })
+
+  it('sets 16px font size on touch inputs under pointer: coarse to prevent iOS Safari auto-zoom', () => {
+    expect(stylesCss).toMatch(/@media\s*\(pointer:\s*coarse\)[\s\S]*textarea[\s\S]*font-size:\s*16px/)
+  })
 })

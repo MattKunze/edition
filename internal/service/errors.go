@@ -16,4 +16,8 @@ var (
 	// ErrInvalidInput reports a malformed or unsupported request, such as an
 	// unknown stream scope or a feedback value outside -1/0/1.
 	ErrInvalidInput = errors.New("invalid input")
+
+	// ErrUnavailable reports that an optional capability (such as AI preview)
+	// is not configured on this server.
+	ErrUnavailable = errors.New("service unavailable")
 )

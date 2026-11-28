@@ -20,6 +20,30 @@ func (h *handlers) listTopics(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, topics)
 }
 
+// previewTopic evaluates a draft custom topic name and prompt against recent
+// articles without persisting it.
+func (h *handlers) previewTopic(w http.ResponseWriter, r *http.Request) {
+	if h.topics == nil {
+		WriteError(w, http.StatusNotImplemented, "topics unavailable")
+		return
+	}
+	var body struct {
+		Name   string `json:"name"`
+		Prompt string `json:"prompt"`
+	}
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+
+	preview, err := h.topics.PreviewTopic(r.Context(), body.Name, body.Prompt)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	WriteJSON(w, http.StatusOK, preview)
+}
+
 // createTopic creates a user-defined prompt-driven topic and kicks off
 // background classification of recent articles.
 func (h *handlers) createTopic(w http.ResponseWriter, r *http.Request) {

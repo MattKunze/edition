@@ -236,6 +236,25 @@ type SyncSnapshot struct {
 	Articles         []Article     `json:"articles"`
 }
 
+// TopicPreviewArticle is a recent article matching a draft custom topic.
+type TopicPreviewArticle struct {
+	ID          int64     `json:"id"`
+	Title       string    `json:"title"`
+	FeedTitle   string    `json:"feed_title"`
+	URL         string    `json:"url"`
+	Snippet     string    `json:"snippet,omitempty"`
+	PublishedAt time.Time `json:"published_at"`
+	Confidence  float64   `json:"confidence"`
+}
+
+// TopicPreview reports which recent articles match a draft topic name and prompt.
+type TopicPreview struct {
+	Matches      []TopicPreviewArticle `json:"matches"`
+	ScannedCount int                   `json:"scanned_count"`
+	TotalRecent  int                   `json:"total_recent"`
+	LookbackDays int                   `json:"lookback_days"`
+}
+
 // DiscoveredFeed is a feed URL found by site auto-discovery.
 type DiscoveredFeed struct {
 	URL   string `json:"url"`

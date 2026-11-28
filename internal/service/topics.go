@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/jackc/pgx/v5"
@@ -15,18 +16,50 @@ import (
 	"github.com/obra/edition/internal/model"
 )
 
-const defaultCustomTopicBackfillDays = 14
+const (
+	defaultCustomTopicBackfillDays = 14
+	topicPreviewTimeout            = 60 * time.Second
+)
+
+// TopicPreviewer evaluates a draft custom topic against recent articles without
+// persisting it.
+type TopicPreviewer interface {
+	PreviewTopic(ctx context.Context, name, prompt string, lookbackDays int) (*model.TopicPreview, error)
+}
 
 // TopicService manages user-defined prompt-driven topics and lists active topics.
 type TopicService struct {
-	pool  *pgxpool.Pool
-	queue model.JobEnqueuer
+	pool      *pgxpool.Pool
+	queue     model.JobEnqueuer
+	previewer TopicPreviewer
 }
 
 // NewTopicService builds a TopicService. queue may be nil when background
 // backfill is not configured (for example in unit tests without a worker loop).
 func NewTopicService(pool *pgxpool.Pool, queue model.JobEnqueuer) *TopicService {
 	return &TopicService{pool: pool, queue: queue}
+}
+
+// WithPreviewer attaches a TopicPreviewer used by PreviewTopic.
+func (s *TopicService) WithPreviewer(previewer TopicPreviewer) *TopicService {
+	s.previewer = previewer
+	return s
+}
+
+// PreviewTopic returns recent posts that would match a draft custom topic name
+// and clustering prompt without creating or modifying any topic row.
+func (s *TopicService) PreviewTopic(ctx context.Context, name, prompt string) (*model.TopicPreview, error) {
+	name = strings.TrimSpace(name)
+	prompt = strings.TrimSpace(prompt)
+	if name == "" || prompt == "" {
+		return nil, ErrInvalidInput
+	}
+	if s.previewer == nil {
+		return nil, ErrUnavailable
+	}
+	previewCtx, cancel := context.WithTimeout(ctx, topicPreviewTimeout)
+	defer cancel()
+	return s.previewer.PreviewTopic(previewCtx, name, prompt, defaultCustomTopicBackfillDays)
 }
 
 // TopicUpdate carries the optional fields to apply in UpdateTopic.

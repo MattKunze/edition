@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -24,6 +26,12 @@ const (
 	topicDefaultBackfillDays        = 14
 	topicBackfillArticleLimit       = 500
 	topicBackfillWorkers            = 6
+	topicPreviewSemanticLimit       = 40
+	topicPreviewRecentLimit         = 15
+	topicPreviewMaxCandidates       = 50
+	topicPreviewMaxMatches          = 25
+	topicPreviewWorkers             = 10
+	topicPreviewSnippetLimit        = 220
 	topicDiscoveryArticleLimit      = 5000
 	topicRepresentativeTitleLimit   = 10
 	topicCandidateLimit             = 6
@@ -43,10 +51,11 @@ type TopicConfig struct {
 // TopicManager discovers high-level topics from article embeddings and
 // assigns articles to the topics that describe them.
 type TopicManager struct {
-	pool    *pgxpool.Pool
-	decider model.Decider
-	llm     model.TextGenerator
-	cfg     TopicConfig
+	pool     *pgxpool.Pool
+	embedder model.Embedder
+	decider  model.Decider
+	llm      model.TextGenerator
+	cfg      TopicConfig
 }
 
 // NewTopicManager builds a TopicManager, applying default thresholds for
@@ -59,6 +68,13 @@ func NewTopicManager(pool *pgxpool.Pool, decider model.Decider, llm model.TextGe
 		cfg.MaxTopicsPerArticle = topicDefaultMaxTopicsPerArticle
 	}
 	return &TopicManager{pool: pool, decider: decider, llm: llm, cfg: cfg}
+}
+
+// WithEmbedder attaches an Embedder used by PreviewTopic for semantic candidate
+// recall across the lookback window.
+func (m *TopicManager) WithEmbedder(embedder model.Embedder) *TopicManager {
+	m.embedder = embedder
+	return m
 }
 
 const topicDiscoverInstructions = `You maintain the sidebar topic feeds for a personal RSS reader.
@@ -650,6 +666,93 @@ func (m *TopicManager) AssignArticleTopics(ctx context.Context, articleID int64)
 	return m.topicReplaceAssignments(ctx, articleID, selected)
 }
 
+type topicScoreArticle struct {
+	id      int64
+	title   string
+	excerpt string
+}
+
+type topicScoreResult struct {
+	articleID int64
+	score     float64
+	passed    bool
+}
+
+// scoreArticlesForCandidate runs the configured System One decider across
+// articles in parallel using the exact custom/auto topic question format.
+func (m *TopicManager) scoreArticlesForCandidate(
+	ctx context.Context,
+	candidate topicCandidate,
+	articles []topicScoreArticle,
+	workers int,
+) ([]topicScoreResult, error) {
+	if len(articles) == 0 {
+		return nil, nil
+	}
+	if workers <= 0 {
+		workers = topicBackfillWorkers
+	}
+	if len(articles) < workers {
+		workers = len(articles)
+	}
+
+	workCh := make(chan topicScoreArticle, len(articles))
+	for _, a := range articles {
+		workCh <- a
+	}
+	close(workCh)
+
+	results := make([]topicScoreResult, 0, len(articles))
+	var (
+		mu       sync.Mutex
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	singleCandidate := []topicCandidate{candidate}
+	question := candidate.question()
+
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for article := range workCh {
+				if workCtx.Err() != nil {
+					return
+				}
+				state := topicAssignmentState(article.title, article.excerpt, singleCandidate)
+				scores, decideErr := m.decider.Decide(workCtx, m.cfg.DeciderModel, state, map[string]string{
+					candidate.Slug: question,
+				})
+				if decideErr != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("decide topic %q for article %d: %w", candidate.Slug, article.id, decideErr)
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
+				score := scores[candidate.Slug]
+				mu.Lock()
+				results = append(results, topicScoreResult{
+					articleID: article.id,
+					score:     score,
+					passed:    score >= m.cfg.DecideThreshold,
+				})
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return results, nil
+}
+
 // BackfillTopic evaluates one active topic (typically a newly created or edited
 // custom prompt topic) against recent articles, attaching passing articles and
 // removing stale non-matching assignments for that topic.
@@ -671,12 +774,6 @@ func (m *TopicManager) BackfillTopic(ctx context.Context, topicID int64, lookbac
 		return 0, fmt.Errorf("load topic %d for backfill: %w", topicID, err)
 	}
 
-	type backfillArticle struct {
-		id      int64
-		title   string
-		excerpt string
-	}
-
 	rows, err := m.pool.Query(ctx, `
 		SELECT id, title, coalesce(content_text, ''), coalesce(extracted_text, '')
 		FROM articles
@@ -688,7 +785,7 @@ func (m *TopicManager) BackfillTopic(ctx context.Context, topicID int64, lookbac
 	}
 	defer rows.Close()
 
-	var articles []backfillArticle
+	var articles []topicScoreArticle
 	for rows.Next() {
 		var (
 			id            int64
@@ -699,7 +796,7 @@ func (m *TopicManager) BackfillTopic(ctx context.Context, topicID int64, lookbac
 		if err := rows.Scan(&id, &title, &contentText, &extractedText); err != nil {
 			return 0, fmt.Errorf("scan backfill article: %w", err)
 		}
-		articles = append(articles, backfillArticle{
+		articles = append(articles, topicScoreArticle{
 			id:      id,
 			title:   title,
 			excerpt: topicBestExcerpt(contentText, extractedText, topicExcerptLimit),
@@ -712,69 +809,9 @@ func (m *TopicManager) BackfillTopic(ctx context.Context, topicID int64, lookbac
 		return 0, nil
 	}
 
-	type scoreResult struct {
-		articleID int64
-		score     float64
-		passed    bool
-	}
-
-	workCh := make(chan backfillArticle, len(articles))
-	for _, a := range articles {
-		workCh <- a
-	}
-	close(workCh)
-
-	results := make([]scoreResult, 0, len(articles))
-	var (
-		mu       sync.Mutex
-		firstErr error
-		wg       sync.WaitGroup
-	)
-	workCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	workerCount := topicBackfillWorkers
-	if len(articles) < workerCount {
-		workerCount = len(articles)
-	}
-	singleCandidate := []topicCandidate{candidate}
-	question := candidate.question()
-
-	for i := 0; i < workerCount; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for article := range workCh {
-				if workCtx.Err() != nil {
-					return
-				}
-				state := topicAssignmentState(article.title, article.excerpt, singleCandidate)
-				scores, decideErr := m.decider.Decide(workCtx, m.cfg.DeciderModel, state, map[string]string{
-					candidate.Slug: question,
-				})
-				if decideErr != nil {
-					mu.Lock()
-					if firstErr == nil {
-						firstErr = fmt.Errorf("decide topic %d for article %d: %w", topicID, article.id, decideErr)
-						cancel()
-					}
-					mu.Unlock()
-					return
-				}
-				score := scores[candidate.Slug]
-				mu.Lock()
-				results = append(results, scoreResult{
-					articleID: article.id,
-					score:     score,
-					passed:    score >= m.cfg.DecideThreshold,
-				})
-				mu.Unlock()
-			}
-		}()
-	}
-	wg.Wait()
-	if firstErr != nil {
-		return 0, firstErr
+	results, err := m.scoreArticlesForCandidate(ctx, candidate, articles, topicBackfillWorkers)
+	if err != nil {
+		return 0, err
 	}
 
 	tx, err := m.pool.Begin(ctx)
@@ -825,6 +862,189 @@ func (m *TopicManager) BackfillTopic(ctx context.Context, topicID int64, lookbac
 		return 0, fmt.Errorf("commit backfill for topic %d: %w", topicID, err)
 	}
 	return matched, nil
+}
+
+// PreviewTopic evaluates a draft custom topic name and prompt against recent
+// articles without persisting anything. When an Embedder is attached, it uses
+// pgvector cosine similarity across the lookback window plus the newest posts
+// so niche prompts find matching stories quickly before scoring with the exact
+// same System One decider used by BackfillTopic.
+func (m *TopicManager) PreviewTopic(ctx context.Context, name, prompt string, lookbackDays int) (*model.TopicPreview, error) {
+	if lookbackDays <= 0 {
+		lookbackDays = topicDefaultBackfillDays
+	}
+
+	var totalRecent int
+	if err := m.pool.QueryRow(ctx, `
+		SELECT count(*)
+		FROM articles
+		WHERE published_at >= now() - ($1::int * interval '1 day')`,
+		lookbackDays).Scan(&totalRecent); err != nil {
+		return nil, fmt.Errorf("count recent articles for topic preview: %w", err)
+	}
+	if totalRecent == 0 {
+		return &model.TopicPreview{
+			Matches:      []model.TopicPreviewArticle{},
+			ScannedCount: 0,
+			TotalRecent:  0,
+			LookbackDays: lookbackDays,
+		}, nil
+	}
+
+	type previewRow struct {
+		id          int64
+		title       string
+		feedTitle   string
+		url         string
+		snippet     string
+		excerpt     string
+		publishedAt time.Time
+	}
+
+	seen := make(map[int64]bool, topicPreviewMaxCandidates)
+	candidates := make([]previewRow, 0, topicPreviewMaxCandidates)
+	appendRows := func(rows pgx.Rows) error {
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				row           previewRow
+				contentText   string
+				extractedText string
+			)
+			if err := rows.Scan(&row.id, &row.title, &row.feedTitle, &row.url, &contentText, &extractedText, &row.publishedAt); err != nil {
+				return err
+			}
+			if seen[row.id] || len(candidates) >= topicPreviewMaxCandidates {
+				continue
+			}
+			seen[row.id] = true
+			excerpt := topicBestExcerpt(contentText, extractedText, topicExcerptLimit)
+			row.excerpt = excerpt
+			row.snippet = topicCompactSnippet(excerpt, topicPreviewSnippetLimit)
+			candidates = append(candidates, row)
+		}
+		return rows.Err()
+	}
+
+	// Stage 1: Semantic recall over the lookback window when an Embedder is available.
+	if m.embedder != nil && m.cfg.EmbedModel != "" {
+		queryText := strings.TrimSpace(name) + ": " + strings.TrimSpace(prompt)
+		vecs, embedErr := m.embedder.Embed(ctx, m.cfg.EmbedModel, []string{queryText})
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if embedErr != nil {
+			slog.Warn("topic preview embedding failed, falling back to recent articles", "error", embedErr)
+		} else if len(vecs) > 0 && len(vecs[0]) > 0 {
+			qVec := pgvector.NewVector(vecs[0])
+			rows, err := m.pool.Query(ctx, `
+				SELECT a.id, a.title, coalesce(f.title, ''), a.url,
+				       coalesce(a.content_text, ''), coalesce(a.extracted_text, ''), a.published_at
+				FROM article_embeddings e
+				JOIN articles a ON a.id = e.article_id
+				JOIN feeds f ON f.id = a.feed_id
+				WHERE e.model = $1
+				  AND e.dims = $2
+				  AND a.published_at >= now() - ($3::int * interval '1 day')
+				ORDER BY e.embedding <=> $4
+				LIMIT $5`,
+				m.cfg.EmbedModel, len(vecs[0]), lookbackDays, qVec, topicPreviewSemanticLimit)
+			if err != nil {
+				return nil, fmt.Errorf("load semantic preview candidates: %w", err)
+			}
+			if err := appendRows(rows); err != nil {
+				return nil, fmt.Errorf("scan semantic preview candidates: %w", err)
+			}
+		}
+	}
+
+	// Stage 2: Supplement with most recent posts (covers unembedded posts or fallback).
+	recentLimit := topicPreviewRecentLimit
+	if len(candidates) == 0 {
+		recentLimit = topicPreviewMaxCandidates
+	}
+	if len(candidates) < topicPreviewMaxCandidates {
+		rows, err := m.pool.Query(ctx, `
+			SELECT a.id, a.title, coalesce(f.title, ''), a.url,
+			       coalesce(a.content_text, ''), coalesce(a.extracted_text, ''), a.published_at
+			FROM articles a
+			JOIN feeds f ON f.id = a.feed_id
+			WHERE a.published_at >= now() - ($1::int * interval '1 day')
+			ORDER BY a.published_at DESC, a.id DESC
+			LIMIT $2`, lookbackDays, recentLimit)
+		if err != nil {
+			return nil, fmt.Errorf("load recent preview candidates: %w", err)
+		}
+		if err := appendRows(rows); err != nil {
+			return nil, fmt.Errorf("scan recent preview candidates: %w", err)
+		}
+	}
+
+	scoreInputs := make([]topicScoreArticle, len(candidates))
+	byID := make(map[int64]previewRow, len(candidates))
+	for i, c := range candidates {
+		scoreInputs[i] = topicScoreArticle{
+			id:      c.id,
+			title:   c.title,
+			excerpt: c.excerpt,
+		}
+		byID[c.id] = c
+	}
+
+	draftCandidate := topicCandidate{
+		Slug:   "preview",
+		Name:   strings.TrimSpace(name),
+		Source: "manual",
+		Prompt: strings.TrimSpace(prompt),
+	}
+	scored, err := m.scoreArticlesForCandidate(ctx, draftCandidate, scoreInputs, topicPreviewWorkers)
+	if err != nil {
+		return nil, err
+	}
+
+	matches := make([]model.TopicPreviewArticle, 0)
+	for _, res := range scored {
+		if !res.passed {
+			continue
+		}
+		row := byID[res.articleID]
+		matches = append(matches, model.TopicPreviewArticle{
+			ID:          row.id,
+			Title:       row.title,
+			FeedTitle:   row.feedTitle,
+			URL:         row.url,
+			Snippet:     row.snippet,
+			PublishedAt: row.publishedAt,
+			Confidence:  res.score,
+		})
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		if matches[i].Confidence != matches[j].Confidence {
+			return matches[i].Confidence > matches[j].Confidence
+		}
+		if !matches[i].PublishedAt.Equal(matches[j].PublishedAt) {
+			return matches[i].PublishedAt.After(matches[j].PublishedAt)
+		}
+		return matches[i].ID > matches[j].ID
+	})
+	if len(matches) > topicPreviewMaxMatches {
+		matches = matches[:topicPreviewMaxMatches]
+	}
+
+	return &model.TopicPreview{
+		Matches:      matches,
+		ScannedCount: len(candidates),
+		TotalRecent:  totalRecent,
+		LookbackDays: lookbackDays,
+	}, nil
+}
+
+func topicCompactSnippet(text string, limit int) string {
+	collapsed := strings.Join(strings.Fields(text), " ")
+	if limit <= 0 || utf8.RuneCountInString(collapsed) <= limit {
+		return collapsed
+	}
+	return strings.TrimSpace(string([]rune(collapsed)[:limit-1])) + "…"
 }
 
 // topicBestExcerpt prefers substantive feed text and supplements it with the

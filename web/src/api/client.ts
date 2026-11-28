@@ -17,6 +17,7 @@ import type {
   StreamScope,
   StreamSort,
   SyncSnapshot,
+  TopicPreview,
   TopicRecord,
 } from './types'
 
@@ -299,6 +300,18 @@ export const apiClient = {
 
   createTopic(input: TopicCreateInput): Promise<TopicRecord> {
     return jsonRequest<TopicRecord>('/api/topics', 'POST', input)
+  },
+
+  previewTopic(
+    input: TopicCreateInput,
+    opts?: { signal?: AbortSignal },
+  ): Promise<TopicPreview> {
+    return request<TopicPreview>('/api/topics/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+      signal: opts?.signal,
+    })
   },
 
   updateTopic(id: number, patch: TopicPatch): Promise<TopicRecord> {

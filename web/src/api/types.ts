@@ -98,6 +98,23 @@ export interface TopicRecord {
   status: string
 }
 
+export interface TopicPreviewArticle {
+  id: number
+  title: string
+  feed_title: string
+  url: string
+  snippet?: string
+  published_at: string
+  confidence: number
+}
+
+export interface TopicPreview {
+  matches: TopicPreviewArticle[]
+  scanned_count: number
+  total_recent: number
+  lookback_days: number
+}
+
 export interface SidebarFeed {
   id: number
   kind: string

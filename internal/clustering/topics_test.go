@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -775,4 +776,110 @@ type topicFuncDecider struct {
 
 func (d *topicFuncDecider) Decide(_ context.Context, _ string, state string, prompts map[string]string) (map[string]float64, error) {
 	return d.fn(state, prompts), nil
+}
+
+type topicStubEmbedder struct {
+	vec []float32
+}
+
+func (e *topicStubEmbedder) Embed(_ context.Context, _ string, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i := range texts {
+		out[i] = e.vec
+	}
+	return out, nil
+}
+
+func TestTopicManagerPreviewTopicSemanticAndReadOnly(t *testing.T) {
+	ctx := context.Background()
+	pool := db.NewTestPool(t)
+	feedID := topicSeedFeed(t, pool)
+
+	now := time.Now().UTC()
+	// Seed a niche matching article from 8 days ago with embedding along dim 0,
+	// plus 55 newer unrelated articles along dim 1 so pure recency-only top-50
+	// would miss the older matching post unless pgvector semantic recall works.
+	matchVec := make([]float32, topicTestDims)
+	matchVec[0] = 1
+	otherVec := make([]float32, topicTestDims)
+	otherVec[1] = 1
+
+	var matchID int64
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO articles (feed_id, guid, url, title, content_text, published_at)
+		VALUES ($1, 'match-old', 'https://preview.example/keeb', 'Custom QMK Split Keyboard Build', 'Building a wireless ZMK split ergonomic keyboard.', $2)
+		RETURNING id`, feedID, now.Add(-8*24*time.Hour)).Scan(&matchID); err != nil {
+		t.Fatalf("insert match article: %v", err)
+	}
+	topicSeedEmbedding(t, pool, matchID, topicTestModel, matchVec)
+
+	for i := 0; i < 55; i++ {
+		var id int64
+		if err := pool.QueryRow(ctx, `
+			INSERT INTO articles (feed_id, guid, url, title, content_text, published_at)
+			VALUES ($1, $2, $3, $4, 'General cooking recipes and kitchen tips.', $5)
+			RETURNING id`,
+			feedID,
+			fmt.Sprintf("other-%d", i),
+			fmt.Sprintf("https://preview.example/other-%d", i),
+			fmt.Sprintf("Cooking Recipe %d", i),
+			now.Add(-time.Duration(i+1)*time.Minute),
+		).Scan(&id); err != nil {
+			t.Fatalf("insert unrelated article %d: %v", i, err)
+		}
+		topicSeedEmbedding(t, pool, id, topicTestModel, otherVec)
+	}
+
+	var (
+		seenMu       sync.Mutex
+		seenQuestion string
+	)
+	decider := &topicFuncDecider{
+		fn: func(state string, prompts map[string]string) map[string]float64 {
+			for k, q := range prompts {
+				seenMu.Lock()
+				seenQuestion = q
+				seenMu.Unlock()
+				if strings.Contains(state, "QMK Split Keyboard") {
+					return map[string]float64{k: 0.91}
+				}
+				return map[string]float64{k: 0.08}
+			}
+			return map[string]float64{}
+		},
+	}
+
+	mgr := NewTopicManager(pool, decider, &topicStubLLM{}, TopicConfig{
+		EmbedModel:   topicTestModel,
+		DeciderModel: "test-decider",
+	}).WithEmbedder(&topicStubEmbedder{vec: matchVec})
+
+	preview, err := mgr.PreviewTopic(ctx, "Mechanical Keyboards", "Split ergonomic keyboards, QMK, and ZMK firmware.", 14)
+	if err != nil {
+		t.Fatalf("PreviewTopic: %v", err)
+	}
+	if !strings.Contains(seenQuestion, "Split ergonomic keyboards, QMK, and ZMK firmware.") {
+		t.Fatalf("decider question = %q, want custom prompt", seenQuestion)
+	}
+	if preview.TotalRecent != 56 {
+		t.Fatalf("TotalRecent = %d, want 56", preview.TotalRecent)
+	}
+	if preview.ScannedCount == 0 || preview.ScannedCount > 50 {
+		t.Fatalf("ScannedCount = %d, want 1..50", preview.ScannedCount)
+	}
+	if len(preview.Matches) != 1 || preview.Matches[0].ID != matchID {
+		t.Fatalf("Matches = %+v, want only matchID=%d", preview.Matches, matchID)
+	}
+	if preview.Matches[0].FeedTitle == "" || preview.Matches[0].Confidence < 0.90 {
+		t.Fatalf("match metadata incomplete: %+v", preview.Matches[0])
+	}
+
+	// Preview must be strictly read-only (0 topics persisted).
+	var topicCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM topics`).Scan(&topicCount); err != nil {
+		t.Fatalf("count topics: %v", err)
+	}
+	if topicCount != 0 {
+		t.Fatalf("topics count after preview = %d, want 0", topicCount)
+	}
 }

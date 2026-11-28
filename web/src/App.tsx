@@ -1234,6 +1234,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           await store.refreshSidebar()
         }}
         onDeleteTopic={deleteTopicById}
+        onPreviewTopic={apiClient.previewTopic}
       />
 
       <MobileTabBar

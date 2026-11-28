@@ -78,6 +78,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("DELETE /api/feeds/{id}", auth.RequireAuth(http.HandlerFunc(h.deleteFeed)))
 	mux.Handle("GET /api/topics", auth.RequireAuth(http.HandlerFunc(h.listTopics)))
 	mux.Handle("POST /api/topics", auth.RequireAuth(http.HandlerFunc(h.createTopic)))
+	mux.Handle("POST /api/topics/preview", auth.RequireAuth(http.HandlerFunc(h.previewTopic)))
 	mux.Handle("PATCH /api/topics/{id}", auth.RequireAuth(http.HandlerFunc(h.updateTopic)))
 	mux.Handle("DELETE /api/topics/{id}", auth.RequireAuth(http.HandlerFunc(h.deleteTopic)))
 
@@ -132,6 +133,8 @@ func writeServiceError(w http.ResponseWriter, err error) {
 		WriteError(w, http.StatusConflict, "conflict")
 	case errors.Is(err, service.ErrInvalidInput):
 		WriteError(w, http.StatusBadRequest, "invalid input")
+	case errors.Is(err, service.ErrUnavailable):
+		WriteError(w, http.StatusServiceUnavailable, "service unavailable")
 	default:
 		WriteError(w, http.StatusInternalServerError, "internal server error")
 	}
