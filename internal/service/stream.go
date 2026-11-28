@@ -11,11 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/obra/edition/internal/feeds"
 	"github.com/obra/edition/internal/model"
 )
 
@@ -331,6 +331,9 @@ func (s *StreamService) GetStream(ctx context.Context, q model.StreamQuery) (*mo
 		page.HasMore = true
 		page.NextCursor = encodeStreamCursor(end)
 	}
+	if err := s.hydrateLeadImages(ctx, page.Items); err != nil {
+		return nil, err
+	}
 	return page, nil
 }
 
@@ -471,7 +474,10 @@ const articleSelectSQL = `SELECT ` + articleColumns + articleJoins
 // HTML and text columns; only a bounded snippet rides along.
 const streamArticleColumns = `a.id, a.feed_id, f.title, a.guid, a.url, COALESCE(a.canonical_url, ''),
 	a.linked_urls, a.title, COALESCE(a.author, ''),
-	LEFT(COALESCE(NULLIF(a.content_text, ''), a.extracted_text, ''), 300),
+	LEFT(COALESCE(NULLIF(btrim(a.content_text), ''), btrim(a.extracted_text), ''), 360),
+	CASE WHEN length(btrim(COALESCE(a.content_text, ''))) <= 500
+		AND length(COALESCE(a.content_html, '')) <= 4096
+	THEN COALESCE(a.content_html, '') ELSE '' END,
 	a.published_at, a.fetched_at, a.is_read, a.read_at, a.is_saved, a.saved_at,
 	a.state_updated_at, a.freshrss_id,
 	COALESCE(fb.value, 0)::int,
@@ -526,20 +532,21 @@ func scanArticle(row rowScanner) (model.Article, error) {
 
 // streamArticleScan holds the columns streamArticleColumns selects.
 type streamArticleScan struct {
-	article    model.Article
-	snippet    string
-	readAt     *time.Time
-	savedAt    *time.Time
-	freshrssID *int64
-	feedback   int
-	affinity   float64
+	article     model.Article
+	snippet     string
+	previewHTML string
+	readAt      *time.Time
+	savedAt     *time.Time
+	freshrssID  *int64
+	feedback    int
+	affinity    float64
 }
 
 func (a *streamArticleScan) dests() []any {
 	return []any{
 		&a.article.ID, &a.article.FeedID, &a.article.FeedTitle, &a.article.GUID,
 		&a.article.URL, &a.article.CanonicalURL, &a.article.LinkedURLs,
-		&a.article.Title, &a.article.Author, &a.snippet,
+		&a.article.Title, &a.article.Author, &a.snippet, &a.previewHTML,
 		&a.article.PublishedAt, &a.article.FetchedAt, &a.article.IsRead,
 		&a.readAt, &a.article.IsSaved, &a.savedAt, &a.article.StateUpdatedAt,
 		&a.freshrssID, &a.feedback, &a.affinity, &a.article.IsDimmed,
@@ -554,6 +561,7 @@ func (a *streamArticleScan) articleValue() model.Article {
 	article.FeedbackValue = int16(a.feedback)
 	article.AffinityScore = float32(a.affinity)
 	article.Snippet = a.snippet
+	article.PreviewHTML = a.previewHTML
 	return article
 }
 
@@ -619,6 +627,9 @@ func (s *StreamService) getChronoArticlePage(ctx context.Context, q model.Stream
 	if hasMore {
 		page.HasMore = true
 		page.NextCursor = encodeStreamCursor(offset + len(page.Items))
+	}
+	if err := s.hydrateLeadImages(ctx, page.Items); err != nil {
+		return nil, err
 	}
 	return page, nil
 }
@@ -698,6 +709,7 @@ func articleStreamItem(article model.Article) model.StreamItem {
 		URL:               article.URL,
 		Author:            article.Author,
 		Snippet:           article.Snippet,
+		PreviewHTML:       article.PreviewHTML,
 		IsRead:            article.IsRead,
 		IsSaved:           article.IsSaved,
 		IsDimmed:          article.IsDimmed,
@@ -706,6 +718,78 @@ func articleStreamItem(article model.Article) model.StreamItem {
 		DistinctFeedCount: 1,
 		Topics:            article.Topics,
 	}
+}
+
+// hydrateLeadImages fills ImageURL on a finished stream page from one bounded
+// query over just the page's article IDs. Cluster items take the first
+// non-empty member image, so full HTML never rides in the stream listing.
+func (s *StreamService) hydrateLeadImages(ctx context.Context, items []model.StreamItem) error {
+	articleIDs := make([]int64, 0, len(items))
+	seen := make(map[int64]bool, len(items))
+	addID := func(id int64) {
+		if !seen[id] {
+			seen[id] = true
+			articleIDs = append(articleIDs, id)
+		}
+	}
+	for _, item := range items {
+		if item.Kind == "article" {
+			addID(item.ID)
+			continue
+		}
+		for _, member := range item.Articles {
+			addID(member.ID)
+		}
+	}
+	if len(articleIDs) == 0 {
+		return nil
+	}
+
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, url, COALESCE(content_html, ''), COALESCE(extracted_html, '')
+FROM articles WHERE id = ANY($1)`, articleIDs)
+	if err != nil {
+		return fmt.Errorf("query lead images: %w", err)
+	}
+	defer rows.Close()
+
+	images := make(map[int64]string, len(articleIDs))
+	for rows.Next() {
+		var id int64
+		var articleURL, contentHTML, extractedHTML string
+		if err := rows.Scan(&id, &articleURL, &contentHTML, &extractedHTML); err != nil {
+			return fmt.Errorf("scan lead image: %w", err)
+		}
+		images[id] = leadImageURL(articleURL, contentHTML, extractedHTML)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate lead images: %w", err)
+	}
+
+	for i := range items {
+		item := &items[i]
+		if item.Kind == "article" {
+			item.ImageURL = images[item.ID]
+			continue
+		}
+		for j := range item.Articles {
+			item.Articles[j].ImageURL = images[item.Articles[j].ID]
+			if item.ImageURL == "" {
+				item.ImageURL = item.Articles[j].ImageURL
+			}
+		}
+	}
+	return nil
+}
+
+// leadImageURL picks the lead image from the feed content, falling back to the
+// readability extraction when the feed body is empty.
+func leadImageURL(articleURL, contentHTML, extractedHTML string) string {
+	body := contentHTML
+	if body == "" {
+		body = extractedHTML
+	}
+	return feeds.ExtractLeadImage(articleURL, body)
 }
 
 const clusterHasUnreadMemberSQL = `EXISTS (
@@ -799,13 +883,21 @@ WHERE ` + strings.Join(conditions, "\n  AND ")
 	return entries, nil
 }
 
-func (s *StreamService) loadClusterMembers(ctx context.Context, clusterIDs []int64) (map[int64][]model.Article, error) {
-	members := make(map[int64][]model.Article, len(clusterIDs))
+// clusterMember is a lightweight member article plus the text richness used
+// to order members within their cluster.
+type clusterMember struct {
+	article  model.Article
+	richness int
+}
+
+func (s *StreamService) loadClusterMembers(ctx context.Context, clusterIDs []int64) (map[int64][]clusterMember, error) {
+	members := make(map[int64][]clusterMember, len(clusterIDs))
 	if len(clusterIDs) == 0 {
 		return members, nil
 	}
 
-	rows, err := s.pool.Query(ctx, `SELECT sca.cluster_id, `+articleColumns+`
+	rows, err := s.pool.Query(ctx, `SELECT sca.cluster_id, `+streamArticleColumns+`,
+	COALESCE(char_length(NULLIF(a.extracted_text, '')), char_length(a.content_text), 0)
 FROM story_cluster_articles sca
 JOIN articles a ON a.id = sca.article_id
 JOIN feeds f ON f.id = a.feed_id
@@ -820,14 +912,16 @@ WHERE sca.cluster_id = ANY($1)`, clusterIDs)
 	articleIDs := make([]int64, 0)
 	for rows.Next() {
 		var clusterID int64
-		var scan articleScan
+		var scan streamArticleScan
+		var richness int
 		dests := append([]any{&clusterID}, scan.dests()...)
+		dests = append(dests, &richness)
 		if err := rows.Scan(dests...); err != nil {
 			return nil, fmt.Errorf("scan cluster member: %w", err)
 		}
-		article := scan.articleValue()
-		members[clusterID] = append(members[clusterID], article)
-		articleIDs = append(articleIDs, article.ID)
+		member := clusterMember{article: scan.articleValue(), richness: richness}
+		members[clusterID] = append(members[clusterID], member)
+		articleIDs = append(articleIDs, member.article.ID)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate cluster members: %w", err)
@@ -839,14 +933,14 @@ WHERE sca.cluster_id = ANY($1)`, clusterIDs)
 	}
 	for clusterID, clusterMembers := range members {
 		for i := range clusterMembers {
-			clusterMembers[i].Topics = topics[clusterMembers[i].ID]
+			clusterMembers[i].article.Topics = topics[clusterMembers[i].article.ID]
 		}
 		members[clusterID] = clusterMembers
 	}
 	return members, nil
 }
 
-func buildClusterStreamItem(cluster clusterRow, members []model.Article) model.StreamItem {
+func buildClusterStreamItem(cluster clusterRow, members []clusterMember) model.StreamItem {
 	item := model.StreamItem{
 		Kind:          "cluster",
 		ID:            cluster.id,
@@ -864,18 +958,18 @@ func buildClusterStreamItem(cluster clusterRow, members []model.Article) model.S
 	anySaved := false
 	anyDimmed := false
 	for _, member := range members {
-		feedIDs[member.FeedID] = struct{}{}
-		affinitySum += float64(member.AffinityScore)
-		if !member.IsRead {
+		feedIDs[member.article.FeedID] = struct{}{}
+		affinitySum += float64(member.article.AffinityScore)
+		if !member.article.IsRead {
 			allRead = false
 		}
-		if member.IsSaved {
+		if member.article.IsSaved {
 			anySaved = true
 		}
-		if member.IsDimmed {
+		if member.article.IsDimmed {
 			anyDimmed = true
 		}
-		for _, badge := range member.Topics {
+		for _, badge := range member.article.Topics {
 			existing, ok := topicByID[badge.ID]
 			if !ok || badge.Confidence > existing.Confidence {
 				topicByID[badge.ID] = badge
@@ -894,7 +988,10 @@ func buildClusterStreamItem(cluster clusterRow, members []model.Article) model.S
 	}
 	item.Topics = sortedTopicBadges(topicByID)
 	sortClusterMembers(members)
-	item.Articles = members
+	item.Articles = make([]model.Article, len(members))
+	for i := range members {
+		item.Articles[i] = members[i].article
+	}
 	return item
 }
 
@@ -920,28 +1017,16 @@ func sortedTopicBadges(topicByID map[int64]model.TopicBadge) []model.TopicBadge 
 
 // sortClusterMembers orders members by richness DESC, published_at DESC, id
 // ASC.
-func sortClusterMembers(members []model.Article) {
+func sortClusterMembers(members []clusterMember) {
 	sort.Slice(members, func(i, j int) bool {
-		leftRichness := articleRichness(members[i])
-		rightRichness := articleRichness(members[j])
-		if leftRichness != rightRichness {
-			return leftRichness > rightRichness
+		if members[i].richness != members[j].richness {
+			return members[i].richness > members[j].richness
 		}
-		if !members[i].PublishedAt.Equal(members[j].PublishedAt) {
-			return members[i].PublishedAt.After(members[j].PublishedAt)
+		if !members[i].article.PublishedAt.Equal(members[j].article.PublishedAt) {
+			return members[i].article.PublishedAt.After(members[j].article.PublishedAt)
 		}
-		return members[i].ID < members[j].ID
+		return members[i].article.ID < members[j].article.ID
 	})
-}
-
-// articleRichness mirrors char_length(coalesce(nullif(extracted_text, ”),
-// content_text, ”)).
-func articleRichness(article model.Article) int {
-	text := article.ExtractedText
-	if text == "" {
-		text = article.ContentText
-	}
-	return utf8.RuneCountInString(text)
 }
 
 func (s *StreamService) loadArticleTopics(ctx context.Context, articleIDs []int64) (map[int64][]model.TopicBadge, error) {
@@ -992,5 +1077,6 @@ func (s *StreamService) GetArticle(ctx context.Context, id int64) (*model.Articl
 		return nil, err
 	}
 	article.Topics = topics[article.ID]
+	article.ImageURL = leadImageURL(article.URL, article.ContentHTML, article.ExtractedHTML)
 	return &article, nil
 }
