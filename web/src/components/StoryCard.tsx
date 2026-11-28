@@ -42,8 +42,11 @@ const actionButtonClass =
 const pillClass =
   'inline-flex max-w-[14rem] truncate items-center rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-600'
 
+const pillReadClass =
+  'inline-flex max-w-[14rem] truncate items-center rounded-full bg-stone-200/60 px-2 py-0.5 text-[11px] font-medium text-stone-400'
+
 const cardClass =
-  'mx-auto max-w-[760px] rounded-lg border-l-[3px] bg-white px-5 py-4 transition-shadow'
+  'mx-auto max-w-[760px] rounded-lg border-l-[3px] px-5 py-4 transition-colors transition-shadow'
 
 function unreadDotClass(isRead: boolean): string {
   return isRead
@@ -67,7 +70,13 @@ function dimmedBadge(item: StreamItem): string {
   return `Dimmed · ${item.feed_title ?? 'Source'}`
 }
 
-export function SummaryThumbnail({ src }: { src?: string }): JSX.Element | null {
+export function SummaryThumbnail({
+  src,
+  muted = false,
+}: {
+  src?: string
+  muted?: boolean
+}): JSX.Element | null {
   const [failed, setFailed] = useState(false)
   const safe = safeExternalUrl(src)
   if (!safe || failed) return null
@@ -80,7 +89,9 @@ export function SummaryThumbnail({ src }: { src?: string }): JSX.Element | null 
       decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className="float-right mb-2 ml-4 h-20 w-28 rounded-lg border border-stone-200/80 bg-stone-100 object-cover sm:h-24 sm:w-36"
+      className={`float-right mb-2 ml-4 h-20 w-28 rounded-lg border border-stone-200/80 bg-stone-100 object-cover transition-all sm:h-24 sm:w-36 ${
+        muted ? 'grayscale opacity-65' : ''
+      }`}
     />
   )
 }
@@ -115,6 +126,7 @@ function DimmedStrip({
       data-focus-key={`item-${index}`}
       data-focus-index={index}
       data-dimmed="true"
+      data-read={item.is_read ? 'true' : undefined}
       aria-selected={focused}
       style={{
         scrollMarginTop: 68,
@@ -122,8 +134,8 @@ function DimmedStrip({
       }}
       {...swipeHandlers}
       className={`${cardClass} ${
-        focused ? 'border-l-blue-700 shadow-sm' : 'border-l-transparent'
-      }`}
+        item.is_read ? 'bg-stone-50/90' : 'bg-white'
+      } ${focused ? 'border-l-blue-700 shadow-sm' : 'border-l-transparent'}`}
     >
       <div
         onClick={() => {
@@ -222,6 +234,7 @@ export function StoryCard({
       data-focus-key={`item-${index}`}
       data-focus-index={index}
       data-dimmed={item.is_dimmed ? 'true' : undefined}
+      data-read={item.is_read ? 'true' : undefined}
       aria-selected={topFocused}
       style={{
         scrollMarginTop: 68,
@@ -229,17 +242,27 @@ export function StoryCard({
       }}
       {...swipeHandlers}
       className={`${cardClass} ${
-        topFocused ? 'border-l-blue-700 shadow-sm' : 'border-l-transparent'
-      }`}
+        item.is_read ? 'bg-stone-50/90' : 'bg-white'
+      } ${topFocused ? 'border-l-blue-700 shadow-sm' : 'border-l-transparent'}`}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-stone-500">
         <span aria-hidden="true" className={unreadDotClass(item.is_read)} />
         {item.kind === 'cluster' ? (
-          <span className="inline-flex shrink-0 items-center rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+          <span
+            className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+              item.is_read
+                ? 'bg-stone-200/70 text-stone-500'
+                : 'bg-blue-50 text-blue-700'
+            }`}
+          >
             {clusterBadge(item)}
           </span>
         ) : (
-          <span className="max-w-[14rem] truncate font-medium text-stone-600">
+          <span
+            className={`max-w-[14rem] truncate font-medium ${
+              item.is_read ? 'text-stone-400' : 'text-stone-600'
+            }`}
+          >
             {item.feed_title ?? 'Source'}
           </span>
         )}
@@ -248,7 +271,10 @@ export function StoryCard({
           {formatAge(item.published_at)}
         </time>
         {topics.map((topic) => (
-          <span key={topic.id} className={pillClass}>
+          <span
+            key={topic.id}
+            className={item.is_read ? pillReadClass : pillClass}
+          >
             {topic.name}
           </span>
         ))}
@@ -336,7 +362,13 @@ export function StoryCard({
         </div>
       </div>
 
-      <h2 className="mt-2 text-[18px] font-semibold leading-snug text-zinc-900">
+      <h2
+        className={`mt-2 text-[18px] leading-snug ${
+          item.is_read
+            ? 'font-medium text-stone-500'
+            : 'font-semibold text-zinc-900'
+        }`}
+      >
         <button
           type="button"
           onClick={focusCard}
@@ -349,11 +381,13 @@ export function StoryCard({
       {item.kind === 'cluster' ? (
         <>
           <div className="mt-3 flow-root">
-            <SummaryThumbnail src={item.image_url} />
+            <SummaryThumbnail src={item.image_url} muted={item.is_read} />
             {overviewHtml ? (
               <>
                 <div
-                  className={`edition-prose edition-summary text-zinc-800 ${
+                  className={`edition-prose edition-summary ${
+                    item.is_read ? 'text-stone-500 opacity-80' : 'text-zinc-800'
+                  } ${
                     overviewExpanded ? '' : 'line-clamp-5 md:line-clamp-none'
                   }`}
                   dangerouslySetInnerHTML={{ __html: sanitizeHtml(overviewHtml) }}
@@ -454,31 +488,47 @@ export function StoryCard({
         )
       ) : previewHtml ? (
         <div className="mt-3 flow-root">
-          {previewHasImage ? null : <SummaryThumbnail src={item.image_url} />}
+          {previewHasImage ? null : (
+            <SummaryThumbnail src={item.image_url} muted={item.is_read} />
+          )}
           <div
-            className="edition-prose edition-summary text-zinc-800"
+            className={`edition-prose edition-summary ${
+              item.is_read ? 'text-stone-500 opacity-80' : 'text-zinc-800'
+            }`}
             dangerouslySetInnerHTML={{ __html: sanitizeHtml(previewHtml) }}
           />
           <button
             type="button"
             onClick={() => onToggleStandalone(item.id)}
-            className="mt-2 text-xs font-medium text-blue-700 hover:text-blue-900"
+            className={`mt-2 text-xs font-medium ${
+              item.is_read
+                ? 'text-stone-500 hover:text-stone-700'
+                : 'text-blue-700 hover:text-blue-900'
+            }`}
           >
             Hydrated view →
           </button>
         </div>
       ) : (
         <div className="mt-2 flow-root">
-          <SummaryThumbnail src={item.image_url} />
+          <SummaryThumbnail src={item.image_url} muted={item.is_read} />
           {standaloneBrief ? (
-            <p className="line-clamp-3 text-[13.5px] leading-relaxed text-zinc-600">
+            <p
+              className={`line-clamp-3 text-[13.5px] leading-relaxed ${
+                item.is_read ? 'text-stone-400' : 'text-zinc-600'
+              }`}
+            >
               {standaloneBrief}
             </p>
           ) : null}
           <button
             type="button"
             onClick={() => onToggleStandalone(item.id)}
-            className="mt-1 text-xs font-medium text-blue-700 hover:text-blue-900"
+            className={`mt-1 text-xs font-medium ${
+              item.is_read
+                ? 'text-stone-500 hover:text-stone-700'
+                : 'text-blue-700 hover:text-blue-900'
+            }`}
           >
             ▸ Read full post (→)
           </button>

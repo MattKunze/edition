@@ -121,7 +121,7 @@ func TestOverviewGeneratorSanitizesAndPersists(t *testing.T) {
 	if generator.model != "test-llm" {
 		t.Fatalf("generator model = %q, want test-llm", generator.model)
 	}
-	for _, want := range []string{"neutral", "core facts", "contrast", "citation", "hype"} {
+	for _, want := range []string{"neutral", "actual story", "concrete facts", "not meta-commentary", "hype"} {
 		if !strings.Contains(strings.ToLower(generator.instructions), want) {
 			t.Fatalf("instructions missing %q: %q", want, generator.instructions)
 		}

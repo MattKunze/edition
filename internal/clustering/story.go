@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/obra/edition/internal/feeds"
 	"github.com/obra/edition/internal/model"
 	"github.com/pgvector/pgvector-go"
 )
@@ -232,6 +233,11 @@ func (c *StoryClusterer) loadArticle(ctx context.Context, articleID int64) (stor
 }
 
 func (c *StoryClusterer) linkCandidates(ctx context.Context, article storyEmbeddedArticle, windowStart, windowEnd time.Time) ([]storyCandidate, error) {
+	canonical := storySpecificURL(article.canonicalURL)
+	linked := storySpecificURLs(article.linkedURLs)
+	if canonical == "" && len(linked) == 0 {
+		return nil, nil
+	}
 	rows, err := c.pool.Query(ctx, `
 		SELECT a.id, a.title, a.published_at, a.url, a.feed_id,
 			COALESCE(a.content_text, ''), COALESCE(a.extracted_text, ''),
@@ -246,10 +252,13 @@ func (c *StoryClusterer) linkCandidates(ctx context.Context, article storyEmbedd
 			ON e.article_id = a.id AND e.model = $6 AND e.dims = $7
 		WHERE a.id <> $1
 			AND a.published_at >= $2 AND a.published_at <= $3
-			AND (($4 <> '' AND a.canonical_url = $4) OR a.linked_urls && $5::text[])
+			AND (
+				($4 <> '' AND (a.canonical_url = $4 OR a.linked_urls @> ARRAY[$4::text]))
+				OR (cardinality($5::text[]) > 0 AND (a.canonical_url = ANY($5::text[]) OR a.linked_urls && $5::text[]))
+			)
 		ORDER BY a.published_at DESC, a.id ASC
-		LIMIT 10`,
-		article.id, windowStart, windowEnd, article.canonicalURL, article.linkedURLs,
+		LIMIT 6`,
+		article.id, windowStart, windowEnd, canonical, linked,
 		article.embeddingModel, article.dims)
 	if err != nil {
 		return nil, fmt.Errorf("load link candidates for article %d: %w", article.id, err)
@@ -441,20 +450,69 @@ func (c *StoryClusterer) vectorArticleCandidates(ctx context.Context, article st
 	return candidates, nil
 }
 
+func storySpecificURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !feeds.IsSpecificStoryURL(trimmed) {
+		return ""
+	}
+	return trimmed
+}
+
+func storySpecificURLs(urls []string) []string {
+	out := make([]string, 0, len(urls))
+	for _, raw := range urls {
+		if cleaned := storySpecificURL(raw); cleaned != "" {
+			out = append(out, cleaned)
+		}
+	}
+	return out
+}
+
 func storyCombineCandidates(groups ...[]storyCandidate) []storyCandidate {
+	// Reserve balanced slots across groups (link matches, vector clusters,
+	// vector articles) so noisy link overlap cannot starve vector cluster
+	// matches, then backfill any remaining slots up to storyMaxCandidates.
+	reserved := []int{4, 4, 2}
 	seen := make(map[string]struct{})
 	var combined []storyCandidate
-	for _, group := range groups {
+	appendCandidate := func(candidate storyCandidate) bool {
+		if len(combined) >= storyMaxCandidates {
+			return false
+		}
+		key := candidate.kind + ":" + strconv.FormatInt(candidate.id, 10)
+		if _, ok := seen[key]; ok {
+			return true
+		}
+		seen[key] = struct{}{}
+		combined = append(combined, candidate)
+		return len(combined) < storyMaxCandidates
+	}
+
+	for i, group := range groups {
+		quota := storyMaxCandidates
+		if i < len(reserved) {
+			quota = reserved[i]
+		}
+		added := 0
 		for _, candidate := range group {
-			if len(combined) >= storyMaxCandidates {
+			if added >= quota {
+				break
+			}
+			before := len(combined)
+			if !appendCandidate(candidate) {
 				return combined
 			}
-			key := candidate.kind + ":" + strconv.FormatInt(candidate.id, 10)
-			if _, ok := seen[key]; ok {
-				continue
+			if len(combined) > before {
+				added++
 			}
-			seen[key] = struct{}{}
-			combined = append(combined, candidate)
+		}
+	}
+
+	for _, group := range groups {
+		for _, candidate := range group {
+			if !appendCandidate(candidate) {
+				return combined
+			}
 		}
 	}
 	return combined

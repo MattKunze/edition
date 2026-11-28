@@ -606,6 +606,26 @@ describe('StreamList', () => {
     fireEvent.pointerDown(card!)
     expect(onPointerDown).toHaveBeenCalledTimes(1)
   })
+
+  it('TestReadEntriesDesaturateAndGreyOut', () => {
+    const readCluster = makeCluster({
+      id: 901,
+      is_read: true,
+      image_url: 'https://example.com/images/photo.jpg',
+      articles: [
+        makeArticle({ id: 911, title: 'Read sub headline', is_read: true }),
+      ],
+    })
+    const { container } = render(<StreamList {...baseProps([readCluster])} />)
+
+    const card = container.querySelector<HTMLElement>('[data-focus-key="item-0"]')
+    expect(card).toHaveAttribute('data-read', 'true')
+    expect(card).toHaveClass('bg-stone-50/90')
+    expect(screen.getByRole('button', { name: readCluster.headline }).closest('h2')).toHaveClass('text-stone-500')
+    const thumb = container.querySelector<HTMLImageElement>('img[data-summary-thumbnail]')
+    expect(thumb).toHaveClass('grayscale')
+    expect(screen.getByText('Read sub headline')).toHaveClass('text-stone-500')
+  })
 })
 
 describe('formatAge', () => {

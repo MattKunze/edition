@@ -608,3 +608,123 @@ func TestStoryCombineCandidatesCapsAtMax(t *testing.T) {
 		t.Fatalf("storyCombineCandidates returned %d candidates, want %d", len(got), storyMaxCandidates)
 	}
 }
+
+func TestStoryCombineCandidatesReservesSlotsForVectorClusters(t *testing.T) {
+	links := make([]storyCandidate, 10)
+	for i := range links {
+		links[i] = storyCandidate{kind: "article", id: int64(i + 1), title: fmt.Sprintf("Link %d", i+1)}
+	}
+	clusters := []storyCandidate{
+		{kind: "cluster", id: 76, title: "OpenAI countersues Apple"},
+		{kind: "cluster", id: 77, title: "Other cluster"},
+	}
+	got := storyCombineCandidates(links, clusters, nil)
+	if len(got) != storyMaxCandidates {
+		t.Fatalf("len(got) = %d, want %d", len(got), storyMaxCandidates)
+	}
+	found76 := false
+	for _, c := range got {
+		if c.kind == "cluster" && c.id == 76 {
+			found76 = true
+		}
+	}
+	if !found76 {
+		t.Fatalf("vector cluster 76 was starved out of combined candidates: %#v", got)
+	}
+}
+
+func TestStoryClustererIgnoresHomepageLinksAndCrossMatchesCanonicalToLinked(t *testing.T) {
+	pool := db.NewTestPool(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	techmemeFeed := storyTestFeed(t, pool, "Techmeme", "https://techmeme.example/feed")
+	dfFeed := storyTestFeed(t, pool, "Daring Fireball", "https://df.example/feed")
+	engadgetFeed := storyTestFeed(t, pool, "Engadget", "https://engadget.example/feed")
+
+	// Seed 12 unrelated Techmeme articles that all share the bare FT homepage link.
+	for i := 0; i < 12; i++ {
+		id := storyTestInsertArticle(t, pool, storyTestArticleInput{
+			FeedID:       techmemeFeed,
+			Title:        fmt.Sprintf("Unrelated FT post %d", i),
+			URL:          fmt.Sprintf("https://techmeme.example/ft-%d", i),
+			CanonicalURL: fmt.Sprintf("https://techmeme.example/ft-%d", i),
+			LinkedURLs:   []string{"https://www.ft.com/", fmt.Sprintf("https://www.ft.com/content/other-%d", i)},
+			ContentText:  "Unrelated finance story",
+			PublishedAt:  now.Add(-time.Duration(i+1) * time.Hour),
+		})
+		storyTestInsertEmbedding(t, pool, id, "emb-test", []float32{0, 1, 0})
+	}
+
+	// Seed Daring Fireball + Engadget already clustered on OpenAI countersues Apple,
+	// where Daring Fireball stores the FT article in canonical_url (not linked_urls).
+	dfID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:       dfFeed,
+		Title:        "OpenAI Countersues Apple for Stealing Trade Secrets",
+		URL:          "https://www.ft.com/content/af599e07",
+		CanonicalURL: "https://www.ft.com/content/af599e07",
+		LinkedURLs:   []string{"https://daringfireball.example/linked/openai"},
+		ContentText:  "FT reports OpenAI countersued Apple.",
+		PublishedAt:  now.Add(-30 * time.Minute),
+	})
+	storyTestInsertEmbedding(t, pool, dfID, "emb-test", []float32{1, 0, 0})
+
+	engadgetID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:       engadgetFeed,
+		Title:        "OpenAI countersues Apple and accuses it of stealing trade secrets",
+		URL:          "https://engadget.example/openai-apple",
+		CanonicalURL: "https://engadget.example/openai-apple",
+		LinkedURLs:   []string{},
+		ContentText:  "Engadget reports OpenAI countersued Apple.",
+		PublishedAt:  now.Add(-1 * time.Hour),
+	})
+	storyTestInsertEmbedding(t, pool, engadgetID, "emb-test", []float32{1, 0, 0})
+
+	decider := &storyFakeDecider{scoresByCall: []map[string]float64{{"cand_1": 0.99}}}
+	enqueuer := &storyFakeEnqueuer{}
+	clusterer := NewStoryClusterer(pool, decider, enqueuer, StoryConfig{
+		EmbedModel:      "emb-test",
+		DeciderModel:    "djev",
+		SimThreshold:    0.72,
+		DecideThreshold: 0.70,
+		WindowHours:     72,
+	})
+	existingClusterID, err := clusterer.ClusterArticle(ctx, dfID)
+	if err != nil || existingClusterID == 0 {
+		t.Fatalf("ClusterArticle(dfID) = (%d, %v), want existing cluster", existingClusterID, err)
+	}
+
+	// Now ingest the Techmeme post whose linked_urls has BOTH the bare FT homepage
+	// and the specific FT article URL matching Daring Fireball's canonical_url.
+	techmemeID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:       techmemeFeed,
+		Title:        "OpenAI countersues Apple for allegedly stealing trade secrets (Financial Times)",
+		URL:          "https://techmeme.example/p12",
+		CanonicalURL: "https://techmeme.example/p12",
+		LinkedURLs:   []string{"https://www.ft.com/", "https://www.ft.com/content/af599e07"},
+		ContentText:  "Financial Times reports OpenAI countersued Apple.",
+		PublishedAt:  now.Add(-2 * time.Hour),
+	})
+	storyTestInsertEmbedding(t, pool, techmemeID, "emb-test", []float32{0.98, 0.2, 0})
+
+	decider2 := &storyFakeDecider{scoresByCall: []map[string]float64{{"cand_1": 0.95}}}
+	clusterer2 := NewStoryClusterer(pool, decider2, enqueuer, StoryConfig{
+		EmbedModel:      "emb-test",
+		DeciderModel:    "djev",
+		SimThreshold:    0.72,
+		DecideThreshold: 0.70,
+		WindowHours:     72,
+	})
+	gotClusterID, err := clusterer2.ClusterArticle(ctx, techmemeID)
+	if err != nil {
+		t.Fatalf("ClusterArticle(techmemeID): %v", err)
+	}
+	if gotClusterID != existingClusterID {
+		t.Fatalf("techmemeID cluster = %d, want existing cluster %d (candidates state: %v)",
+			gotClusterID, existingClusterID, decider2.states)
+	}
+	// Bare homepage https://www.ft.com/ must NOT pull unrelated FT posts into candidates.
+	if len(decider2.states) > 0 && strings.Contains(decider2.states[0], "Unrelated FT post") {
+		t.Fatalf("unrelated FT homepage candidates leaked into decider state: %q", decider2.states[0])
+	}
+}

@@ -186,3 +186,27 @@ body {
   font-weight: 600;
   color: var(--color-ink);
 }
+
+[data-read='true'] .edition-prose {
+  color: #78716c;
+}
+
+[data-read='true'] .edition-prose h1,
+[data-read='true'] .edition-prose h2,
+[data-read='true'] .edition-prose h3,
+[data-read='true'] .edition-prose h4 {
+  color: #57534e;
+}
+
+[data-read='true'] .edition-prose a {
+  color: #57534e;
+}
+
+[data-read='true'] .edition-prose a:hover {
+  color: #292524;
+}
+
+[data-read='true'] .edition-prose img {
+  filter: grayscale(1);
+  opacity: 0.7;
+}

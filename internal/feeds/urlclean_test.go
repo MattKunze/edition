@@ -92,6 +92,9 @@ func TestExtractLinkedURLs(t *testing.T) {
 			<a href="https://other.example.org/clip.mp4">clip</a>
 			<a href="https://other.example.org/story/?utm_source=newsletter">story</a>
 			<a href="https://other.example.org/story/#comments">story duplicate</a>
+			<a href="https://www.ft.com/">Financial Times homepage</a>
+			<a href="https://www.ft.com/?utm_source=rss">FT tracked homepage</a>
+			<a href="https://www.nytimes.com">NYT homepage</a>
 			<a href="javascript:void(0)">js</a>
 			<a href="mailto:hi@example.com">mail</a>
 			<a href="#top">fragment</a>

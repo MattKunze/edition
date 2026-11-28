@@ -156,6 +156,20 @@ func anchorHref(node *html.Node) (string, bool) {
 	return "", false
 }
 
+// IsSpecificStoryURL reports whether raw points at a specific page rather than
+// a bare publisher homepage such as https://www.ft.com/.
+func IsSpecificStoryURL(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return (u.Path != "" && u.Path != "/") || u.RawQuery != ""
+}
+
 // externalLink resolves href against base and returns its canonical form when
 // it points at a different host and is not a share intent or media asset.
 func externalLink(base *url.URL, href string) (string, bool) {
@@ -182,7 +196,7 @@ func externalLink(base *url.URL, href string) (string, bool) {
 	}
 
 	canonical := CanonicalizeURL(resolved.String())
-	if canonical == "" || len(canonical) > MaxIndexedURLLength {
+	if canonical == "" || len(canonical) > MaxIndexedURLLength || !IsSpecificStoryURL(canonical) {
 		return "", false
 	}
 	return canonical, true

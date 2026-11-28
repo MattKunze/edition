@@ -41,6 +41,7 @@ export function SubArticleRow({
   return (
     <li
       data-focus-key={`sub-${itemIndex}-${subIndex}`}
+      data-read={display.is_read ? 'true' : undefined}
       aria-selected={focused}
       style={{ scrollMarginTop: 68 }}
       className={`border-l-2 ${
@@ -74,11 +75,19 @@ export function SubArticleRow({
                 {formatAge(display.published_at)}
               </time>
             </span>
-            <span className="mt-0.5 text-[14px] font-medium leading-snug text-zinc-900">
+            <span
+              className={`mt-0.5 text-[14px] font-medium leading-snug ${
+                display.is_read ? 'text-stone-500' : 'text-zinc-900'
+              }`}
+            >
               {display.title}
             </span>
             {!open && brief ? (
-              <span className="mt-0.5 line-clamp-3 text-[13.5px] leading-relaxed text-zinc-600">
+              <span
+                className={`mt-0.5 line-clamp-3 text-[13.5px] leading-relaxed ${
+                  display.is_read ? 'text-stone-400' : 'text-zinc-600'
+                }`}
+              >
                 {brief}
               </span>
             ) : null}

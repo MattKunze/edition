@@ -256,7 +256,7 @@ func newFakeLunaRoute(t *testing.T) *httptest.Server {
 				return
 			}
 			payload = plan
-		case strings.Contains(request.Instructions, "neutral journalistic overviews"):
+		case strings.Contains(request.Instructions, "neutral journalistic"):
 			payload = map[string]string{
 				"headline": "Planet Labs' AGI-7 imaging satellite launch",
 				"overview_md": "## Two sources agree\n\n" +
