@@ -74,7 +74,10 @@ export function StreamList({
 }: StreamListProps): JSX.Element {
   if (loading && items.length === 0) {
     return (
-      <div role="status" className="px-6 py-10 text-sm text-slate-500">
+      <div
+        role="status"
+        className="mx-auto max-w-[780px] px-5 py-14 text-sm text-muted sm:px-8"
+      >
         Loading...
       </div>
     )
@@ -82,7 +85,7 @@ export function StreamList({
 
   if (!loading && items.length === 0) {
     return (
-      <div className="px-6 py-10 text-sm text-slate-500">
+      <div className="mx-auto max-w-[780px] px-5 py-14 text-sm text-muted sm:px-8">
         {emptyMessage ?? "You're all caught up."}
       </div>
     )
@@ -94,14 +97,14 @@ export function StreamList({
   return (
     <ul
       role="list"
-      className="min-h-full space-y-3 bg-stone-50/70 px-4 py-6"
+      className="mx-auto min-h-full max-w-[780px] divide-y divide-border bg-canvas px-4 py-2 sm:px-8"
     >
       {items.map((item, index) => (
         <Fragment key={itemKey(item)}>
           {index === firstDimmedIndex && (
             <li
               role="presentation"
-              className="mx-auto max-w-[760px] px-1 py-1 text-[11px] font-medium uppercase tracking-wide text-stone-400"
+              className="py-3 text-[13px] font-medium text-subtle"
             >
               Dimmed
             </li>

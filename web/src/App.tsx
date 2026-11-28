@@ -3,6 +3,7 @@ import type { JSX } from 'react'
 import { apiClient } from './api/client'
 import type { Article, StreamScope } from './api/types'
 import { FeedManagerModal } from './components/FeedManagerModal'
+import { IconMenu, IconSearch } from './components/Icons'
 import { LoginScreen } from './components/LoginScreen'
 import { QuickSwitcher } from './components/QuickSwitcher'
 import { ShortcutsModal } from './components/ShortcutsModal'
@@ -36,18 +37,18 @@ function streamTitle(store: ReaderStore): string {
 }
 
 function segmentClass(active: boolean): string {
-  return `rounded px-2.5 py-1 text-sm font-medium transition-colors ${
+  return `rounded-[6px] px-2.5 py-1 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt ${
     active
-      ? 'bg-zinc-900 text-white'
-      : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
+      ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)]'
+      : 'text-muted hover:text-ink'
   }`
 }
 
 function compactSegmentClass(active: boolean): string {
-  return `rounded px-2 py-0.5 text-xs font-medium transition-colors ${
+  return `rounded-[6px] px-2 py-1 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt ${
     active
-      ? 'bg-zinc-900 text-white'
-      : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900'
+      ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)]'
+      : 'text-muted hover:text-ink'
   }`
 }
 
@@ -598,7 +599,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }
 
   return (
-    <div className="flex min-h-screen bg-white text-zinc-900">
+    <div className="flex min-h-screen bg-canvas text-ink">
       <Sidebar
         sidebar={store.sidebar}
         activeScope={store.scope}
@@ -613,14 +614,14 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 hidden items-center gap-3 border-b border-zinc-200 bg-white/95 px-5 py-2.5 backdrop-blur md:flex">
-          <h1 className="min-w-0 truncate text-base font-semibold tracking-tight text-zinc-900">
+        <header className="sticky top-0 z-20 hidden h-14 items-center gap-3 border-b border-border bg-canvas/92 px-6 backdrop-blur-md md:flex">
+          <h1 className="min-w-0 truncate text-base font-semibold tracking-[-0.015em] text-ink">
             {title}
           </h1>
           <div
             role="group"
             aria-label="Sort order"
-            className="flex shrink-0 items-center rounded-md border border-zinc-200 bg-white p-0.5"
+            className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
           >
             <button
               type="button"
@@ -642,7 +643,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           <div
             role="group"
             aria-label="Read filter"
-            className="flex shrink-0 items-center rounded-md border border-zinc-200 bg-white p-0.5"
+            className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
           >
             <button
               type="button"
@@ -668,7 +669,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                   type="button"
                   aria-label="Edit feed"
                   onClick={() => openFeedManager(activeFeed.id)}
-                  className="shrink-0 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+                  className="h-8 shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
                 >
                   Edit
                 </button>
@@ -679,7 +680,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                       disabled={deletingHeaderFeed}
                       aria-label={`Confirm unsubscribe from ${activeFeed.title}`}
                       onClick={() => void handleHeaderDelete(activeFeed.id)}
-                      className="shrink-0 rounded-md bg-red-600 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="h-8 shrink-0 rounded-lg bg-crimson px-2.5 text-[13px] font-medium text-white transition-colors duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {deletingHeaderFeed ? 'Removing...' : 'Confirm'}
                     </button>
@@ -687,7 +688,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                       type="button"
                       disabled={deletingHeaderFeed}
                       onClick={() => setConfirmingHeaderDelete(false)}
-                      className="shrink-0 rounded-md px-2 py-1.5 text-xs font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="h-8 shrink-0 rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       Cancel
                     </button>
@@ -697,26 +698,29 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                     type="button"
                     aria-label={`Unsubscribe from ${activeFeed.title}`}
                     onClick={() => setConfirmingHeaderDelete(true)}
-                    className="shrink-0 rounded-md px-2 py-1.5 text-xs font-medium text-zinc-500 transition-colors hover:bg-red-50 hover:text-red-600"
+                    className="h-8 shrink-0 rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-red-50 hover:text-crimson"
                   >
                     Unsubscribe
                   </button>
                 )}
               </div>
             ) : null}
-            <input
-              ref={searchRef}
-              type="search"
-              aria-label="Search"
-              placeholder="Search…"
-              value={query}
-              onChange={(event) => store.setQuery(event.target.value)}
-              className="w-44 rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-cobalt focus:outline-none"
-            />
+            <div className="relative">
+              <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle" />
+              <input
+                ref={searchRef}
+                type="search"
+                aria-label="Search"
+                placeholder="Search..."
+                value={query}
+                onChange={(event) => store.setQuery(event.target.value)}
+                className="h-8 w-44 rounded-lg border border-transparent bg-surface pl-8 pr-3 text-[13px] text-ink placeholder:text-subtle transition-colors duration-150 focus:border-cobalt focus:bg-canvas focus:outline-none"
+              />
+            </div>
             <button
               type="button"
               onClick={markAll}
-              className="shrink-0 rounded-md px-2.5 py-1.5 text-sm font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+              className="h-8 shrink-0 rounded-lg px-2.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
             >
               Mark all read
             </button>
@@ -724,7 +728,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               type="button"
               aria-label="Keyboard shortcuts"
               onClick={() => setShortcutsOpen((open) => !open)}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-200 text-sm font-medium text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
             >
               ?
             </button>
@@ -733,7 +737,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 type="button"
                 aria-label="Sign out"
                 onClick={() => void store.logout()}
-                className="shrink-0 rounded-md px-2.5 py-1.5 text-sm font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+                className="h-8 shrink-0 rounded-lg px-2.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
               >
                 Sign out
               </button>
@@ -741,17 +745,17 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           </div>
         </header>
 
-        <header className="sticky top-0 z-20 border-b border-zinc-200 bg-white/95 backdrop-blur md:hidden">
-          <div className="flex items-center gap-2 px-4 py-2">
+        <header className="sticky top-0 z-20 border-b border-border bg-canvas/95 backdrop-blur-md md:hidden">
+          <div className="flex h-13 items-center gap-2 px-3">
             <button
               type="button"
               aria-label="Open sidebar"
               onClick={() => setMobileOpen(true)}
-              className="flex h-8 w-8 items-center justify-center rounded-md text-lg leading-none text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
             >
-              ☰
+              <IconMenu />
             </button>
-            <h1 className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight text-zinc-900">
+            <h1 className="min-w-0 flex-1 truncate text-base font-semibold tracking-[-0.015em] text-ink">
               {title}
             </h1>
             {activeFeed ? (
@@ -759,7 +763,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 type="button"
                 aria-label="Edit feed"
                 onClick={() => openFeedManager(activeFeed.id)}
-                className="shrink-0 rounded-md border border-zinc-200 px-2 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100"
+                className="shrink-0 rounded-lg border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
               >
                 Edit
               </button>
@@ -767,7 +771,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             <div
               role="group"
               aria-label="Sort order"
-              className="flex shrink-0 items-center rounded-md border border-zinc-200 bg-white p-0.5"
+              className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
             >
               <button
                 type="button"
@@ -788,7 +792,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             </div>
           </div>
         </header>
-        <div className="border-b border-zinc-100 bg-white md:hidden">
+        <div className="border-b border-border bg-canvas md:hidden">
           <TopicPills
             sidebar={store.sidebar}
             activeScope={store.scope}
@@ -846,12 +850,12 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             }
           />
           {store.hasMore ? (
-            <div className="border-t border-zinc-100 px-6 py-4">
+            <div className="mx-auto max-w-[780px] border-t border-border px-4 py-6 sm:px-8">
               <button
                 type="button"
                 onClick={() => void store.loadMore()}
                 disabled={store.loadingMore}
-                className="rounded-md border border-zinc-200 px-3 py-1.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
+                className="rounded-lg border border-border bg-canvas px-4 py-2 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {store.loadingMore ? 'Loading...' : 'Load more'}
               </button>
@@ -907,7 +911,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       {store.toast ? (
         <div
           role="status"
-          className="fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-md bg-zinc-900 px-4 py-2 text-sm text-white shadow-lg"
+          className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg bg-ink px-4 py-2.5 text-[13px] text-white shadow-lg"
         >
           <span>{store.toast.message}</span>
           {store.toast.undo ? (

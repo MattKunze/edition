@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import type { Category, SidebarData, SidebarFeed, SidebarTopic, StreamScope } from '../api/types'
+import { IconChevron, IconMinus, IconPlus, IconSearch } from './Icons'
 
 export interface SidebarProps {
   sidebar: SidebarData | null
@@ -52,20 +53,22 @@ function groupFeeds(feeds: SidebarFeed[], categories: Category[]): FeedGroup[] {
       feeds: groupedFeeds.sort((a, b) => a.title.localeCompare(b.title)),
     }))
     .sort((a, b) => {
-      if (a.name === 'Uncategorized') return b.name === 'Uncategorized' ? 0 : 1
-      if (b.name === 'Uncategorized') return -1
+      const aUncat = a.name.toLowerCase() === 'uncategorized'
+      const bUncat = b.name.toLowerCase() === 'uncategorized'
+      if (aUncat !== bUncat) return aUncat ? 1 : -1
       return a.name.localeCompare(b.name)
     })
 }
 
 const rowBase =
-  'flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-sm transition-colors'
-const rowSelected = 'bg-stone-200/70 font-medium text-stone-900'
-const rowIdle = 'text-stone-700 hover:bg-stone-200/50'
+  'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
+const rowSelected =
+  'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.06)] ring-1 ring-border/80'
+const rowIdle = 'text-prose hover:bg-surface-hover hover:text-ink'
 
 const feedbackBase =
-  'flex h-6 w-6 items-center justify-center rounded text-xs leading-none transition-colors'
-const feedbackIdle = 'text-stone-400 hover:bg-stone-200 hover:text-stone-700'
+  'flex h-6 w-6 items-center justify-center rounded-md transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
+const feedbackIdle = 'text-subtle hover:bg-surface-hover hover:text-ink'
 
 export function Sidebar({
   sidebar,
@@ -110,23 +113,23 @@ export function Sidebar({
         <button
           type="button"
           aria-label="Close sidebar"
-          className="fixed inset-0 z-30 bg-stone-900/30 md:hidden"
+          className="fixed inset-0 z-30 bg-ink/30 backdrop-blur-[1px] md:hidden"
           onClick={onCloseMobile}
         />
       ) : null}
       <aside
         data-testid="sidebar"
-        className={`fixed inset-y-0 left-0 z-40 flex h-full w-60 shrink-0 flex-col border-r border-stone-200 bg-stone-50 text-stone-800 transition-transform md:sticky md:top-0 md:h-screen md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex h-full w-60 shrink-0 flex-col border-r border-border bg-surface text-prose transition-transform duration-200 md:sticky md:top-0 md:h-screen md:translate-x-0 ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         }`}
       >
-        <div className="px-4 py-4">
-          <span className="text-xs font-semibold uppercase tracking-[0.18em] text-stone-500">
+        <div className="flex h-14 shrink-0 items-center px-4">
+          <span className="font-serif text-[22px] font-semibold leading-none tracking-[-0.03em] text-ink">
             Edition
           </span>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-2 pb-3">
+        <div className="flex-1 overflow-y-auto px-2.5 pb-4">
           <nav aria-label="Scopes" className="space-y-0.5">
             <button
               type="button"
@@ -136,7 +139,7 @@ export function Sidebar({
               className={`${rowBase} ${isSelected('all') ? rowSelected : rowIdle}`}
             >
               <span className="min-w-0 flex-1 truncate">All Unread</span>{' '}
-              <span className="shrink-0 text-xs tabular-nums text-stone-500">
+              <span className="shrink-0 text-[13px] tabular-nums text-muted">
                 {sidebar?.all_unread ?? 0}
               </span>
             </button>
@@ -148,14 +151,14 @@ export function Sidebar({
               className={`${rowBase} ${isSelected('saved') ? rowSelected : rowIdle}`}
             >
               <span className="min-w-0 flex-1 truncate">Saved</span>{' '}
-              <span className="shrink-0 text-xs tabular-nums text-stone-500">
+              <span className="shrink-0 text-[13px] tabular-nums text-muted">
                 {sidebar?.saved_count ?? 0}
               </span>
             </button>
           </nav>
 
-          <section className="mt-5">
-            <h2 className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-stone-500">
+          <section className="mt-6">
+            <h2 className="px-2.5 pb-1.5 text-[13px] font-medium text-muted">
               Topics
             </h2>
             <div className="space-y-0.5">
@@ -167,7 +170,7 @@ export function Sidebar({
                     key={topic.id}
                     data-testid="topic-row"
                     data-topic-id={topic.id}
-                    className={`group flex min-w-0 items-center gap-0.5 rounded-md pr-1 ${
+                    className={`group flex min-w-0 items-center gap-0.5 rounded-lg pr-0.5 ${
                       muted ? 'opacity-50' : ''
                     }`}
                   >
@@ -178,7 +181,7 @@ export function Sidebar({
                       className={`${rowBase} min-w-0 flex-1 ${selected ? rowSelected : rowIdle}`}
                     >
                       <span className="min-w-0 flex-1 truncate">{topic.name}</span>{' '}
-                      <span className="shrink-0 text-xs tabular-nums text-stone-500">
+                      <span className="shrink-0 text-[13px] tabular-nums text-muted">
                         {topic.unread_count}
                       </span>
                     </button>
@@ -199,11 +202,11 @@ export function Sidebar({
                         }}
                         className={`${feedbackBase} ${
                           topic.feedback_value === 1
-                            ? 'bg-blue-100 text-blue-700'
+                            ? 'bg-cobalt-soft text-cobalt'
                             : feedbackIdle
                         }`}
                       >
-                        +
+                        <IconPlus className="h-3 w-3" />
                       </button>
                       <button
                         type="button"
@@ -215,11 +218,11 @@ export function Sidebar({
                         }}
                         className={`${feedbackBase} ${
                           topic.feedback_value === -1
-                            ? 'bg-red-100 text-red-700'
+                            ? 'bg-red-50 text-crimson'
                             : feedbackIdle
                         }`}
                       >
-                        &minus;
+                        <IconMinus className="h-3 w-3" />
                       </button>
                     </div>
                   </div>
@@ -228,38 +231,37 @@ export function Sidebar({
             </div>
           </section>
 
-          <section className="mt-5 border-t border-stone-200 pt-3">
+          <section className="mt-6 border-t border-border pt-4">
             <h2>
               <button
                 type="button"
                 aria-expanded={feedsOpen}
                 onClick={() => setFeedsOpen((open) => !open)}
-                className="flex w-full items-center justify-between px-3 py-1 text-[11px] font-semibold uppercase tracking-wider text-stone-500 transition-colors hover:text-stone-700"
+                className="flex w-full items-center justify-between rounded-md px-2.5 py-1 text-[13px] font-medium text-muted transition-colors duration-150 hover:text-ink"
               >
                 <span>Feeds</span>
-                <span aria-hidden="true" className="text-xs">
-                  {feedsOpen ? '\u25be' : '\u25b8'}
-                </span>
+                <IconChevron open={feedsOpen} className="h-3.5 w-3.5 text-subtle" />
               </button>
             </h2>
             {feedsOpen ? (
-              <div className="mt-1">
-                <div className="px-2 pb-2">
+              <div className="mt-2">
+                <div className="relative px-1 pb-2.5">
+                  <IconSearch className="pointer-events-none absolute left-3 top-[13px] h-3.5 w-3.5 -translate-y-1/2 text-subtle" />
                   <input
                     type="search"
                     aria-label="Search feeds"
                     placeholder="Search feeds"
                     value={feedQuery}
                     onChange={(event) => setFeedQuery(event.target.value)}
-                    className="w-full rounded-md border border-stone-300 bg-white px-2 py-1 text-sm text-stone-800 placeholder:text-stone-400 focus:border-stone-400 focus:outline-none"
+                    className="w-full rounded-lg border border-border bg-canvas py-1.5 pl-7 pr-2.5 text-[13px] text-ink placeholder:text-subtle focus:border-cobalt focus:outline-none"
                   />
                 </div>
                 {feedGroups.length === 0 ? (
-                  <p className="px-3 py-2 text-xs text-stone-500">No feeds match.</p>
+                  <p className="px-2.5 py-2 text-[13px] text-muted">No feeds match.</p>
                 ) : (
                   feedGroups.map((group) => (
-                    <div key={group.name} className="mb-2">
-                      <h3 className="px-3 pb-0.5 text-[11px] font-medium text-stone-400">
+                    <div key={group.name} className="mb-3">
+                      <h3 className="px-2.5 pb-1 text-[13px] font-medium text-subtle">
                         {group.name}
                       </h3>
                       {group.feeds.map((feed) => (
@@ -271,29 +273,27 @@ export function Sidebar({
                           onClick={() => onSelectScope('feed', feed.id)}
                           className={`${rowBase} ${isSelected('feed', feed.id) ? rowSelected : rowIdle}`}
                         >
-                          <span
-                            className={`min-w-0 flex-1 truncate ${
-                              feed.paused ? 'text-stone-400' : ''
-                            }`}
-                          >
-                            {feed.title}
-                          </span>
                           {feed.error_count > 0 ? (
                             <span
                               role="img"
                               title={feed.last_error || 'Feed error'}
                               aria-label={`Error: ${feed.last_error || 'feed error'}`}
-                              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-red-100 text-[10px] font-bold text-red-700"
-                            >
-                              !
-                            </span>
+                              className="h-2 w-2 shrink-0 rounded-full bg-crimson"
+                            />
                           ) : null}
+                          <span
+                            className={`min-w-0 flex-1 truncate ${
+                              feed.paused ? 'text-subtle' : ''
+                            }`}
+                          >
+                            {feed.title}
+                          </span>
                           {feed.paused ? (
-                            <span className="shrink-0 text-[10px] uppercase tracking-wide text-stone-400">
-                              paused
+                            <span className="shrink-0 text-[13px] italic text-subtle">
+                              Paused
                             </span>
                           ) : null}
-                          <span className="shrink-0 text-xs tabular-nums text-stone-500">
+                          <span className="shrink-0 text-[13px] tabular-nums text-muted">
                             {feed.unread_count}
                           </span>
                         </button>
@@ -306,11 +306,11 @@ export function Sidebar({
           </section>
         </div>
 
-        <div className="border-t border-stone-200 p-3">
+        <div className="border-t border-border p-3">
           <button
             type="button"
             onClick={onAddFeed}
-            className="flex w-full items-center justify-center gap-1 rounded-md border border-stone-300 bg-white px-3 py-1.5 text-sm font-medium text-stone-700 transition-colors hover:border-stone-400 hover:bg-stone-50 hover:text-stone-900"
+            className="flex w-full items-center justify-center rounded-lg border border-border bg-canvas px-3 py-1.5 text-[13px] font-medium text-prose shadow-[0_1px_2px_rgba(17,19,24,0.04)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt"
           >
             Manage Feeds
           </button>

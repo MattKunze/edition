@@ -354,7 +354,7 @@ describe('App', () => {
     await renderLoadedApp()
 
     expect(screen.getByText('Overview fixture paragraph.')).toBeInTheDocument()
-    expect(screen.getByText('SOURCES (2)')).toBeInTheDocument()
+    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
     expect(screen.getByText('Member Alpha Title')).toBeInTheDocument()
 
     const brief = screen.getByText('Alpha brief text')
@@ -436,7 +436,7 @@ describe('App', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /2 sources/ })).toBeInTheDocument(),
     )
-    expect(screen.queryByText('SOURCES (2)')).not.toBeInTheDocument()
+    expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
   })
 
   it('TestArrowRightOnStandaloneOpensHydratedBodyAndLeftCollapsesIt', async () => {

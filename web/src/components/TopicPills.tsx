@@ -7,10 +7,10 @@ export interface TopicPillsProps {
   onSelectScope: (scope: StreamScope, scopeId?: number | null) => void
 }
 
-const pillBase =
-  'shrink-0 rounded-full px-3 py-1 text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500'
-const pillActive = 'bg-blue-700 text-white'
-const pillIdle = 'border border-stone-300 bg-white text-stone-700 hover:bg-stone-100'
+const tabBase =
+  'shrink-0 border-b-2 px-1 py-2.5 text-[13px] transition-colors duration-150 focus:outline-none focus-visible:rounded-sm focus-visible:text-cobalt focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cobalt'
+const tabActive = 'border-cobalt font-medium text-ink'
+const tabIdle = 'border-transparent text-muted hover:text-ink'
 
 export function TopicPills({
   sidebar,
@@ -33,13 +33,13 @@ export function TopicPills({
     <nav
       data-testid="topic-pills"
       aria-label="Topics"
-      className="no-scrollbar flex gap-2 overflow-x-auto whitespace-nowrap px-4 py-2"
+      className="no-scrollbar flex gap-2 overflow-x-auto whitespace-nowrap px-4"
     >
       <button
         type="button"
         aria-pressed={allActive}
         onClick={() => onSelectScope('all')}
-        className={`${pillBase} ${allActive ? pillActive : pillIdle}`}
+        className={`${tabBase} ${allActive ? tabActive : tabIdle}`}
       >
         All
       </button>
@@ -51,7 +51,7 @@ export function TopicPills({
             type="button"
             aria-pressed={selected}
             onClick={() => onSelectScope('topic', topic.id)}
-            className={`${pillBase} ${selected ? pillActive : pillIdle}`}
+            className={`${tabBase} ml-2 ${selected ? tabActive : tabIdle}`}
           >
             {topic.name}
           </button>

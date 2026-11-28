@@ -91,20 +91,27 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4 backdrop-blur-[2px]"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Keyboard shortcuts"
-        className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-lg bg-white p-6 shadow-xl"
+        className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-canvas p-6 shadow-2xl"
       >
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-gray-900">Keyboard shortcuts</h2>
+        <div className="mb-5 flex items-center justify-between border-b border-border pb-3.5">
+          <h2 className="text-base font-semibold tracking-[-0.015em] text-ink">
+            Keyboard shortcuts
+          </h2>
           <button
             type="button"
             aria-label="Close keyboard shortcuts"
             onClick={onClose}
-            className="rounded px-2 py-1 text-gray-500 hover:bg-gray-100 hover:text-gray-900"
+            className="flex h-8 w-8 items-center justify-center rounded-md text-lg leading-none text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
           >
             ×
           </button>
@@ -112,21 +119,25 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
         <div className="grid gap-6 sm:grid-cols-2">
           {SHORTCUT_GROUPS.map((group) => (
             <section key={group.title}>
-              <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-gray-500">{group.title}</h3>
-              <dl className="space-y-2">
+              <h3 className="mb-2.5 text-[13px] font-medium text-subtle">
+                {group.title}
+              </h3>
+              <dl className="space-y-2.5">
                 {group.rows.map((row) => (
                   <div key={row.description} className="flex items-start justify-between gap-4">
                     <dt className="flex flex-shrink-0 gap-1">
                       {row.keys.map((key) => (
                         <kbd
                           key={key}
-                          className="rounded border border-gray-300 bg-gray-50 px-1.5 py-0.5 font-mono text-xs text-gray-700"
+                          className="rounded-md border border-border bg-surface px-1.5 py-0.5 text-[13px] font-medium text-prose shadow-[0_1px_0_var(--color-border)]"
                         >
                           {key}
                         </kbd>
                       ))}
                     </dt>
-                    <dd className="text-right text-sm text-gray-600">{row.description}</dd>
+                    <dd className="text-right text-[13px] leading-snug text-muted">
+                      {row.description}
+                    </dd>
                   </div>
                 ))}
               </dl>

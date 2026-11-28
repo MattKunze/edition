@@ -26,16 +26,16 @@ export function LoginScreen({ onLogin, error }: LoginScreenProps): JSX.Element {
   const message = failed ? 'Incorrect password.' : (error ?? null)
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-canvas px-4 text-zinc-900">
+    <div className="flex min-h-screen items-center justify-center bg-canvas px-4 text-ink">
       <form onSubmit={handleSubmit} className="w-full max-w-sm">
-        <h1 className="text-2xl font-semibold tracking-tight text-zinc-900">
+        <h1 className="font-serif text-[32px] font-semibold leading-none tracking-[-0.03em] text-ink">
           Edition
         </h1>
-        <p className="mt-1 text-sm text-zinc-500">Sign in to your reader.</p>
+        <p className="mt-2 text-sm text-muted">Sign in to your reader.</p>
 
         <label
           htmlFor="login-password"
-          className="mt-8 block text-sm font-medium text-zinc-700"
+          className="mt-8 block text-[13px] font-medium text-prose"
         >
           Password
         </label>
@@ -46,11 +46,11 @@ export function LoginScreen({ onLogin, error }: LoginScreenProps): JSX.Element {
           autoComplete="current-password"
           value={password}
           onChange={(event) => setPassword(event.target.value)}
-          className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-cobalt focus:outline-none focus:ring-1 focus:ring-cobalt"
+          className="mt-1.5 w-full rounded-lg border border-border bg-canvas px-3 py-2 text-sm text-ink placeholder:text-subtle focus:border-cobalt focus:outline-none focus:ring-1 focus:ring-cobalt"
         />
 
         {message ? (
-          <p role="alert" className="mt-3 text-sm text-red-600">
+          <p role="alert" className="mt-3 text-[13px] text-crimson">
             {message}
           </p>
         ) : null}
@@ -58,7 +58,7 @@ export function LoginScreen({ onLogin, error }: LoginScreenProps): JSX.Element {
         <button
           type="submit"
           disabled={pending}
-          className="mt-5 w-full rounded-md bg-cobalt px-3 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
+          className="mt-5 w-full rounded-lg bg-cobalt px-3 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-cobalt-hover disabled:cursor-not-allowed disabled:opacity-60"
         >
           Sign in
         </button>

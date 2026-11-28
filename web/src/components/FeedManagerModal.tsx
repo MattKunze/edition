@@ -130,10 +130,10 @@ function draftForFeed(feed: SidebarFeed, categories: Category[]): EditDraft {
 }
 
 const rowActionButton =
-  'rounded px-2 py-1 text-[13px] font-medium text-zinc-600 transition-colors duration-150 hover:bg-zinc-200/70 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50'
+  'rounded-md px-2 py-1 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt disabled:cursor-not-allowed disabled:opacity-50'
 
 const quietButton =
-  'rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50'
+  'rounded-lg border border-border bg-canvas px-3 py-1.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt disabled:cursor-not-allowed disabled:opacity-50'
 
 export function FeedManagerModal({
   open,
@@ -598,17 +598,17 @@ export function FeedManagerModal({
     showMultipleGroups && visibleGroups.every((group) => collapsedGroups.has(group.key))
 
   const railItemClass = (selected: boolean, dropActive = false): string =>
-    `flex shrink-0 items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700 ${
+    `flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt ${
       dropActive
-        ? 'bg-blue-50 font-medium text-blue-800 ring-1 ring-inset ring-blue-300'
+        ? 'bg-cobalt-soft font-medium text-cobalt ring-1 ring-inset ring-blue-300'
         : selected
-          ? 'bg-zinc-200/80 font-medium text-zinc-900'
-          : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'
+          ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.06)] ring-1 ring-border/80'
+          : 'text-prose hover:bg-surface-hover hover:text-ink'
     }`
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/35 p-0 backdrop-blur-[2px] sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-0 backdrop-blur-[2px] sm:p-5"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
@@ -617,15 +617,15 @@ export function FeedManagerModal({
         role="dialog"
         aria-modal="true"
         aria-label="Manage feeds"
-        className="flex h-full w-full flex-col overflow-hidden bg-white shadow-2xl sm:h-[88vh] sm:max-h-[820px] sm:max-w-5xl sm:rounded-xl sm:border sm:border-zinc-200"
+        className="flex h-full w-full flex-col overflow-hidden bg-canvas shadow-2xl sm:h-[88vh] sm:max-h-[820px] sm:max-w-5xl sm:rounded-xl sm:border sm:border-border"
       >
         {/* Top bar */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200 px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3.5">
           <div className="flex items-baseline gap-2.5">
-            <h2 className="text-base font-semibold tracking-tight text-zinc-900">
+            <h2 className="text-base font-semibold tracking-[-0.015em] text-ink">
               Manage feeds
             </h2>
-            <span className="text-[13px] tabular-nums text-zinc-500">
+            <span className="text-[13px] tabular-nums text-muted">
               {feeds.length}
               <span className="hidden sm:inline">
                 {' '}
@@ -641,7 +641,7 @@ export function FeedManagerModal({
               className={
                 addOpen
                   ? quietButton
-                  : 'rounded-md bg-blue-700 px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700'
+                  : 'rounded-lg bg-cobalt px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-cobalt-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
               }
             >
               Add feed
@@ -650,7 +650,7 @@ export function FeedManagerModal({
               type="button"
               aria-label="Close feed manager"
               onClick={onClose}
-              className="flex h-8 w-8 items-center justify-center rounded-md text-lg leading-none text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-lg leading-none text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt"
             >
               &times;
             </button>
@@ -659,7 +659,7 @@ export function FeedManagerModal({
 
         {/* Two-pane workspace: category rail + grouped feed directory */}
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-          <aside className="flex shrink-0 flex-col border-b border-zinc-200 bg-[#fafafa] md:w-56 md:border-b-0 md:border-r">
+          <aside className="flex shrink-0 flex-col border-b border-border bg-surface md:w-56 md:border-b-0 md:border-r">
             <nav
               aria-label="Feed categories"
               className="no-scrollbar flex flex-1 flex-row items-center gap-1 overflow-x-auto px-3 py-2 md:flex-col md:items-stretch md:gap-0.5 md:overflow-y-auto md:px-2.5 md:py-3"
@@ -1281,9 +1281,9 @@ export function FeedManagerModal({
         </div>
 
         {/* Single shared OPML & organization footer */}
-        <div className="flex shrink-0 items-center justify-between gap-4 border-t border-zinc-200 bg-[#fafafa] px-5 py-2.5">
+        <div className="flex shrink-0 items-center justify-between gap-4 border-t border-border bg-surface px-5 py-2.5">
           <div className="flex items-center gap-4">
-            <label className="cursor-pointer text-[13px] font-medium text-zinc-700 transition-colors duration-150 hover:text-zinc-900 focus-within:underline">
+            <label className="cursor-pointer text-[13px] font-medium text-prose transition-colors duration-150 hover:text-ink focus-within:underline">
               Import OPML
               <input
                 type="file"
@@ -1296,12 +1296,12 @@ export function FeedManagerModal({
             <a
               href={exportOPMLUrl ?? '/api/feeds/opml'}
               download
-              className="text-[13px] font-medium text-zinc-700 transition-colors duration-150 hover:text-zinc-900"
+              className="text-[13px] font-medium text-prose transition-colors duration-150 hover:text-ink"
             >
               Export OPML
             </a>
           </div>
-          <p className="hidden text-[13px] text-zinc-500 md:block">
+          <p className="hidden text-[13px] text-muted md:block">
             Click a feed to edit or drag it onto a category on the left.
           </p>
         </div>

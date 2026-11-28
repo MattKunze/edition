@@ -140,7 +140,7 @@ describe('StreamList', () => {
     render(<StreamList {...baseProps([cluster])} />)
 
     expect(screen.getByText('Overview briefing text')).toBeInTheDocument()
-    expect(screen.getByText('SOURCES (2)')).toBeInTheDocument()
+    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
     expect(screen.getByText('Techmeme report')).toBeInTheDocument()
     expect(screen.getByText('FT report')).toBeInTheDocument()
 
@@ -157,7 +157,7 @@ describe('StreamList', () => {
 
     expect(screen.getByText('Generating overview...')).toBeInTheDocument()
     expect(screen.getByText('Techmeme brief text')).toBeInTheDocument()
-    expect(screen.getByText('SOURCES (2)')).toBeInTheDocument()
+    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
   })
 
   it('TestOpenSubArticleRendersFullBodyInline', () => {
@@ -184,7 +184,9 @@ describe('StreamList', () => {
     expect(screen.getByText('Hydrated alpha body')).toBeInTheDocument()
     expect(screen.queryByText('Feed alpha stub')).not.toBeInTheDocument()
     expect(screen.queryByText('Techmeme brief text')).not.toBeInTheDocument()
-    expect(screen.getByText('▾')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /Techmeme report/ }),
+    ).toHaveAttribute('aria-expanded', 'true')
     // Must not repeat the article title inside a nested article header.
     expect(screen.getAllByText('Techmeme report')).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: 'Show feed text' }))
@@ -230,7 +232,7 @@ describe('StreamList', () => {
       />,
     )
 
-    expect(screen.queryByText('SOURCES (2)')).not.toBeInTheDocument()
+    expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
     expect(screen.queryByText('Techmeme report')).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: /2 sources/ }))
@@ -454,11 +456,7 @@ describe('StreamList', () => {
     const card = document.querySelector<HTMLElement>('[data-focus-key="item-0"]')
     expect(card).not.toBeNull()
     expect(card).toHaveAttribute('aria-selected', 'true')
-    expect(card).toHaveClass(
-      'border-l-[3px]',
-      'border-l-blue-700',
-      'shadow-sm',
-    )
+    expect(card).toHaveClass('border-l-2', 'border-l-cobalt')
     expect(
       document.querySelector('[data-focus-key="sub-0-0"]'),
     ).toHaveAttribute('aria-selected', 'false')
@@ -480,8 +478,8 @@ describe('StreamList', () => {
     expect(subRow).toHaveAttribute('aria-selected', 'true')
     expect(subRow).toHaveClass(
       'border-l-2',
-      'border-l-blue-700',
-      'bg-blue-50/40',
+      'border-l-cobalt',
+      'bg-cobalt-soft/75',
       'rounded-r-md',
     )
   })
@@ -620,11 +618,11 @@ describe('StreamList', () => {
 
     const card = container.querySelector<HTMLElement>('[data-focus-key="item-0"]')
     expect(card).toHaveAttribute('data-read', 'true')
-    expect(card).toHaveClass('bg-stone-50/90')
-    expect(screen.getByRole('button', { name: readCluster.headline }).closest('h2')).toHaveClass('text-stone-500')
+    expect(card).toHaveClass('bg-surface-read')
+    expect(screen.getByRole('button', { name: readCluster.headline }).closest('h2')).toHaveClass('text-muted')
     const thumb = container.querySelector<HTMLImageElement>('img[data-summary-thumbnail]')
     expect(thumb).toHaveClass('grayscale')
-    expect(screen.getByText('Read sub headline')).toHaveClass('text-stone-500')
+    expect(screen.getByText('Read sub headline')).toHaveClass('text-muted')
   })
 })
 

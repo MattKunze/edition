@@ -148,17 +148,22 @@ export function QuickSwitcher({
   }
 
   const optionClasses = (isActive: boolean) =>
-    `block w-full cursor-pointer rounded px-3 py-1.5 text-left text-sm ${
-      isActive ? 'bg-gray-900 text-white' : 'text-gray-800 hover:bg-gray-100'
+    `block w-full cursor-pointer rounded-md px-3 py-2 text-left text-sm transition-colors duration-150 ${
+      isActive ? 'bg-cobalt text-white' : 'text-prose hover:bg-surface-hover hover:text-ink'
     }`
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 p-4 pt-24">
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-ink/35 p-4 pt-20 backdrop-blur-[2px]"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose()
+      }}
+    >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Quick switcher"
-        className="w-full max-w-md overflow-hidden rounded-lg bg-white shadow-xl"
+        className="w-full max-w-md overflow-hidden rounded-xl border border-border bg-canvas shadow-2xl"
       >
         <input
           ref={inputRef}
@@ -168,15 +173,15 @@ export function QuickSwitcher({
           value={query}
           onChange={handleQueryChange}
           onKeyDown={handleKeyDown}
-          className="w-full border-b border-gray-200 px-4 py-3 text-sm text-gray-900 outline-none"
+          className="w-full border-b border-border bg-canvas px-4 py-3 text-sm text-ink placeholder:text-subtle outline-none"
         />
         <div role="listbox" aria-label="Topics and feeds" className="max-h-80 overflow-y-auto p-2">
           {entries.length === 0 ? (
-            <p className="px-3 py-2 text-sm text-gray-500">No matches</p>
+            <p className="px-3 py-3 text-[13px] text-muted">No matches</p>
           ) : (
             <>
               {rankedTopics.length > 0 ? (
-                <div className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                <div className="px-3 pb-1 pt-2 text-[13px] font-medium text-subtle">
                   Topics
                 </div>
               ) : null}
@@ -197,7 +202,7 @@ export function QuickSwitcher({
                 )
               })}
               {rankedFeeds.length > 0 ? (
-                <div className="px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                <div className="px-3 pb-1 pt-2.5 text-[13px] font-medium text-subtle">
                   Feeds
                 </div>
               ) : null}

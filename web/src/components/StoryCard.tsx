@@ -6,6 +6,13 @@ import { articleExcerpt, formatAge } from '../lib/format'
 import { sanitizeHtml } from '../lib/sanitizeHtml'
 import { safeExternalUrl } from '../lib/url'
 import { ExpandedArticle } from './ExpandedArticle'
+import {
+  IconCheck,
+  IconChevron,
+  IconMinus,
+  IconPlus,
+  IconStar,
+} from './Icons'
 import { SubArticleRow } from './SubArticleRow'
 import type { SwipeRowHandlers } from './StreamList'
 
@@ -37,24 +44,18 @@ export interface StoryCardProps {
 }
 
 const actionButtonClass =
-  'inline-flex h-7 w-7 items-center justify-center rounded text-sm text-stone-400 hover:bg-stone-100 hover:text-stone-700 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700'
+  'inline-flex h-7 w-7 items-center justify-center rounded-md text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
 
-const pillClass =
-  'inline-flex max-w-[14rem] truncate items-center rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-600'
-
-const pillReadClass =
-  'inline-flex max-w-[14rem] truncate items-center rounded-full bg-stone-200/60 px-2 py-0.5 text-[11px] font-medium text-stone-400'
-
-const cardClass =
-  'mx-auto max-w-[760px] rounded-lg border-l-[3px] px-5 py-4 transition-colors transition-shadow'
+const entryBaseClass =
+  'border-l-2 py-6 pl-4 pr-3 transition-colors duration-150 sm:py-7 sm:pl-5 sm:pr-4'
 
 function unreadDotClass(isRead: boolean): string {
   return isRead
-    ? 'h-2 w-2 shrink-0 rounded-full border border-stone-300'
-    : 'h-2 w-2 shrink-0 rounded-full bg-blue-700'
+    ? 'h-2 w-2 shrink-0 rounded-full border border-subtle/60'
+    : 'h-2 w-2 shrink-0 rounded-full bg-cobalt'
 }
 
-function clusterBadge(item: StreamItem): string {
+function clusterSourceLabel(item: StreamItem): string {
   if (item.distinct_feed_count >= 2) return `${item.distinct_feed_count} sources`
   return `${item.article_count} ${item.article_count === 1 ? 'post' : 'posts'}`
 }
@@ -89,7 +90,7 @@ export function SummaryThumbnail({
       decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`float-right mb-2 ml-4 h-20 w-28 rounded-lg border border-stone-200/80 bg-stone-100 object-cover transition-all sm:h-24 sm:w-36 ${
+      className={`float-right mb-2.5 ml-5 h-[84px] w-[124px] rounded-md bg-surface object-cover ring-1 ring-inset ring-ink/8 transition-[filter,opacity] duration-200 sm:h-[96px] sm:w-[144px] ${
         muted ? 'grayscale opacity-65' : ''
       }`}
     />
@@ -133,22 +134,22 @@ function DimmedStrip({
         transform: swipeOffsetX ? `translateX(${swipeOffsetX}px)` : undefined,
       }}
       {...swipeHandlers}
-      className={`${cardClass} ${
-        item.is_read ? 'bg-stone-50/90' : 'bg-white'
-      } ${focused ? 'border-l-blue-700 shadow-sm' : 'border-l-transparent'}`}
+      className={`border-l-2 py-3 pl-4 pr-3 transition-colors duration-150 sm:pl-5 sm:pr-4 ${
+        item.is_read ? 'bg-surface-read' : 'bg-canvas'
+      } ${focused ? 'border-l-cobalt' : 'border-l-transparent'}`}
     >
       <div
         onClick={() => {
           onFocus()
           onPeek(item.id)
         }}
-        className="flex cursor-pointer items-center gap-2 text-[13px]"
+        className="flex cursor-pointer items-center gap-2.5 text-[13px]"
       >
         <span aria-hidden="true" className={unreadDotClass(item.is_read)} />
-        <span className="min-w-0 flex-1 truncate text-stone-500">
+        <span className="min-w-0 flex-1 truncate text-muted">
           {item.headline}
         </span>
-        <span className="shrink-0 text-[11px] text-stone-400">
+        <span className="hidden shrink-0 text-[13px] text-subtle sm:inline">
           {dimmedBadge(item)}
         </span>
         <button
@@ -157,7 +158,7 @@ function DimmedStrip({
             event.stopPropagation()
             onPeek(item.id)
           }}
-          className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-stone-500 hover:bg-stone-100 hover:text-stone-700"
+          className="shrink-0 rounded px-2 py-0.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
         >
           Unfold
         </button>
@@ -168,7 +169,7 @@ function DimmedStrip({
             event.stopPropagation()
             onFeedback(item.kind, item.id, 0)
           }}
-          className="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+          className="shrink-0 rounded px-2 py-0.5 text-[13px] font-medium text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
         >
           Undo
         </button>
@@ -241,41 +242,48 @@ export function StoryCard({
         transform: swipeOffsetX ? `translateX(${swipeOffsetX}px)` : undefined,
       }}
       {...swipeHandlers}
-      className={`${cardClass} ${
-        item.is_read ? 'bg-stone-50/90' : 'bg-white'
-      } ${topFocused ? 'border-l-blue-700 shadow-sm' : 'border-l-transparent'}`}
+      className={`${entryBaseClass} ${
+        item.is_read ? 'bg-surface-read' : 'bg-canvas'
+      } ${topFocused ? 'border-l-cobalt' : 'border-l-transparent'}`}
     >
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-stone-500">
+      {/* Calm typographic metadata bar — zero decorative pill clutter */}
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted">
         <span aria-hidden="true" className={unreadDotClass(item.is_read)} />
         {item.kind === 'cluster' ? (
           <span
-            className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
-              item.is_read
-                ? 'bg-stone-200/70 text-stone-500'
-                : 'bg-blue-50 text-blue-700'
+            className={`shrink-0 font-medium ${
+              item.is_read ? 'text-subtle' : 'text-cobalt'
             }`}
           >
-            {clusterBadge(item)}
+            {clusterSourceLabel(item)}
           </span>
         ) : (
           <span
-            className={`max-w-[14rem] truncate font-medium ${
-              item.is_read ? 'text-stone-400' : 'text-stone-600'
+            className={`max-w-[16rem] truncate font-medium ${
+              item.is_read ? 'text-subtle' : 'text-prose'
             }`}
           >
             {item.feed_title ?? 'Source'}
           </span>
         )}
-        <span aria-hidden="true">·</span>
-        <time dateTime={item.published_at} className="shrink-0">
+        <span aria-hidden="true" className="text-subtle">
+          ·
+        </span>
+        <time
+          dateTime={item.published_at}
+          className="shrink-0 tabular-nums text-subtle"
+        >
           {formatAge(item.published_at)}
         </time>
-        {topics.map((topic) => (
+        {topics.map((topic, topicIndex) => (
           <span
             key={topic.id}
-            className={item.is_read ? pillReadClass : pillClass}
+            className={`${
+              topicIndex > 0 ? 'hidden sm:inline-flex' : 'inline-flex'
+            } max-w-[14rem] items-center gap-2 truncate text-subtle sm:max-w-[16rem]`}
           >
-            {topic.name}
+            <span aria-hidden="true">·</span>
+            <span className="truncate">{topic.name}</span>
           </span>
         ))}
         <div
@@ -295,9 +303,11 @@ export function StoryCard({
                 item.feedback_value === 1 ? 0 : 1,
               )
             }
-            className={actionButtonClass}
+            className={`${actionButtonClass} ${
+              item.feedback_value === 1 ? 'bg-cobalt-soft text-cobalt' : ''
+            }`}
           >
-            +
+            <IconPlus />
           </button>
           <button
             type="button"
@@ -311,9 +321,11 @@ export function StoryCard({
                 item.feedback_value === -1 ? 0 : -1,
               )
             }
-            className={actionButtonClass}
+            className={`${actionButtonClass} ${
+              item.feedback_value === -1 ? 'bg-red-50 text-crimson' : ''
+            }`}
           >
-            −
+            <IconMinus />
           </button>
           {item.kind === 'article' ? (
             <button
@@ -322,10 +334,10 @@ export function StoryCard({
               title={item.is_saved ? 'Unsave' : 'Save'}
               onClick={() => onSave(item.id, !item.is_saved)}
               className={`${actionButtonClass} ${
-                item.is_saved ? 'text-amber-500' : ''
+                item.is_saved ? 'text-amber-save' : ''
               }`}
             >
-              {item.is_saved ? '★' : '☆'}
+              <IconStar filled={item.is_saved} />
             </button>
           ) : null}
           <button
@@ -354,25 +366,26 @@ export function StoryCard({
                 : onArticleRead(item.id, !item.is_read)
             }
             className={`${actionButtonClass} ${
-              item.is_read ? 'text-blue-700' : ''
+              item.is_read ? 'text-cobalt' : ''
             }`}
           >
-            ✓
+            <IconCheck />
           </button>
         </div>
       </div>
 
+      {/* Editorial serif headline */}
       <h2
-        className={`mt-2 text-[18px] leading-snug ${
-          item.is_read
-            ? 'font-medium text-stone-500'
-            : 'font-semibold text-zinc-900'
-        }`}
+        className={`mt-2 font-serif leading-[1.24] tracking-[-0.02em] ${
+          item.kind === 'cluster'
+            ? 'text-[22px] sm:text-[23px]'
+            : 'text-[20px] sm:text-[21px]'
+        } ${item.is_read ? 'font-normal text-muted' : 'font-medium text-ink'}`}
       >
         <button
           type="button"
           onClick={focusCard}
-          className="max-w-full text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-blue-600"
+          className="max-w-full text-left focus:outline-none focus-visible:underline focus-visible:decoration-cobalt focus-visible:underline-offset-4"
         >
           {item.headline}
         </button>
@@ -380,28 +393,28 @@ export function StoryCard({
 
       {item.kind === 'cluster' ? (
         <>
-          <div className="mt-3 flow-root">
+          <div className="mt-3.5 flow-root">
             <SummaryThumbnail src={item.image_url} muted={item.is_read} />
             {overviewHtml ? (
               <>
                 <div
                   className={`edition-prose edition-summary ${
-                    item.is_read ? 'text-stone-500 opacity-80' : 'text-zinc-800'
-                  } ${
                     overviewExpanded ? '' : 'line-clamp-5 md:line-clamp-none'
                   }`}
                   dangerouslySetInnerHTML={{ __html: sanitizeHtml(overviewHtml) }}
                 />
-                <button
-                  type="button"
-                  onClick={() => setOverviewExpanded(true)}
-                  className="mt-1 text-xs font-medium text-blue-700 hover:text-blue-900 md:hidden"
-                >
-                  Show full overview
-                </button>
+                {!overviewExpanded ? (
+                  <button
+                    type="button"
+                    onClick={() => setOverviewExpanded(true)}
+                    className="mt-1.5 text-[13px] font-medium text-cobalt hover:text-cobalt-hover md:hidden"
+                  >
+                    Show full overview
+                  </button>
+                ) : null}
               </>
             ) : (
-              <p className="text-sm italic text-stone-400">
+              <p className="text-sm italic text-subtle">
                 Generating overview...
               </p>
             )}
@@ -413,35 +426,37 @@ export function StoryCard({
                 type="button"
                 aria-expanded={false}
                 onClick={() => onToggleSubArticles(item.id)}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-stone-200 bg-white px-2.5 py-1 text-xs font-medium text-stone-500 hover:bg-stone-50 hover:text-stone-700"
+                className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface hover:text-ink"
               >
-                <span aria-hidden="true">▸</span>
+                <IconChevron open={false} className="h-3.5 w-3.5 text-subtle" />
                 {`${sourceCount} ${sourceCount === 1 ? 'source' : 'sources'}`}
               </button>
             ) : (
               <section
                 aria-label={`Sources for ${item.headline}`}
-                className="mt-4 border-t border-stone-200 pt-3"
+                className="mt-5 border-t border-border-subtle pt-3.5"
               >
-                <div className="flex items-center justify-between">
+                <div className="mb-2 flex items-center justify-between">
                   <button
                     type="button"
                     aria-expanded={true}
                     onClick={() => onToggleSubArticles(item.id)}
-                    className="text-[11px] font-semibold uppercase tracking-wide text-stone-400 hover:text-stone-600"
+                    className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:text-ink"
                   >
-                    {`SOURCES (${sourceCount})`}
+                    <IconChevron open={true} className="h-3.5 w-3.5 text-subtle" />
+                    <span>{`Sources (${sourceCount})`}</span>
                   </button>
                   <button
                     type="button"
                     aria-label="Collapse sources"
+                    title="Collapse sources (←)"
                     onClick={() => onToggleSubArticles(item.id)}
-                    className="rounded px-1 text-xs text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+                    className="rounded px-1.5 py-0.5 text-[13px] text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
                   >
-                    ←
+                    Hide
                   </button>
                 </div>
-                <ol className="ml-2 border-l-2 border-stone-200 pl-3.5">
+                <ol className="space-y-1 border-l border-border pl-4">
                   {item.articles.map((article, subIndex) => (
                     <SubArticleRow
                       key={article.id}
@@ -484,7 +499,7 @@ export function StoryCard({
             embedded
           />
         ) : (
-          <p className="mt-3 text-sm text-stone-400">Loading article...</p>
+          <p className="mt-3 text-sm text-subtle">Loading article...</p>
         )
       ) : previewHtml ? (
         <div className="mt-3 flow-root">
@@ -492,30 +507,28 @@ export function StoryCard({
             <SummaryThumbnail src={item.image_url} muted={item.is_read} />
           )}
           <div
-            className={`edition-prose edition-summary ${
-              item.is_read ? 'text-stone-500 opacity-80' : 'text-zinc-800'
-            }`}
+            className="edition-prose edition-summary"
             dangerouslySetInnerHTML={{ __html: sanitizeHtml(previewHtml) }}
           />
           <button
             type="button"
             onClick={() => onToggleStandalone(item.id)}
-            className={`mt-2 text-xs font-medium ${
+            className={`mt-2.5 text-[13px] font-medium transition-colors duration-150 ${
               item.is_read
-                ? 'text-stone-500 hover:text-stone-700'
-                : 'text-blue-700 hover:text-blue-900'
+                ? 'text-muted hover:text-ink'
+                : 'text-cobalt hover:text-cobalt-hover'
             }`}
           >
             Hydrated view →
           </button>
         </div>
       ) : (
-        <div className="mt-2 flow-root">
+        <div className="mt-2.5 flow-root">
           <SummaryThumbnail src={item.image_url} muted={item.is_read} />
           {standaloneBrief ? (
             <p
-              className={`line-clamp-3 text-[13.5px] leading-relaxed ${
-                item.is_read ? 'text-stone-400' : 'text-zinc-600'
+              className={`line-clamp-3 max-w-[65ch] text-[14.5px] leading-[1.64] ${
+                item.is_read ? 'text-subtle' : 'text-muted'
               }`}
             >
               {standaloneBrief}
@@ -524,13 +537,13 @@ export function StoryCard({
           <button
             type="button"
             onClick={() => onToggleStandalone(item.id)}
-            className={`mt-1 text-xs font-medium ${
+            className={`mt-2 text-[13px] font-medium transition-colors duration-150 ${
               item.is_read
-                ? 'text-stone-500 hover:text-stone-700'
-                : 'text-blue-700 hover:text-blue-900'
+                ? 'text-muted hover:text-ink'
+                : 'text-cobalt hover:text-cobalt-hover'
             }`}
           >
-            ▸ Read full post (→)
+            Read full post →
           </button>
         </div>
       )}

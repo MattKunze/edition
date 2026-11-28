@@ -22,7 +22,7 @@ export interface ExpandedArticleProps {
 }
 
 const actionButtonClass =
-  'rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700'
+  'rounded-md border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
 
 function formatAbsoluteTimestamp(publishedAt: string): string {
   const date = new Date(publishedAt)
@@ -68,22 +68,22 @@ export function ExpandedArticle({
     <div
       role="region"
       aria-label={article.title}
-      className={embedded ? 'mt-2.5' : 'bg-white px-6 py-5'}
+      className={embedded ? 'mt-3' : 'bg-canvas px-6 py-5'}
     >
-      <article className="max-w-[68ch]">
+      <article className="max-w-[65ch]">
         {!embedded && (
-          <h2 className="text-lg font-semibold tracking-tight text-slate-900">
+          <h2 className="font-serif text-xl font-medium tracking-[-0.02em] text-ink">
             {article.title}
           </h2>
         )}
         <div
           className={`${
-            embedded ? '' : 'mt-1'
-          } flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500`}
+            embedded ? '' : 'mt-1.5'
+          } flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-subtle`}
         >
           {!embedded && (
             <>
-              <span className="font-medium text-slate-600">
+              <span className="font-medium text-muted">
                 {article.feed_title}
               </span>
               <span aria-hidden="true">·</span>
@@ -95,7 +95,7 @@ export function ExpandedArticle({
               <span aria-hidden="true">·</span>
             </>
           )}
-          <time dateTime={article.published_at}>
+          <time dateTime={article.published_at} className="tabular-nums">
             {formatAbsoluteTimestamp(article.published_at)}
           </time>
           {externalUrl && (
@@ -105,7 +105,7 @@ export function ExpandedArticle({
                 href={externalUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="underline decoration-slate-300 underline-offset-2 hover:text-slate-700"
+                className="underline decoration-border underline-offset-2 transition-colors duration-150 hover:text-ink"
               >
                 Open original
               </a>
@@ -118,7 +118,7 @@ export function ExpandedArticle({
                 type="button"
                 aria-pressed={showingExtracted}
                 onClick={() => setShowExtracted((current) => !current)}
-                className="font-medium text-blue-700 underline decoration-blue-200 underline-offset-2 hover:text-blue-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700"
+                className="font-medium text-cobalt underline decoration-cobalt/35 underline-offset-2 transition-colors duration-150 hover:text-cobalt-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt"
               >
                 {showingExtracted ? 'Show feed text' : 'Show readable text'}
               </button>
@@ -128,17 +128,17 @@ export function ExpandedArticle({
 
         {hasContent ? (
           <div
-            className="edition-prose mt-3.5 max-w-[68ch] text-slate-800"
+            className="edition-prose mt-4 max-w-[65ch]"
             dangerouslySetInnerHTML={{ __html: html }}
           />
         ) : (
-          <p className="mt-3.5 text-sm text-slate-500">No content available.</p>
+          <p className="mt-4 text-sm text-muted">No content available.</p>
         )}
 
         <div
           role="group"
           aria-label="Article actions"
-          className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3"
+          className="mt-5 flex flex-wrap items-center gap-2 border-t border-border-subtle pt-3.5"
         >
           {showFeedback && (
             <>
@@ -162,10 +162,11 @@ export function ExpandedArticle({
           )}
           <button
             type="button"
+            aria-pressed={article.is_saved}
             onClick={() => onToggleSave(!article.is_saved)}
             className={actionButtonClass}
           >
-            {article.is_saved ? 'Unsave' : 'Save'}
+            {article.is_saved ? 'Saved' : 'Save'}
           </button>
           <button
             type="button"
@@ -174,16 +175,6 @@ export function ExpandedArticle({
           >
             {article.is_read ? 'Mark unread' : 'Mark read'}
           </button>
-          {externalUrl && (
-            <a
-              href={externalUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={actionButtonClass}
-            >
-              Open original
-            </a>
-          )}
         </div>
       </article>
     </div>
