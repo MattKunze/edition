@@ -37,10 +37,16 @@ func NewHydrator(pool *pgxpool.Pool, httpClient *http.Client) *Hydrator {
 	return &Hydrator{pool: pool, client: httpClient}
 }
 
+// ShouldHydrateText reports whether feed content is too short to read on its
+// own and is therefore worth fetching from its web page.
+func ShouldHydrateText(contentText string) bool {
+	return len(strings.TrimSpace(contentText)) < hydrateTextThreshold
+}
+
 // ShouldHydrate reports whether a feed entry is too short to read on its own
 // and is therefore worth fetching from its web page.
 func (h *Hydrator) ShouldHydrate(contentText string) bool {
-	return len(strings.TrimSpace(contentText)) < hydrateTextThreshold
+	return ShouldHydrateText(contentText)
 }
 
 // TargetURL picks the URL to hydrate. Linkblog and aggregator entries often
