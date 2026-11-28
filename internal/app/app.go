@@ -290,7 +290,7 @@ func (a *App) registerHandlers() {
 		if _, err := a.Clusterer.ClusterArticle(ctx, p.ArticleID); err != nil {
 			return fmt.Errorf("cluster article %d: %w", p.ArticleID, err)
 		}
-		if err := a.Queue.Enqueue(ctx, jobs.KindRankRefresh, "", struct{}{}); err != nil {
+		if err := a.Queue.Enqueue(ctx, jobs.KindRankRefresh, rankRefreshDedupeKey(time.Now()), struct{}{}); err != nil {
 			return fmt.Errorf("enqueue rank refresh after article %d: %w", p.ArticleID, err)
 		}
 		return nil
@@ -315,7 +315,7 @@ func (a *App) registerHandlers() {
 		if err := a.Topics.AssignArticleTopics(ctx, p.ArticleID); err != nil {
 			return fmt.Errorf("assign topics to article %d: %w", p.ArticleID, err)
 		}
-		if err := a.Queue.Enqueue(ctx, jobs.KindRankRefresh, "", struct{}{}); err != nil {
+		if err := a.Queue.Enqueue(ctx, jobs.KindRankRefresh, rankRefreshDedupeKey(time.Now()), struct{}{}); err != nil {
 			return fmt.Errorf("enqueue rank refresh after article %d: %w", p.ArticleID, err)
 		}
 		return nil
@@ -333,7 +333,7 @@ func (a *App) registerHandlers() {
 		if err := a.Topics.DiscoverTopics(ctx, lookbackDays); err != nil {
 			return fmt.Errorf("discover topics: %w", err)
 		}
-		if err := a.Queue.Enqueue(ctx, jobs.KindRankRefresh, "", struct{}{}); err != nil {
+		if err := a.Queue.Enqueue(ctx, jobs.KindRankRefresh, rankRefreshDedupeKey(time.Now()), struct{}{}); err != nil {
 			return fmt.Errorf("enqueue rank refresh after topic discovery: %w", err)
 		}
 		return nil
@@ -345,6 +345,13 @@ func (a *App) registerHandlers() {
 		}
 		return nil
 	})
+}
+
+// rankRefreshDedupeKey buckets background rank_refresh jobs into 30-second
+// windows so bursty clustering/topic batches do not queue hundreds of duplicate
+// full-window recomputations.
+func rankRefreshDedupeKey(now time.Time) string {
+	return fmt.Sprintf("rank_refresh:%d", now.UTC().Unix()/30)
 }
 
 // decodeJobPayload decodes one JSON job payload into dst.

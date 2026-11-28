@@ -21,6 +21,7 @@ const (
 	storyDefaultDecideThreshold = 0.70
 	storyDefaultWindowHours     = 72
 	storyVectorLimit            = 5
+	storyMaxCandidates          = 10
 	storyCandidateExcerptRunes  = 400
 )
 
@@ -246,7 +247,8 @@ func (c *StoryClusterer) linkCandidates(ctx context.Context, article storyEmbedd
 		WHERE a.id <> $1
 			AND a.published_at >= $2 AND a.published_at <= $3
 			AND (($4 <> '' AND a.canonical_url = $4) OR a.linked_urls && $5::text[])
-		ORDER BY a.published_at DESC, a.id ASC`,
+		ORDER BY a.published_at DESC, a.id ASC
+		LIMIT 10`,
 		article.id, windowStart, windowEnd, article.canonicalURL, article.linkedURLs,
 		article.embeddingModel, article.dims)
 	if err != nil {
@@ -444,6 +446,9 @@ func storyCombineCandidates(groups ...[]storyCandidate) []storyCandidate {
 	var combined []storyCandidate
 	for _, group := range groups {
 		for _, candidate := range group {
+			if len(combined) >= storyMaxCandidates {
+				return combined
+			}
 			key := candidate.kind + ":" + strconv.FormatInt(candidate.id, 10)
 			if _, ok := seen[key]; ok {
 				continue

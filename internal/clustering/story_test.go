@@ -590,3 +590,21 @@ func TestStoryClustererChoosesHighestScoringCandidate(t *testing.T) {
 		t.Fatalf("lower-scoring candidate joined %d clusters, want 0", closestMemberships)
 	}
 }
+
+func TestStoryCombineCandidatesCapsAtMax(t *testing.T) {
+	many := make([]storyCandidate, 25)
+	for i := range many {
+		many[i] = storyCandidate{
+			kind:  "article",
+			id:    int64(i + 1),
+			title: fmt.Sprintf("Deal post %d", i+1),
+		}
+	}
+	got := storyCombineCandidates(many)
+	if len(got) > storyMaxCandidates {
+		t.Fatalf("storyCombineCandidates returned %d candidates, want <= %d", len(got), storyMaxCandidates)
+	}
+	if len(got) != storyMaxCandidates {
+		t.Fatalf("storyCombineCandidates returned %d candidates, want %d", len(got), storyMaxCandidates)
+	}
+}
