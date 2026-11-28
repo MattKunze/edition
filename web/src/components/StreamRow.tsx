@@ -21,7 +21,7 @@ const actionButtonClass =
   'inline-flex h-7 w-7 items-center justify-center rounded text-sm text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700'
 
 const pillClass =
-  'inline-flex shrink-0 items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600'
+  'inline-flex max-w-[14rem] truncate items-center rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600'
 
 /**
  * Compact relative age used in dense rows and cluster source tabs.
@@ -61,9 +61,12 @@ export function StreamRow({
   onFeedback,
 }: StreamRowProps): JSX.Element {
   const isCluster = item.kind === 'cluster'
-  const sourceLabel = isCluster
-    ? `Cluster · ${item.distinct_feed_count} sources`
-    : (item.feed_title ?? 'Source')
+  const clusterBadge =
+    item.distinct_feed_count >= 2
+      ? `${item.distinct_feed_count} sources`
+      : item.article_count >= 2
+        ? `${item.article_count} posts`
+        : '1 source'
   const topics = item.topics.slice(0, 2)
 
   return (
@@ -93,32 +96,33 @@ export function StreamRow({
         <button
           type="button"
           onClick={onActivate}
-          className="flex min-w-0 flex-1 flex-col gap-1 px-3 py-2 text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-blue-700"
+          className="flex min-w-0 flex-1 flex-col gap-1 px-4 py-2.5 text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-blue-600 md:px-3 md:py-2"
         >
-          <span className="flex min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap text-xs text-slate-500">
-            <span className="truncate font-medium text-slate-600">
-              {sourceLabel}
-            </span>
+          <span className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs text-slate-500">
+            {isCluster ? (
+              <span className="inline-flex shrink-0 items-center rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
+                {clusterBadge}
+              </span>
+            ) : (
+              <span className="max-w-[12rem] truncate font-medium text-slate-600">
+                {item.feed_title ?? 'Source'}
+              </span>
+            )}
             <span aria-hidden="true">·</span>
             <time dateTime={item.published_at} className="shrink-0">
               {formatAge(item.published_at)}
             </time>
-            {isCluster && (
-              <span className="inline-flex shrink-0 items-center rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
-                {item.distinct_feed_count} sources
-              </span>
-            )}
             {topics.map((topic) => (
               <span key={topic.id} className={pillClass}>
                 {topic.name}
               </span>
             ))}
           </span>
-          <span className="line-clamp-1 text-[14px] font-medium leading-5 text-slate-900">
+          <span className="line-clamp-2 text-[14px] font-medium leading-5 text-slate-900 md:line-clamp-1">
             {item.headline}
           </span>
         </button>
-        <div className="flex shrink-0 items-center gap-0.5 pr-2">
+        <div className="hidden shrink-0 items-center gap-0.5 pr-2 md:flex">
           <button
             type="button"
             aria-label="Into this"

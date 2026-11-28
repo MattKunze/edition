@@ -54,12 +54,19 @@ export function ExpandedArticle({
           <span className="font-medium text-slate-600">
             {article.feed_title}
           </span>
-          {article.author && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{article.author}</span>
-            </>
-          )}
+          {article.author && (() => {
+            const cleanAuthor = article.author
+              .replace(/^;+|;+$/g, '')
+              .replace(/;+/g, ', ')
+              .trim()
+            if (!cleanAuthor) return null
+            return (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{cleanAuthor}</span>
+              </>
+            )
+          })()}
           <span aria-hidden="true">·</span>
           <time dateTime={article.published_at}>
             {formatAbsoluteTimestamp(article.published_at)}

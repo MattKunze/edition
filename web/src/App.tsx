@@ -307,8 +307,8 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 hidden flex-wrap items-center gap-3 border-b border-zinc-200 bg-white/95 px-6 py-3 backdrop-blur md:flex">
-          <h1 className="shrink-0 text-lg font-semibold tracking-tight text-zinc-900">
+        <header className="sticky top-0 z-20 hidden items-center gap-3 border-b border-zinc-200 bg-white/95 px-5 py-2.5 backdrop-blur md:flex">
+          <h1 className="min-w-0 truncate text-base font-semibold tracking-tight text-zinc-900">
             {title}
           </h1>
           <div
@@ -363,7 +363,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               placeholder="Search…"
               value={query}
               onChange={(event) => store.setQuery(event.target.value)}
-              className="w-48 rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-cobalt focus:outline-none"
+              className="w-44 rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-cobalt focus:outline-none"
             />
             <button
               type="button"

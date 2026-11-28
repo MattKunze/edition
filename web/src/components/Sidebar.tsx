@@ -167,7 +167,7 @@ export function Sidebar({
                     key={topic.id}
                     data-testid="topic-row"
                     data-topic-id={topic.id}
-                    className={`group flex items-center gap-0.5 rounded-md pr-1 ${
+                    className={`group flex min-w-0 items-center gap-0.5 rounded-md pr-1 ${
                       muted ? 'opacity-50' : ''
                     }`}
                   >
@@ -175,14 +175,20 @@ export function Sidebar({
                       type="button"
                       aria-current={selected ? 'page' : undefined}
                       onClick={() => onSelectScope('topic', topic.id)}
-                      className={`${rowBase} flex-1 ${selected ? rowSelected : rowIdle}`}
+                      className={`${rowBase} min-w-0 flex-1 ${selected ? rowSelected : rowIdle}`}
                     >
                       <span className="min-w-0 flex-1 truncate">{topic.name}</span>{' '}
                       <span className="shrink-0 text-xs tabular-nums text-stone-500">
                         {topic.unread_count}
                       </span>
                     </button>
-                    <div className="flex shrink-0 items-center">
+                    <div
+                      className={`shrink-0 items-center ${
+                        topic.feedback_value !== 0
+                          ? 'flex'
+                          : 'hidden group-hover:flex group-focus-within:flex'
+                      }`}
+                    >
                       <button
                         type="button"
                         aria-label={`Into ${topic.name}`}
