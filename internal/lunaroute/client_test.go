@@ -648,3 +648,10 @@ func TestEmbedShrinksInputOnInputTooLong(t *testing.T) {
 		t.Fatalf("attempts = %d, want >= 2 (shrink retry)", got)
 	}
 }
+
+func TestDefaultClientTimeoutSupportsBackgroundModels(t *testing.T) {
+	client := NewClient("https://gw.lunaroute.com/v1", "test-key", nil)
+	if client.httpClient.Timeout < 5*time.Minute {
+		t.Fatalf("default httpClient.Timeout = %v, want >= 5m for -background models", client.httpClient.Timeout)
+	}
+}

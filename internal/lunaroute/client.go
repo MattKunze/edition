@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	defaultHTTPTimeout    = 60 * time.Second
+	defaultHTTPTimeout    = 5 * time.Minute
 	defaultMaxConcurrent  = 8
 	maxAttempts           = 5
 	initialRetryBackoff   = 100 * time.Millisecond
@@ -38,7 +38,7 @@ type Client struct {
 
 // NewClient returns a client for baseURL, which must include the API version
 // prefix (for example https://gw.lunaroute.com/v1). A nil httpClient uses a
-// client with a 60-second timeout.
+// client with a 5-minute timeout so -background response models do not time out.
 func NewClient(baseURL, apiKey string, httpClient *http.Client) *Client {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
