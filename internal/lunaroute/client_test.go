@@ -594,3 +594,41 @@ func TestConcurrentEmbedsBoundedBySemaphore(t *testing.T) {
 		t.Fatalf("max concurrent handlers = %d, want <= 3", got)
 	}
 }
+
+func TestEmbedShrinksInputOnInputTooLong(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts.Add(1)
+		var req struct {
+			Model string   `json:"model"`
+			Input []string `json:"input"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		for _, text := range req.Input {
+			if len([]rune(text)) > 400 {
+				w.WriteHeader(http.StatusBadRequest)
+				writeJSON(w, `{"error":{"code":"input_too_long","message":"\"input\" exceeds this model's max_input_tokens of 512"}}`)
+				return
+			}
+		}
+		writeJSON(w, `{"data":[{"index":0,"embedding":[1,0]},{"index":1,"embedding":[0,1]}]}`)
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL+"/v1", "test-key", srv.Client())
+	vecs, err := client.Embed(context.Background(), "emb-nomic-moe", []string{
+		"short headline",
+		strings.Repeat("x", 900),
+	})
+	if err != nil {
+		t.Fatalf("Embed with oversized input: %v", err)
+	}
+	if len(vecs) != 2 {
+		t.Fatalf("got %d vectors, want 2", len(vecs))
+	}
+	if got := attempts.Load(); got < 2 {
+		t.Fatalf("attempts = %d, want >= 2 (shrink retry)", got)
+	}
+}
