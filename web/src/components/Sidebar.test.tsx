@@ -354,7 +354,7 @@ describe('FeedManagerModal', () => {
     expect(open.props.onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('discovers feeds, subscribes to a candidate, and clears the form', async () => {
+  it('opens the Add feed panel, discovers feeds, subscribes, and clears the form', async () => {
     const user = userEvent.setup()
     const { actions } = renderModal()
     let resolveDiscover: (feeds: DiscoveredFeed[]) => void = () => {}
@@ -364,6 +364,7 @@ describe('FeedManagerModal', () => {
       }),
     )
 
+    await user.click(screen.getByRole('button', { name: 'Add feed' }))
     await user.type(screen.getByLabelText('Feed or site URL'), 'https://example.com')
     const findButton = screen.getByRole('button', { name: 'Find feeds' })
     await user.click(findButton)
@@ -397,6 +398,7 @@ describe('FeedManagerModal', () => {
     const { actions } = renderModal()
     actions.onDiscover.mockRejectedValue(new Error('No feeds found at that URL'))
 
+    await user.click(screen.getByRole('button', { name: 'Add feed' }))
     await user.type(screen.getByLabelText('Feed or site URL'), 'https://nope.example.com')
     await user.click(screen.getByRole('button', { name: 'Find feeds' }))
 
@@ -414,6 +416,31 @@ describe('FeedManagerModal', () => {
     const file = new File(['<opml version="2.0" />'], 'feeds.opml', { type: 'text/xml' })
     await user.upload(screen.getByLabelText('OPML file'), file)
     expect(actions.onImportOPML).toHaveBeenCalledWith(file)
+  })
+
+  it('organizes feeds by category in alphabetical order with Uncategorized last and collapsible groups', async () => {
+    const user = userEvent.setup()
+    renderModal()
+
+    const groups = screen.getAllByTestId(/^feed-category-group-/)
+    expect(groups.map((el) => el.getAttribute('data-category-name'))).toEqual([
+      'News',
+      'Science',
+      'Tech',
+      'Uncategorized',
+    ])
+
+    const techGroup = screen.getByTestId('feed-category-group-id:1')
+    expect(within(techGroup).getByTestId('manage-feed-10')).toBeInTheDocument()
+
+    const uncatGroup = screen.getByTestId('feed-category-group-__uncategorized__')
+    expect(within(uncatGroup).getByTestId('manage-feed-13')).toBeInTheDocument()
+
+    // Clicking the category header collapses and expands its feed list.
+    await user.click(within(techGroup).getByRole('button', { name: /^Tech\b/ }))
+    expect(within(techGroup).queryByTestId('manage-feed-10')).not.toBeInTheDocument()
+    await user.click(within(techGroup).getByRole('button', { name: /^Tech\b/ }))
+    expect(within(techGroup).getByTestId('manage-feed-10')).toBeInTheDocument()
   })
 
   it('renders condensed rows, expands inline editor for name/URL/category, pauses, and confirms unsubscribe', async () => {
@@ -478,40 +505,177 @@ describe('FeedManagerModal', () => {
     expect(actions.onDeleteFeed).toHaveBeenCalledWith(10)
   })
 
-  it('filters feeds by text and category and opens initialEditFeedId directly in edit mode', async () => {
+  it('navigates categories and Issues in the rail, filters by text, shows feed errors in editor, and supports drag-and-drop categorization', async () => {
     const user = userEvent.setup()
-    renderModal({ initialEditFeedId: 11 })
+    const { actions } = renderModal({ initialEditFeedId: 11 })
 
     const natureRow = screen.getByTestId('manage-feed-11')
     expect(within(natureRow).getByLabelText('Feed name')).toHaveValue('Nature Daily')
     expect(within(natureRow).getByLabelText('Feed URL')).toHaveValue(
       'https://nature.example.com/feed',
     )
+    expect(within(natureRow).getByText(/Timeout talking to server/)).toBeInTheDocument()
 
+    // Text filter narrows across categories.
     await user.type(screen.getByLabelText('Filter feeds'), 'gazette')
     expect(screen.getByTestId('manage-feed-12')).toBeInTheDocument()
     expect(screen.queryByTestId('manage-feed-10')).not.toBeInTheDocument()
-
     await user.clear(screen.getByLabelText('Filter feeds'))
-    await user.selectOptions(screen.getByLabelText('Filter by category'), '1')
+
+    // Left category rail selects Issues (showing inline error on collapsed row), named categories, Uncategorized, and All feeds.
+    const rail = screen.getByRole('navigation', { name: 'Feed categories' })
+    await user.keyboard('{Escape}') // close initial inline editor so collapsed row shows error
+    await user.click(within(rail).getByRole('button', { name: /Issues/ }))
+    const issuesNatureRow = screen.getByTestId('manage-feed-11')
+    expect(within(issuesNatureRow).getByText('Timeout talking to server')).toBeInTheDocument()
+    expect(screen.queryByTestId('manage-feed-10')).not.toBeInTheDocument()
+
+    await user.click(within(rail).getByRole('button', { name: /Tech/ }))
     expect(screen.getByTestId('manage-feed-10')).toBeInTheDocument()
     expect(screen.queryByTestId('manage-feed-12')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('manage-feed-13')).not.toBeInTheDocument()
 
-    await user.selectOptions(screen.getByLabelText('Filter by category'), '__uncategorized__')
+    // Adding a feed while viewing a category pre-selects that category.
+    actions.onDiscover.mockResolvedValue([
+      { url: 'https://tech.example/rss', title: 'Tech Daily', type: 'rss' },
+    ])
+    await user.click(screen.getByRole('button', { name: 'Add feed' }))
+    await user.type(screen.getByLabelText('Feed or site URL'), 'https://tech.example')
+    await user.click(screen.getByRole('button', { name: 'Find feeds' }))
+    await user.click(await screen.findByRole('button', { name: 'Subscribe to Tech Daily' }))
+    expect(actions.onCreateFeed).toHaveBeenCalledWith({
+      url: 'https://tech.example/rss',
+      title: 'Tech Daily',
+      category_id: 1,
+    })
+
+    // Escape closes the open Add feed panel before closing the modal.
+    await user.keyboard('{Escape}')
+    expect(screen.queryByLabelText('Feed or site URL')).not.toBeInTheDocument()
+
+    await user.click(within(rail).getByRole('button', { name: /All feeds/ }))
     expect(screen.getByTestId('manage-feed-13')).toBeInTheDocument()
-    expect(screen.queryByTestId('manage-feed-10')).not.toBeInTheDocument()
+
+    // Drag-and-drop onto a category in the rail updates the feed's category and ignores internal dragleave.
+    const dataTransfer = {
+      data: {} as Record<string, string>,
+      setData(type: string, value: string) {
+        this.data[type] = value
+      },
+      getData(type: string) {
+        return this.data[type] ?? ''
+      },
+      effectAllowed: 'move',
+      dropEffect: 'move',
+    }
+    const { fireEvent } = await import('@testing-library/react')
+    fireEvent.dragStart(screen.getByTestId('manage-feed-13'), { dataTransfer })
+    const techRailButton = within(rail).getByRole('button', { name: /Tech/ })
+    fireEvent.dragOver(techRailButton, { dataTransfer })
+    expect(techRailButton.className).toContain('ring-blue-300')
+    // Crossing into a child span must keep the drop highlight active.
+    const innerSpan = techRailButton.querySelector('span')
+    expect(innerSpan).not.toBeNull()
+    const internalLeave = new MouseEvent('dragleave', {
+      bubbles: true,
+      relatedTarget: innerSpan,
+    })
+    fireEvent(techRailButton, internalLeave)
+    expect(techRailButton.className).toContain('ring-blue-300')
+    fireEvent.drop(techRailButton, { dataTransfer })
+    expect(actions.onUpdateFeed).toHaveBeenCalledWith(13, { category_id: 1 })
+
+    // Dropping onto a name-only category bucket sends category_name.
+    fireEvent.dragStart(screen.getByTestId('manage-feed-13'), { dataTransfer })
+    const scienceRailButton = within(rail).getByRole('button', { name: /Science/ })
+    fireEvent.dragOver(scienceRailButton, { dataTransfer })
+    fireEvent.drop(scienceRailButton, { dataTransfer })
+    expect(actions.onUpdateFeed).toHaveBeenCalledWith(13, { category_name: 'Science' })
+
+    fireEvent.dragStart(screen.getByTestId('manage-feed-10'), { dataTransfer })
+    const uncatRailButton = within(rail).getByRole('button', { name: /Uncategorized/ })
+    fireEvent.dragOver(uncatRailButton, { dataTransfer })
+    fireEvent.drop(uncatRailButton, { dataTransfer })
+    expect(actions.onUpdateFeed).toHaveBeenCalledWith(10, { clear_category: true })
   })
 
-  it('first Escape exits inline edit and second Escape closes the modal', async () => {
+  it('clamps activeView back to All feeds when Issues, Paused, or Uncategorized becomes empty', async () => {
+    const user = userEvent.setup()
+    const actions = {
+      onDiscover: vi.fn().mockResolvedValue([]),
+      onCreateFeed: vi.fn().mockResolvedValue(undefined),
+      onUpdateFeed: vi.fn().mockResolvedValue(undefined),
+      onDeleteFeed: vi.fn().mockResolvedValue(undefined),
+      onImportOPML: vi.fn().mockResolvedValue(undefined),
+    }
+    const baseProps: FeedManagerModalProps = {
+      open: true,
+      feeds: FEEDS.map((feed) => ({ ...feed })),
+      categories: CATEGORIES.map((category) => ({ ...category })),
+      onClose: vi.fn(),
+      ...actions,
+    }
+    const { rerender } = render(<FeedManagerModal {...baseProps} />)
+    const rail = screen.getByRole('navigation', { name: 'Feed categories' })
+
+    // Select Issues, then resolve the only errored feed -> resets to All feeds.
+    await user.click(within(rail).getByRole('button', { name: /Issues/ }))
+    expect(screen.queryByTestId('manage-feed-10')).not.toBeInTheDocument()
+    rerender(
+      <FeedManagerModal
+        {...baseProps}
+        feeds={FEEDS.map((feed) =>
+          feed.id === 11 ? { ...feed, error_count: 0, last_error: '' } : { ...feed },
+        )}
+      />,
+    )
+    expect(screen.getByTestId('manage-feed-10')).toBeInTheDocument()
+    expect(within(rail).getByRole('button', { name: /All feeds/ })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+
+    // Select Uncategorized, then categorize the only uncategorized feed -> resets to All feeds.
+    await user.click(within(rail).getByRole('button', { name: /Uncategorized/ }))
+    expect(screen.queryByTestId('manage-feed-10')).not.toBeInTheDocument()
+    rerender(
+      <FeedManagerModal
+        {...baseProps}
+        feeds={FEEDS.map((feed) =>
+          feed.id === 13 ? { ...feed, category_id: 1 } : { ...feed },
+        )}
+      />,
+    )
+    expect(screen.getByTestId('manage-feed-10')).toBeInTheDocument()
+    expect(within(rail).getByRole('button', { name: /All feeds/ })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+  })
+
+  it('Escape cancels delete confirmation, exits inline edit, and then closes the modal', async () => {
     const user = userEvent.setup()
     const { props } = renderModal({ initialEditFeedId: 10 })
 
+    const row = screen.getByTestId('manage-feed-10')
+    await user.click(within(row).getByRole('button', { name: 'Unsubscribe Ars Technica' }))
+    expect(
+      within(row).getByRole('button', { name: 'Confirm unsubscribe Ars Technica' }),
+    ).toBeInTheDocument()
+
+    // 1st Escape cancels delete confirmation while keeping inline edit open.
+    await user.keyboard('{Escape}')
+    expect(
+      within(row).queryByRole('button', { name: 'Confirm unsubscribe Ars Technica' }),
+    ).not.toBeInTheDocument()
     expect(screen.getByLabelText('Feed name')).toBeInTheDocument()
+    expect(props.onClose).not.toHaveBeenCalled()
+
+    // 2nd Escape exits inline edit.
     await user.keyboard('{Escape}')
     expect(screen.queryByLabelText('Feed name')).not.toBeInTheDocument()
     expect(props.onClose).not.toHaveBeenCalled()
 
+    // 3rd Escape closes the modal.
     await user.keyboard('{Escape}')
     expect(props.onClose).toHaveBeenCalledTimes(1)
   })

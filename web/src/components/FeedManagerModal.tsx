@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+} from 'react'
 import type { FeedPatch } from '../api/client'
 import type { Category, DiscoveredFeed, SidebarFeed } from '../api/types'
 
@@ -30,21 +38,24 @@ interface EditDraft {
   newCategoryName: string
 }
 
+interface CategoryBucket {
+  key: string
+  name: string
+  categoryId: number | null
+  isUncategorized: boolean
+  feeds: SidebarFeed[]
+}
+
+type RailView = 'all' | 'issues' | 'paused' | string
+
 const NEW_CATEGORY_OPTION = '__new__'
-const UNCATEGORIZED_FILTER = '__uncategorized__'
+const UNCATEGORIZED_KEY = '__uncategorized__'
 const CURRENT_NAMED_OPTION = '__current_named__'
+const DRAG_MIME = 'application/x-edition-feed-id'
 
 function describeError(error: unknown): string {
   if (error instanceof Error && error.message) return error.message
   return 'Something went wrong. Please try again.'
-}
-
-function categoryLabel(feed: SidebarFeed, categories: Category[]): string {
-  return (
-    feed.category_name ??
-    categories.find((category) => category.id === feed.category_id)?.name ??
-    ''
-  )
 }
 
 function hostLabel(rawURL: string): string {
@@ -52,6 +63,47 @@ function hostLabel(rawURL: string): string {
     return new URL(rawURL).hostname.replace(/^www\./, '')
   } catch {
     return ''
+  }
+}
+
+function feedCategoryIdentity(
+  feed: SidebarFeed,
+  categoriesById: Map<number, Category>,
+  categoriesByLowerName: Map<string, Category>,
+): { key: string; name: string; categoryId: number | null; isUncategorized: boolean } {
+  if (feed.category_id != null) {
+    const known = categoriesById.get(feed.category_id)
+    const name = known?.name ?? feed.category_name ?? 'Uncategorized'
+    return {
+      key: `id:${feed.category_id}`,
+      name,
+      categoryId: feed.category_id,
+      isUncategorized: false,
+    }
+  }
+  const trimmedName = feed.category_name?.trim() ?? ''
+  if (trimmedName) {
+    const matched = categoriesByLowerName.get(trimmedName.toLowerCase())
+    if (matched) {
+      return {
+        key: `id:${matched.id}`,
+        name: matched.name,
+        categoryId: matched.id,
+        isUncategorized: false,
+      }
+    }
+    return {
+      key: `name:${trimmedName.toLowerCase()}`,
+      name: trimmedName,
+      categoryId: null,
+      isUncategorized: false,
+    }
+  }
+  return {
+    key: UNCATEGORIZED_KEY,
+    name: 'Uncategorized',
+    categoryId: null,
+    isUncategorized: true,
   }
 }
 
@@ -77,11 +129,11 @@ function draftForFeed(feed: SidebarFeed, categories: Category[]): EditDraft {
   }
 }
 
-const subtleButton =
-  'rounded px-2 py-1 text-xs font-medium text-stone-600 transition-colors hover:bg-stone-100 hover:text-stone-900 disabled:cursor-not-allowed disabled:opacity-50'
+const rowActionButton =
+  'rounded px-2 py-1 text-[13px] font-medium text-zinc-600 transition-colors duration-150 hover:bg-zinc-200/70 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50'
 
-const secondaryButton =
-  'rounded-md border border-stone-300 bg-white px-2.5 py-1 text-xs font-medium text-stone-700 transition-colors hover:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-50'
+const quietButton =
+  'rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-[13px] font-medium text-zinc-700 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700 disabled:cursor-not-allowed disabled:opacity-50'
 
 export function FeedManagerModal({
   open,
@@ -96,39 +148,117 @@ export function FeedManagerModal({
   onDeleteFeed,
   onImportOPML,
 }: FeedManagerModalProps) {
+  const [activeView, setActiveView] = useState<RailView>('all')
+  const [filterText, setFilterText] = useState('')
+  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
+
+  const [addOpen, setAddOpen] = useState(false)
   const [url, setUrl] = useState('')
   const [addCategoryId, setAddCategoryId] = useState('')
   const [candidates, setCandidates] = useState<DiscoveredFeed[]>([])
   const [discovering, setDiscovering] = useState(false)
   const [subscribed, setSubscribed] = useState(false)
-  const [error, setError] = useState<string | null>(null)
 
-  const [filterText, setFilterText] = useState('')
-  const [categoryFilter, setCategoryFilter] = useState('')
   const [editingFeedId, setEditingFeedId] = useState<number | null>(null)
   const [draft, setDraft] = useState<EditDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState<number | null>(null)
 
+  const [draggingFeedId, setDraggingFeedId] = useState<number | null>(null)
+  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
   const listRef = useRef<HTMLDivElement>(null)
+  const addInputRef = useRef<HTMLInputElement>(null)
 
   const sortedCategories = useMemo(
     () => [...categories].sort((a, b) => a.name.localeCompare(b.name)),
     [categories],
   )
 
+  const categoriesById = useMemo(
+    () => new Map(categories.map((category) => [category.id, category])),
+    [categories],
+  )
+
+  const categoriesByLowerName = useMemo(
+    () =>
+      new Map(categories.map((category) => [category.name.toLowerCase(), category])),
+    [categories],
+  )
+
+  // Build ordered category buckets across all feeds for the rail and directory.
+  const allBuckets = useMemo<CategoryBucket[]>(() => {
+    const map = new Map<string, CategoryBucket>()
+    for (const category of sortedCategories) {
+      map.set(`id:${category.id}`, {
+        key: `id:${category.id}`,
+        name: category.name,
+        categoryId: category.id,
+        isUncategorized: false,
+        feeds: [],
+      })
+    }
+    for (const feed of feeds) {
+      const id = feedCategoryIdentity(feed, categoriesById, categoriesByLowerName)
+      let bucket = map.get(id.key)
+      if (!bucket) {
+        bucket = {
+          key: id.key,
+          name: id.name,
+          categoryId: id.categoryId,
+          isUncategorized: id.isUncategorized,
+          feeds: [],
+        }
+        map.set(id.key, bucket)
+      }
+      bucket.feeds.push(feed)
+    }
+
+    const buckets = Array.from(map.values()).filter(
+      (bucket) => bucket.feeds.length > 0 || !bucket.isUncategorized,
+    )
+    for (const bucket of buckets) {
+      bucket.feeds.sort((a, b) => a.title.localeCompare(b.title))
+    }
+    buckets.sort((a, b) => {
+      if (a.isUncategorized !== b.isUncategorized) {
+        return a.isUncategorized ? 1 : -1
+      }
+      return a.name.localeCompare(b.name)
+    })
+    return buckets
+  }, [feeds, sortedCategories, categoriesById, categoriesByLowerName])
+
+  const issueCount = useMemo(
+    () => feeds.filter((feed) => feed.error_count > 0).length,
+    [feeds],
+  )
+
+  const pausedCount = useMemo(
+    () => feeds.filter((feed) => feed.paused).length,
+    [feeds],
+  )
+
+  // Reset modal state on open or when opening directly on a target feed.
   useEffect(() => {
     if (!open) return
     setError(null)
+    setActiveView('all')
+    setFilterText('')
+    setCollapsedGroups(new Set())
+    setAddOpen(false)
+    setUrl('')
+    setAddCategoryId('')
     setCandidates([])
     setDiscovering(false)
     setSubscribed(false)
-    setUrl('')
-    setAddCategoryId('')
-    setFilterText('')
-    setCategoryFilter('')
     setConfirmingDelete(null)
     setSaving(false)
+    setDraggingFeedId(null)
+    setDropTargetKey(null)
 
     if (initialEditFeedId != null) {
       const target = feeds.find((feed) => feed.id === initialEditFeedId)
@@ -155,39 +285,106 @@ export function FeedManagerModal({
   }, [open, initialEditFeedId])
 
   useEffect(() => {
+    if (addOpen) {
+      addInputRef.current?.focus()
+    }
+  }, [addOpen])
+
+  useEffect(() => {
+    if (!open) return
+    if (activeView === 'issues' && issueCount === 0) {
+      setActiveView('all')
+    } else if (activeView === 'paused' && pausedCount === 0) {
+      setActiveView('all')
+    } else if (
+      activeView !== 'all' &&
+      activeView !== 'issues' &&
+      activeView !== 'paused' &&
+      !allBuckets.some((bucket) => bucket.key === activeView)
+    ) {
+      setActiveView('all')
+    }
+  }, [open, activeView, issueCount, pausedCount, allBuckets])
+
+  useEffect(() => {
     if (!open) return
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
+      if (confirmingDelete !== null) {
+        setConfirmingDelete(null)
+        return
+      }
       if (editingFeedId !== null) {
         setEditingFeedId(null)
         setDraft(null)
+        return
+      }
+      if (addOpen) {
+        setAddOpen(false)
         return
       }
       onClose()
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [open, editingFeedId, onClose])
+  }, [open, confirmingDelete, editingFeedId, addOpen, onClose])
 
-  const filteredFeeds = useMemo(() => {
+  const visibleGroups = useMemo<CategoryBucket[]>(() => {
     const query = filterText.trim().toLowerCase()
-    return feeds.filter((feed) => {
-      const catLabel = categoryLabel(feed, categories)
-      if (categoryFilter === UNCATEGORIZED_FILTER) {
-        if (feed.category_id != null || catLabel !== '') return false
-      } else if (categoryFilter !== '') {
-        if (String(feed.category_id ?? '') !== categoryFilter) return false
-      }
+    const matchesFeed = (feed: SidebarFeed, bucketName: string): boolean => {
+      if (activeView === 'issues' && feed.error_count <= 0) return false
+      if (activeView === 'paused' && !feed.paused) return false
       if (!query) return true
       return (
         feed.title.toLowerCase().includes(query) ||
         feed.url.toLowerCase().includes(query) ||
-        catLabel.toLowerCase().includes(query)
+        bucketName.toLowerCase().includes(query)
       )
+    }
+
+    const groups: CategoryBucket[] = []
+    for (const bucket of allBuckets) {
+      if (
+        activeView !== 'all' &&
+        activeView !== 'issues' &&
+        activeView !== 'paused' &&
+        bucket.key !== activeView
+      ) {
+        continue
+      }
+      const matched = bucket.feeds.filter((feed) => matchesFeed(feed, bucket.name))
+      if (matched.length > 0) {
+        groups.push({ ...bucket, feeds: matched })
+      }
+    }
+    return groups
+  }, [allBuckets, activeView, filterText])
+
+  const visibleFeedCount = useMemo(
+    () => visibleGroups.reduce((sum, group) => sum + group.feeds.length, 0),
+    [visibleGroups],
+  )
+
+  const activeBucket = useMemo(
+    () => allBuckets.find((bucket) => bucket.key === activeView) ?? null,
+    [allBuckets, activeView],
+  )
+
+  function toggleAddPanel() {
+    setError(null)
+    setSubscribed(false)
+    setAddOpen((wasOpen) => {
+      const next = !wasOpen
+      if (next) {
+        setAddCategoryId(
+          activeBucket?.categoryId != null ? String(activeBucket.categoryId) : '',
+        )
+      }
+      return next
     })
-  }, [feeds, categories, filterText, categoryFilter])
+  }
 
   function startEditing(feed: SidebarFeed) {
     setError(null)
@@ -199,6 +396,18 @@ export function FeedManagerModal({
   function stopEditing() {
     setEditingFeedId(null)
     setDraft(null)
+  }
+
+  function toggleGroupCollapsed(key: string) {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) {
+        next.delete(key)
+      } else {
+        next.add(key)
+      }
+      return next
+    })
   }
 
   async function handleDiscover(event: FormEvent<HTMLFormElement>) {
@@ -329,13 +538,75 @@ export function FeedManagerModal({
     }
   }
 
+  function handleFeedDragStart(feed: SidebarFeed, event: DragEvent<HTMLLIElement>) {
+    setDraggingFeedId(feed.id)
+    event.dataTransfer.setData(DRAG_MIME, String(feed.id))
+    event.dataTransfer.setData('text/plain', String(feed.id))
+    event.dataTransfer.effectAllowed = 'move'
+  }
+
+  function handleFeedDragEnd() {
+    setDraggingFeedId(null)
+    setDropTargetKey(null)
+  }
+
+  async function handleDropOnCategory(
+    bucket: CategoryBucket,
+    event: DragEvent<HTMLButtonElement>,
+  ) {
+    event.preventDefault()
+    setDropTargetKey(null)
+    const rawId =
+      event.dataTransfer.getData(DRAG_MIME) ||
+      event.dataTransfer.getData('text/plain') ||
+      (draggingFeedId != null ? String(draggingFeedId) : '')
+    setDraggingFeedId(null)
+    const feedId = Number(rawId)
+    if (!Number.isFinite(feedId) || feedId <= 0) return
+
+    const feed = feeds.find((item) => item.id === feedId)
+    if (!feed) return
+
+    const currentIdentity = feedCategoryIdentity(
+      feed,
+      categoriesById,
+      categoriesByLowerName,
+    )
+    if (currentIdentity.key === bucket.key) return
+
+    setError(null)
+    try {
+      if (bucket.isUncategorized) {
+        await onUpdateFeed(feed.id, { clear_category: true })
+      } else if (bucket.categoryId != null) {
+        await onUpdateFeed(feed.id, { category_id: bucket.categoryId })
+      } else {
+        await onUpdateFeed(feed.id, { category_name: bucket.name })
+      }
+    } catch (dropError) {
+      setError(describeError(dropError))
+    }
+  }
+
   if (!open) return null
 
-  const isFiltered = filterText.trim() !== '' || categoryFilter !== ''
+  const isSearching = filterText.trim() !== ''
+  const showMultipleGroups = activeView === 'all' && visibleGroups.length > 1
+  const allCollapsed =
+    showMultipleGroups && visibleGroups.every((group) => collapsedGroups.has(group.key))
+
+  const railItemClass = (selected: boolean, dropActive = false): string =>
+    `flex shrink-0 items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700 ${
+      dropActive
+        ? 'bg-blue-50 font-medium text-blue-800 ring-1 ring-inset ring-blue-300'
+        : selected
+          ? 'bg-zinc-200/80 font-medium text-zinc-900'
+          : 'text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900'
+    }`
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-900/40 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/35 p-0 backdrop-blur-[2px] sm:p-5"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
@@ -344,408 +615,691 @@ export function FeedManagerModal({
         role="dialog"
         aria-modal="true"
         aria-label="Manage feeds"
-        className="flex h-[85vh] max-h-[780px] w-full max-w-3xl flex-col overflow-hidden rounded-lg border border-stone-200 bg-white shadow-xl"
+        className="flex h-[100dvh] w-full flex-col overflow-hidden bg-white shadow-2xl sm:h-[88vh] sm:max-h-[820px] sm:max-w-5xl sm:rounded-xl sm:border sm:border-zinc-200"
       >
-        <div className="flex items-center justify-between border-b border-stone-200 px-5 py-3">
-          <div className="flex items-center gap-2">
-            <h2 className="text-base font-semibold text-stone-900">Manage feeds</h2>
-            <span className="rounded-full bg-stone-100 px-2 py-0.5 text-xs font-medium tabular-nums text-stone-600">
-              {feeds.length}
+        {/* Top bar */}
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-200 px-5 py-3.5">
+          <div className="flex items-baseline gap-2.5">
+            <h2 className="text-base font-semibold tracking-tight text-zinc-900">
+              Manage feeds
+            </h2>
+            <span className="text-[13px] tabular-nums text-zinc-500">
+              {feeds.length} {feeds.length === 1 ? 'subscription' : 'subscriptions'}
             </span>
           </div>
-          <button
-            type="button"
-            aria-label="Close feed manager"
-            onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded text-lg leading-none text-stone-500 transition-colors hover:bg-stone-100 hover:text-stone-800"
-          >
-            &times;
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-expanded={addOpen}
+              onClick={toggleAddPanel}
+              className={
+                addOpen
+                  ? quietButton
+                  : 'rounded-md bg-blue-700 px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700'
+              }
+            >
+              Add feed
+            </button>
+            <button
+              type="button"
+              aria-label="Close feed manager"
+              onClick={onClose}
+              className="flex h-8 w-8 items-center justify-center rounded-md text-lg leading-none text-zinc-500 transition-colors duration-150 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700"
+            >
+              &times;
+            </button>
+          </div>
         </div>
 
-        <div className="border-b border-stone-200 bg-stone-50/70 px-5 py-3">
-          {error ? (
-            <p
-              role="alert"
-              className="mb-2.5 rounded-md border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700"
+        {/* Two-pane workspace: category rail + grouped feed directory */}
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+          <aside className="flex shrink-0 flex-col border-b border-zinc-200 bg-[#fafafa] md:w-56 md:border-b-0 md:border-r">
+            <nav
+              aria-label="Feed categories"
+              className="no-scrollbar flex flex-1 flex-row items-center gap-1 overflow-x-auto px-3 py-2 md:flex-col md:items-stretch md:gap-0.5 md:overflow-y-auto md:px-2.5 md:py-3"
             >
-              {error}
-            </p>
-          ) : null}
+              <button
+                type="button"
+                aria-current={activeView === 'all' ? 'page' : undefined}
+                onClick={() => setActiveView('all')}
+                className={railItemClass(activeView === 'all')}
+              >
+                <span className="truncate">All feeds</span>
+                <span className="tabular-nums text-zinc-500">{feeds.length}</span>
+              </button>
 
-          <form onSubmit={handleDiscover} className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              aria-label="Feed or site URL"
-              placeholder="Add feed or site URL (https://example.com/feed)"
-              value={url}
-              onChange={(event) => setUrl(event.target.value)}
-              className="min-w-[200px] flex-1 rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-sm text-stone-800 placeholder:text-stone-400 focus:border-stone-400 focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={discovering}
-              className="rounded-md bg-blue-700 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              {discovering ? 'Finding feeds...' : 'Find feeds'}
-            </button>
-          </form>
-
-          {subscribed ? (
-            <p role="status" className="mt-1.5 text-xs font-medium text-green-700">
-              Subscribed!
-            </p>
-          ) : null}
-
-          {candidates.length > 0 ? (
-            <div className="mt-2 rounded-md border border-stone-200 bg-white p-2">
-              {sortedCategories.length > 0 ? (
-                <div className="mb-2 flex items-center gap-2 text-xs text-stone-600">
-                  <label htmlFor="add-feed-category" className="font-medium">
-                    Category:
-                  </label>
-                  <select
-                    id="add-feed-category"
-                    value={addCategoryId}
-                    onChange={(event) => setAddCategoryId(event.target.value)}
-                    className="rounded border border-stone-300 bg-white px-2 py-0.5 text-xs text-stone-800 focus:border-stone-400 focus:outline-none"
-                  >
-                    <option value="">Uncategorized</option>
-                    {sortedCategories.map((category) => (
-                      <option key={category.id} value={String(category.id)}>
-                        {category.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              {issueCount > 0 ? (
+                <button
+                  type="button"
+                  aria-current={activeView === 'issues' ? 'page' : undefined}
+                  onClick={() => setActiveView('issues')}
+                  className={railItemClass(activeView === 'issues')}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <span
+                      aria-hidden="true"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-600"
+                    />
+                    Issues
+                  </span>
+                  <span className="tabular-nums text-red-700">{issueCount}</span>
+                </button>
               ) : null}
-              <ul className="space-y-1">
-                {candidates.map((candidate) => (
-                  <li key={candidate.url}>
+
+              {pausedCount > 0 ? (
+                <button
+                  type="button"
+                  aria-current={activeView === 'paused' ? 'page' : undefined}
+                  onClick={() => setActiveView('paused')}
+                  className={railItemClass(activeView === 'paused')}
+                >
+                  <span className="truncate">Paused</span>
+                  <span className="tabular-nums text-zinc-500">{pausedCount}</span>
+                </button>
+              ) : null}
+
+              <div
+                aria-hidden="true"
+                className="mx-1 h-4 w-px shrink-0 bg-zinc-200 md:mx-0 md:my-2 md:h-px md:w-auto"
+              />
+
+              {allBuckets.map((bucket) => {
+                const selected = activeView === bucket.key
+                const dropActive = dropTargetKey === bucket.key
+                return (
+                  <button
+                    key={bucket.key}
+                    type="button"
+                    aria-current={selected ? 'page' : undefined}
+                    onClick={() => setActiveView(bucket.key)}
+                    onDragOver={(event) => {
+                      event.preventDefault()
+                      event.dataTransfer.dropEffect = 'move'
+                      if (dropTargetKey !== bucket.key) {
+                        setDropTargetKey(bucket.key)
+                      }
+                    }}
+                    onDragLeave={(event) => {
+                      if (
+                        event.relatedTarget instanceof Node &&
+                        event.currentTarget.contains(event.relatedTarget)
+                      ) {
+                        return
+                      }
+                      if (dropTargetKey === bucket.key) {
+                        setDropTargetKey(null)
+                      }
+                    }}
+                    onDrop={(event) => void handleDropOnCategory(bucket, event)}
+                    className={railItemClass(selected, dropActive)}
+                  >
+                    <span className="pointer-events-none truncate">{bucket.name}</span>
+                    <span className="pointer-events-none tabular-nums text-zinc-500">
+                      {bucket.feeds.length}
+                    </span>
+                  </button>
+                )
+              })}
+            </nav>
+          </aside>
+
+          {/* Main feed directory pane */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-white">
+            {error ? (
+              <div
+                role="alert"
+                className="flex shrink-0 items-center justify-between gap-3 border-b border-red-200 bg-red-50 px-5 py-2 text-[13px] font-medium text-red-700"
+              >
+                <span>{error}</span>
+                <button
+                  type="button"
+                  aria-label="Dismiss error"
+                  onClick={() => setError(null)}
+                  className="rounded px-1.5 py-0.5 text-red-600 transition-colors duration-150 hover:bg-red-100"
+                >
+                  &times;
+                </button>
+              </div>
+            ) : null}
+
+            {/* Collapsible Add Feed panel */}
+            {addOpen ? (
+              <section
+                aria-label="Add a feed"
+                className="shrink-0 border-b border-zinc-200 bg-zinc-50 px-5 py-3.5"
+              >
+                <form
+                  onSubmit={handleDiscover}
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  <input
+                    ref={addInputRef}
+                    type="text"
+                    aria-label="Feed or site URL"
+                    placeholder="Enter a site or feed URL (https://example.com)"
+                    value={url}
+                    onChange={(event) => setUrl(event.target.value)}
+                    className="min-w-[200px] flex-1 rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-blue-700 focus:outline-none"
+                  />
+                  {sortedCategories.length > 0 ? (
+                    <select
+                      aria-label="Category for new feed"
+                      value={addCategoryId}
+                      onChange={(event) => setAddCategoryId(event.target.value)}
+                      className="rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-[13px] text-zinc-700 focus:border-blue-700 focus:outline-none"
+                    >
+                      <option value="">Uncategorized</option>
+                      {sortedCategories.map((category) => (
+                        <option key={category.id} value={String(category.id)}>
+                          {category.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+                  <button
+                    type="submit"
+                    disabled={discovering}
+                    className="rounded-md bg-blue-700 px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {discovering ? 'Finding feeds...' : 'Find feeds'}
+                  </button>
+                </form>
+
+                {subscribed ? (
+                  <p
+                    role="status"
+                    className="mt-2 text-[13px] font-medium text-emerald-700"
+                  >
+                    Subscribed!
+                  </p>
+                ) : null}
+
+                {candidates.length > 0 ? (
+                  <ul className="mt-2.5 divide-y divide-zinc-200 border-t border-zinc-200">
+                    {candidates.map((candidate) => (
+                      <li key={candidate.url}>
+                        <button
+                          type="button"
+                          aria-label={`Subscribe to ${candidate.title || candidate.url}`}
+                          onClick={() => void handleSubscribe(candidate)}
+                          className="flex w-full items-center justify-between gap-3 py-2 text-left text-sm text-zinc-800 transition-colors duration-150 hover:text-blue-700"
+                        >
+                          <span className="min-w-0 truncate font-medium">
+                            Subscribe to {candidate.title || candidate.url}
+                          </span>
+                          <span className="shrink-0 text-[13px] text-zinc-500">
+                            {candidate.url}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </section>
+            ) : null}
+
+            {/* Search & directory status bar */}
+            <div className="flex shrink-0 items-center gap-3 border-b border-zinc-200 px-5 py-2.5">
+              <div className="relative min-w-0 flex-1">
+                <svg
+                  aria-hidden="true"
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400"
+                >
+                  <circle cx="9" cy="9" r="5.75" />
+                  <path d="M13.5 13.5L17 17" strokeLinecap="round" />
+                </svg>
+                <input
+                  type="search"
+                  aria-label="Filter feeds"
+                  placeholder="Filter by name, domain, or category..."
+                  value={filterText}
+                  onChange={(event) => setFilterText(event.target.value)}
+                  className="w-full rounded-md border border-zinc-200 bg-zinc-50/70 py-1.5 pl-8 pr-3 text-sm text-zinc-900 placeholder:text-zinc-500 transition-colors duration-150 focus:border-blue-700 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              {draggingFeedId !== null ? (
+                <span className="hidden shrink-0 text-[13px] font-medium text-blue-700 md:inline">
+                  Drop onto a category on the left
+                </span>
+              ) : (
+                <div className="flex shrink-0 items-center gap-3 text-[13px] text-zinc-500">
+                  {showMultipleGroups && !isSearching ? (
                     <button
                       type="button"
-                      aria-label={`Subscribe to ${candidate.title || candidate.url}`}
-                      onClick={() => handleSubscribe(candidate)}
-                      className="flex w-full items-center justify-between gap-3 rounded border border-stone-200 px-2.5 py-1.5 text-left text-xs text-stone-800 transition-colors hover:border-stone-300 hover:bg-stone-50"
+                      onClick={() =>
+                        setCollapsedGroups(
+                          allCollapsed
+                            ? new Set()
+                            : new Set(visibleGroups.map((group) => group.key)),
+                        )
+                      }
+                      className="hidden text-[13px] font-medium text-zinc-500 transition-colors duration-150 hover:text-zinc-900 sm:inline"
                     >
-                      <span className="min-w-0 truncate font-medium">
-                        Subscribe to {candidate.title || candidate.url}
-                      </span>
-                      <span className="shrink-0 text-stone-500">{candidate.url}</span>
+                      {allCollapsed ? 'Expand all' : 'Collapse all'}
                     </button>
-                  </li>
-                ))}
-              </ul>
+                  ) : null}
+                  <span className="tabular-nums">
+                    {isSearching || activeView !== 'all'
+                      ? `${visibleFeedCount} of ${feeds.length}`
+                      : `${feeds.length} ${feeds.length === 1 ? 'feed' : 'feeds'}`}
+                  </span>
+                </div>
+              )}
             </div>
-          ) : null}
 
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-stone-500">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium text-stone-600">OPML:</span>
+            {/* Category-grouped scrollable directory */}
+            <div ref={listRef} className="flex-1 overflow-y-auto">
+              {feeds.length === 0 ? (
+                <div className="px-5 py-12 text-center">
+                  <p className="text-sm font-medium text-zinc-900">No feeds yet</p>
+                  <p className="mt-1 text-[13px] text-zinc-500">
+                    Add a feed URL above or import an OPML file to start reading.
+                  </p>
+                </div>
+              ) : visibleGroups.length === 0 ? (
+                <div className="px-5 py-12 text-center">
+                  <p className="text-sm font-medium text-zinc-900">
+                    No matching feeds
+                  </p>
+                  <p className="mt-1 text-[13px] text-zinc-500">
+                    Try a different filter or choose another category.
+                  </p>
+                </div>
+              ) : (
+                <div>
+                  {visibleGroups.map((group) => {
+                    const collapsed =
+                      !isSearching &&
+                      activeView === 'all' &&
+                      collapsedGroups.has(group.key)
+
+                    return (
+                      <section
+                        key={group.key}
+                        data-testid={`feed-category-group-${group.key}`}
+                        data-category-name={group.name}
+                      >
+                        <div className="sticky top-0 z-10 border-b border-zinc-200 bg-white/95 px-5 py-2 backdrop-blur-sm">
+                          <button
+                            type="button"
+                            aria-expanded={!collapsed}
+                            onClick={() => toggleGroupCollapsed(group.key)}
+                            className="flex w-full items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="w-3 text-[13px] text-zinc-400"
+                            >
+                              {collapsed ? '▸' : '▾'}
+                            </span>
+                            <h3 className="text-sm font-semibold tracking-tight text-zinc-900">
+                              {group.name}
+                            </h3>
+                            <span className="text-[13px] tabular-nums text-zinc-500">
+                              {group.feeds.length}
+                            </span>
+                          </button>
+                        </div>
+
+                        {collapsed ? null : (
+                          <ul className="divide-y divide-zinc-100">
+                            {group.feeds.map((feed) => {
+                              const editing =
+                                editingFeedId === feed.id && draft !== null
+                              const confirming = confirmingDelete === feed.id
+                              const host = hostLabel(feed.url)
+
+                              return (
+                                <li
+                                  key={feed.id}
+                                  data-testid={`manage-feed-${feed.id}`}
+                                  draggable={!editing}
+                                  onDragStart={(event) =>
+                                    handleFeedDragStart(feed, event)
+                                  }
+                                  onDragEnd={handleFeedDragEnd}
+                                  className={
+                                    draggingFeedId === feed.id ? 'opacity-50' : ''
+                                  }
+                                >
+                                  {editing ? (
+                                    <form
+                                      onSubmit={(event) =>
+                                        void handleSaveEdit(feed, event)
+                                      }
+                                      className="border-l-2 border-l-blue-700 bg-zinc-50 px-5 py-4"
+                                    >
+                                      {feed.error_count > 0 ? (
+                                        <p className="mb-3 text-[13px] text-red-700">
+                                          Last fetch error:{' '}
+                                          {feed.last_error || 'Unable to fetch feed'}
+                                        </p>
+                                      ) : null}
+
+                                      <div className="grid gap-3 sm:grid-cols-2">
+                                        <label className="block text-[13px] font-medium text-zinc-700">
+                                          Feed name
+                                          <input
+                                            type="text"
+                                            aria-label="Feed name"
+                                            value={draft.title}
+                                            onChange={(event) =>
+                                              setDraft((prev) =>
+                                                prev
+                                                  ? { ...prev, title: event.target.value }
+                                                  : prev,
+                                              )
+                                            }
+                                            className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-normal text-zinc-900 focus:border-blue-700 focus:outline-none"
+                                          />
+                                        </label>
+
+                                        <label className="block text-[13px] font-medium text-zinc-700">
+                                          Category
+                                          <select
+                                            aria-label="Category"
+                                            value={draft.categoryValue}
+                                            onChange={(event) =>
+                                              setDraft((prev) =>
+                                                prev
+                                                  ? {
+                                                      ...prev,
+                                                      categoryValue: event.target.value,
+                                                    }
+                                                  : prev,
+                                              )
+                                            }
+                                            className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-normal text-zinc-900 focus:border-blue-700 focus:outline-none"
+                                          >
+                                            <option value="">Uncategorized</option>
+                                            {draft.categoryValue ===
+                                              CURRENT_NAMED_OPTION &&
+                                            feed.category_name ? (
+                                              <option value={CURRENT_NAMED_OPTION}>
+                                                {feed.category_name}
+                                              </option>
+                                            ) : null}
+                                            {sortedCategories.map((category) => (
+                                              <option
+                                                key={category.id}
+                                                value={String(category.id)}
+                                              >
+                                                {category.name}
+                                              </option>
+                                            ))}
+                                            <option value={NEW_CATEGORY_OPTION}>
+                                              + New category...
+                                            </option>
+                                          </select>
+                                        </label>
+                                      </div>
+
+                                      {draft.categoryValue === NEW_CATEGORY_OPTION ? (
+                                        <label className="mt-3 block text-[13px] font-medium text-zinc-700">
+                                          New category name
+                                          <input
+                                            type="text"
+                                            aria-label="New category name"
+                                            placeholder="e.g. Newsletters"
+                                            value={draft.newCategoryName}
+                                            onChange={(event) =>
+                                              setDraft((prev) =>
+                                                prev
+                                                  ? {
+                                                      ...prev,
+                                                      newCategoryName:
+                                                        event.target.value,
+                                                    }
+                                                  : prev,
+                                              )
+                                            }
+                                            className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-normal text-zinc-900 focus:border-blue-700 focus:outline-none"
+                                          />
+                                        </label>
+                                      ) : null}
+
+                                      <label className="mt-3 block text-[13px] font-medium text-zinc-700">
+                                        Feed URL
+                                        <input
+                                          type="url"
+                                          aria-label="Feed URL"
+                                          value={draft.url}
+                                          onChange={(event) =>
+                                            setDraft((prev) =>
+                                              prev
+                                                ? { ...prev, url: event.target.value }
+                                                : prev,
+                                            )
+                                          }
+                                          className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-normal text-zinc-900 focus:border-blue-700 focus:outline-none"
+                                        />
+                                      </label>
+
+                                      <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-2">
+                                          <button
+                                            type="submit"
+                                            disabled={saving}
+                                            className="rounded-md bg-blue-700 px-3.5 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
+                                          >
+                                            {saving ? 'Saving...' : 'Save'}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={stopEditing}
+                                            className={quietButton}
+                                          >
+                                            Cancel
+                                          </button>
+                                        </div>
+
+                                        <div className="flex items-center gap-1">
+                                          <button
+                                            type="button"
+                                            aria-label={`${feed.paused ? 'Resume' : 'Pause'} ${feed.title}`}
+                                            onClick={() => void handleTogglePause(feed)}
+                                            className={rowActionButton}
+                                          >
+                                            {feed.paused ? 'Resume' : 'Pause'}
+                                          </button>
+                                          {confirming ? (
+                                            <>
+                                              <button
+                                                type="button"
+                                                aria-label={`Confirm unsubscribe ${feed.title}`}
+                                                onClick={() => void handleDelete(feed)}
+                                                className="rounded-md bg-red-600 px-2.5 py-1 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-red-700"
+                                              >
+                                                Confirm
+                                              </button>
+                                              <button
+                                                type="button"
+                                                aria-label={`Cancel unsubscribe ${feed.title}`}
+                                                onClick={() =>
+                                                  setConfirmingDelete(null)
+                                                }
+                                                className={rowActionButton}
+                                              >
+                                                Cancel
+                                              </button>
+                                            </>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              aria-label={`Unsubscribe ${feed.title}`}
+                                              onClick={() =>
+                                                setConfirmingDelete(feed.id)
+                                              }
+                                              className="rounded px-2 py-1 text-[13px] font-medium text-red-700 transition-colors duration-150 hover:bg-red-50"
+                                            >
+                                              Unsubscribe
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </form>
+                                  ) : (
+                                    <div className="group flex min-h-[42px] items-center gap-3 px-5 py-2 transition-colors duration-150 hover:bg-zinc-50">
+                                      <button
+                                        type="button"
+                                        onClick={() => startEditing(feed)}
+                                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                                      >
+                                        {feed.error_count > 0 ? (
+                                          <span
+                                            role="img"
+                                            title={feed.last_error || 'Feed error'}
+                                            aria-label={`Error: ${feed.last_error || 'feed error'}`}
+                                            className="h-2 w-2 shrink-0 rounded-full bg-red-600"
+                                          />
+                                        ) : feed.paused ? (
+                                          <span
+                                            aria-hidden="true"
+                                            className="h-2 w-2 shrink-0 rounded-full border border-zinc-400"
+                                          />
+                                        ) : null}
+
+                                        <span className="min-w-0 flex-1">
+                                          <span className="flex items-baseline gap-2.5">
+                                            <span
+                                              className={`truncate text-sm font-medium ${
+                                                feed.paused
+                                                  ? 'text-zinc-500'
+                                                  : 'text-zinc-900'
+                                              }`}
+                                            >
+                                              {feed.title}
+                                            </span>
+                                            {host ? (
+                                              <span className="hidden truncate text-[13px] text-zinc-500 sm:inline">
+                                                {host}
+                                              </span>
+                                            ) : null}
+                                            {feed.paused ? (
+                                              <span className="shrink-0 text-[13px] italic text-zinc-500">
+                                                Paused
+                                              </span>
+                                            ) : null}
+                                          </span>
+                                          {activeView === 'issues' &&
+                                          feed.last_error ? (
+                                            <span className="mt-0.5 block truncate text-[13px] text-red-700">
+                                              {feed.last_error}
+                                            </span>
+                                          ) : null}
+                                        </span>
+                                      </button>
+
+                                      <div className="flex shrink-0 items-center gap-1">
+                                        {feed.unread_count > 0 && !confirming ? (
+                                          <span className="mr-1 hidden text-[13px] tabular-nums text-zinc-500 transition-opacity duration-150 md:inline md:group-hover:opacity-0 md:group-focus-within:opacity-0">
+                                            {feed.unread_count}
+                                          </span>
+                                        ) : null}
+
+                                        <div
+                                          className={`flex items-center gap-0.5 transition-opacity duration-150 ${
+                                            confirming
+                                              ? 'opacity-100'
+                                              : 'opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100'
+                                          }`}
+                                        >
+                                          <button
+                                            type="button"
+                                            aria-label={`Edit ${feed.title}`}
+                                            onClick={() => startEditing(feed)}
+                                            className={rowActionButton}
+                                          >
+                                            Edit
+                                          </button>
+                                          <button
+                                            type="button"
+                                            aria-label={`${feed.paused ? 'Resume' : 'Pause'} ${feed.title}`}
+                                            onClick={() => void handleTogglePause(feed)}
+                                            className={rowActionButton}
+                                          >
+                                            {feed.paused ? 'Resume' : 'Pause'}
+                                          </button>
+                                          {confirming ? (
+                                            <>
+                                              <button
+                                                type="button"
+                                                aria-label={`Confirm unsubscribe ${feed.title}`}
+                                                onClick={() => void handleDelete(feed)}
+                                                className="rounded-md bg-red-600 px-2.5 py-1 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-red-700"
+                                              >
+                                                Confirm
+                                              </button>
+                                              <button
+                                                type="button"
+                                                aria-label={`Cancel unsubscribe ${feed.title}`}
+                                                onClick={() =>
+                                                  setConfirmingDelete(null)
+                                                }
+                                                className={rowActionButton}
+                                              >
+                                                Cancel
+                                              </button>
+                                            </>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              aria-label={`Unsubscribe ${feed.title}`}
+                                              onClick={() =>
+                                                setConfirmingDelete(feed.id)
+                                              }
+                                              className="rounded px-2 py-1 text-[13px] font-medium text-zinc-500 transition-colors duration-150 hover:bg-red-50 hover:text-red-700"
+                                            >
+                                              Unsubscribe
+                                            </button>
+                                          )}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        )}
+                      </section>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Single shared OPML & organization footer */}
+        <div className="flex shrink-0 items-center justify-between gap-4 border-t border-zinc-200 bg-[#fafafa] px-5 py-2.5">
+          <div className="flex items-center gap-4">
+            <label className="cursor-pointer text-[13px] font-medium text-zinc-700 transition-colors duration-150 hover:text-zinc-900 focus-within:underline">
+              Import OPML
               <input
                 type="file"
                 aria-label="OPML file"
                 accept=".opml,.xml,text/xml,application/xml"
                 onChange={handleImport}
-                className="max-w-[165px] text-xs text-stone-600 file:mr-2 file:rounded file:border file:border-stone-300 file:bg-white file:px-2 file:py-0.5 file:text-xs file:font-medium file:text-stone-700 hover:file:bg-stone-100"
+                className="sr-only"
               />
-              <a
-                href={exportOPMLUrl ?? '/api/feeds/opml'}
-                download
-                className="shrink-0 whitespace-nowrap rounded border border-stone-300 bg-white px-2 py-0.5 text-xs font-medium text-stone-700 transition-colors hover:bg-stone-100"
-              >
-                Export OPML
-              </a>
-            </div>
+            </label>
+            <a
+              href={exportOPMLUrl ?? '/api/feeds/opml'}
+              download
+              className="text-[13px] font-medium text-zinc-700 transition-colors duration-150 hover:text-zinc-900"
+            >
+              Export OPML
+            </a>
           </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 border-b border-stone-200 px-5 py-2.5">
-          <input
-            type="search"
-            aria-label="Filter feeds"
-            placeholder="Filter feeds by name, URL, or category..."
-            value={filterText}
-            onChange={(event) => setFilterText(event.target.value)}
-            className="min-w-[180px] flex-1 rounded-md border border-stone-300 bg-white px-2.5 py-1 text-sm text-stone-800 placeholder:text-stone-400 focus:border-stone-400 focus:outline-none"
-          />
-          <select
-            aria-label="Filter by category"
-            value={categoryFilter}
-            onChange={(event) => setCategoryFilter(event.target.value)}
-            className="rounded-md border border-stone-300 bg-white px-2.5 py-1 text-sm text-stone-700 focus:border-stone-400 focus:outline-none"
-          >
-            <option value="">All categories</option>
-            <option value={UNCATEGORIZED_FILTER}>Uncategorized</option>
-            {sortedCategories.map((category) => (
-              <option key={category.id} value={String(category.id)}>
-                {category.name}
-              </option>
-            ))}
-          </select>
-          <span className="shrink-0 text-xs tabular-nums text-stone-400">
-            {isFiltered
-              ? `${filteredFeeds.length} of ${feeds.length}`
-              : `${feeds.length} ${feeds.length === 1 ? 'feed' : 'feeds'}`}
-          </span>
-        </div>
-
-        <div ref={listRef} className="flex-1 overflow-y-auto px-3 py-1.5">
-          {feeds.length === 0 ? (
-            <p className="px-2 py-6 text-center text-sm text-stone-500">No feeds yet.</p>
-          ) : filteredFeeds.length === 0 ? (
-            <p className="px-2 py-6 text-center text-sm text-stone-500">
-              No feeds match your filter.
-            </p>
-          ) : (
-            <ul className="divide-y divide-stone-100">
-              {filteredFeeds.map((feed) => {
-                const editing = editingFeedId === feed.id && draft !== null
-                const confirming = confirmingDelete === feed.id
-                const catName = categoryLabel(feed, categories)
-                const host = hostLabel(feed.url)
-
-                return (
-                  <li key={feed.id} data-testid={`manage-feed-${feed.id}`}>
-                    {editing ? (
-                      <form
-                        onSubmit={(event) => handleSaveEdit(feed, event)}
-                        className="my-1.5 rounded-md border border-stone-200 bg-stone-50 p-3"
-                      >
-                        <div className="grid gap-2.5 sm:grid-cols-2">
-                          <label className="block text-xs font-medium text-stone-600">
-                            Feed name
-                            <input
-                              type="text"
-                              aria-label="Feed name"
-                              value={draft.title}
-                              onChange={(event) =>
-                                setDraft((prev) =>
-                                  prev ? { ...prev, title: event.target.value } : prev,
-                                )
-                              }
-                              className="mt-1 w-full rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-sm font-normal text-stone-900 focus:border-stone-400 focus:outline-none"
-                            />
-                          </label>
-                          <label className="block text-xs font-medium text-stone-600">
-                            Category
-                            <select
-                              aria-label="Category"
-                              value={draft.categoryValue}
-                              onChange={(event) =>
-                                setDraft((prev) =>
-                                  prev
-                                    ? {
-                                        ...prev,
-                                        categoryValue: event.target.value,
-                                      }
-                                    : prev,
-                                )
-                              }
-                              className="mt-1 w-full rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-sm font-normal text-stone-900 focus:border-stone-400 focus:outline-none"
-                            >
-                              <option value="">Uncategorized</option>
-                              {draft.categoryValue === CURRENT_NAMED_OPTION &&
-                              feed.category_name ? (
-                                <option value={CURRENT_NAMED_OPTION}>
-                                  {feed.category_name}
-                                </option>
-                              ) : null}
-                              {sortedCategories.map((category) => (
-                                <option key={category.id} value={String(category.id)}>
-                                  {category.name}
-                                </option>
-                              ))}
-                              <option value={NEW_CATEGORY_OPTION}>+ New category...</option>
-                            </select>
-                          </label>
-                        </div>
-
-                        {draft.categoryValue === NEW_CATEGORY_OPTION ? (
-                          <label className="mt-2.5 block text-xs font-medium text-stone-600">
-                            New category name
-                            <input
-                              type="text"
-                              aria-label="New category name"
-                              placeholder="e.g. Newsletters"
-                              value={draft.newCategoryName}
-                              onChange={(event) =>
-                                setDraft((prev) =>
-                                  prev
-                                    ? { ...prev, newCategoryName: event.target.value }
-                                    : prev,
-                                )
-                              }
-                              className="mt-1 w-full rounded-md border border-stone-300 bg-white px-2.5 py-1.5 text-sm font-normal text-stone-900 focus:border-stone-400 focus:outline-none"
-                            />
-                          </label>
-                        ) : null}
-
-                        <label className="mt-2.5 block text-xs font-medium text-stone-600">
-                          Feed URL
-                          <input
-                            type="url"
-                            aria-label="Feed URL"
-                            value={draft.url}
-                            onChange={(event) =>
-                              setDraft((prev) =>
-                                prev ? { ...prev, url: event.target.value } : prev,
-                              )
-                            }
-                            className="mt-1 w-full rounded-md border border-stone-300 bg-white px-2.5 py-1.5 font-mono text-xs font-normal text-stone-800 focus:border-stone-400 focus:outline-none"
-                          />
-                        </label>
-
-                        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="submit"
-                              disabled={saving}
-                              className="rounded-md bg-blue-700 px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
-                            >
-                              {saving ? 'Saving...' : 'Save'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={stopEditing}
-                              className={secondaryButton}
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              aria-label={`${feed.paused ? 'Resume' : 'Pause'} ${feed.title}`}
-                              onClick={() => handleTogglePause(feed)}
-                              className={subtleButton}
-                            >
-                              {feed.paused ? 'Resume' : 'Pause'}
-                            </button>
-                            {confirming ? (
-                              <>
-                                <button
-                                  type="button"
-                                  aria-label={`Confirm unsubscribe ${feed.title}`}
-                                  onClick={() => handleDelete(feed)}
-                                  className="rounded bg-red-600 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-red-700"
-                                >
-                                  Confirm
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-label={`Cancel unsubscribe ${feed.title}`}
-                                  onClick={() => setConfirmingDelete(null)}
-                                  className={subtleButton}
-                                >
-                                  Cancel
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                aria-label={`Unsubscribe ${feed.title}`}
-                                onClick={() => setConfirmingDelete(feed.id)}
-                                className="rounded px-2 py-1 text-xs font-medium text-red-600 transition-colors hover:bg-red-50 hover:text-red-700"
-                              >
-                                Unsubscribe
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      </form>
-                    ) : (
-                      <div className="flex items-center gap-2 rounded px-2 py-1.5 transition-colors hover:bg-stone-50">
-                        <div className="flex min-w-0 flex-1 items-center gap-2">
-                          {feed.error_count > 0 ? (
-                            <span
-                              role="img"
-                              title={feed.last_error || 'Feed error'}
-                              aria-label={`Error: ${feed.last_error || 'feed error'}`}
-                              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-red-100 text-[10px] font-bold text-red-700"
-                            >
-                              !
-                            </span>
-                          ) : null}
-                          <span
-                            className={`truncate text-sm font-medium ${
-                              feed.paused ? 'text-stone-400' : 'text-stone-900'
-                            }`}
-                          >
-                            {feed.title}
-                          </span>
-                          {host ? (
-                            <span className="hidden truncate text-xs text-stone-400 sm:inline">
-                              {host}
-                            </span>
-                          ) : null}
-                          {feed.paused ? (
-                            <span className="shrink-0 rounded bg-stone-100 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-stone-500">
-                              paused
-                            </span>
-                          ) : null}
-                        </div>
-
-                        {catName ? (
-                          <span className="hidden max-w-[10rem] shrink-0 truncate rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-medium text-stone-600 sm:inline-flex">
-                            {catName}
-                          </span>
-                        ) : null}
-
-                        <div className="flex shrink-0 items-center gap-0.5">
-                          <button
-                            type="button"
-                            aria-label={`Edit ${feed.title}`}
-                            onClick={() => startEditing(feed)}
-                            className={subtleButton}
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`${feed.paused ? 'Resume' : 'Pause'} ${feed.title}`}
-                            onClick={() => handleTogglePause(feed)}
-                            className={subtleButton}
-                          >
-                            {feed.paused ? 'Resume' : 'Pause'}
-                          </button>
-                          {confirming ? (
-                            <>
-                              <button
-                                type="button"
-                                aria-label={`Confirm unsubscribe ${feed.title}`}
-                                onClick={() => handleDelete(feed)}
-                                className="rounded bg-red-600 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-red-700"
-                              >
-                                Confirm
-                              </button>
-                              <button
-                                type="button"
-                                aria-label={`Cancel unsubscribe ${feed.title}`}
-                                onClick={() => setConfirmingDelete(null)}
-                                className={subtleButton}
-                              >
-                                Cancel
-                              </button>
-                            </>
-                          ) : (
-                            <button
-                              type="button"
-                              aria-label={`Unsubscribe ${feed.title}`}
-                              onClick={() => setConfirmingDelete(feed.id)}
-                              className="rounded px-2 py-1 text-xs font-medium text-stone-400 transition-colors hover:bg-red-50 hover:text-red-600"
-                            >
-                              Unsubscribe
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
+          <p className="hidden text-[13px] text-zinc-500 md:block">
+            Click a feed to edit or drag it onto a category on the left.
+          </p>
         </div>
       </div>
     </div>
