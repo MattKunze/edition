@@ -277,3 +277,18 @@ func storyTestAssertOverviewUnchanged(t *testing.T, before, after storyTestOverv
 		t.Fatalf("updated_at changed after error: got %v, want %v", after.UpdatedAt, before.UpdatedAt)
 	}
 }
+
+func TestStoryOverviewPromptTellsStoryAndUsesHydratedExcerpt(t *testing.T) {
+	if strings.Contains(storyOverviewInstructions, "How coverage differs") {
+		t.Fatalf("storyOverviewInstructions still pushes 'How coverage differs' boilerplate")
+	}
+	lower := strings.ToLower(storyOverviewInstructions)
+	if !strings.Contains(lower, "tell the story") {
+		t.Fatalf("storyOverviewInstructions should emphasize telling the story: %q", storyOverviewInstructions)
+	}
+
+	got := storyPreferredExcerpt("Short linkblog blurb.", "Full hydrated technical reporting with concrete details.", 500)
+	if !strings.Contains(got, "Full hydrated technical reporting") {
+		t.Fatalf("storyPreferredExcerpt = %q, want hydrated text supplemented for short blurb", got)
+	}
+}

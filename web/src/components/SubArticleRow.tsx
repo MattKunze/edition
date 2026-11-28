@@ -124,6 +124,7 @@ export function SubArticleRow({
               onToggleSave={onToggleSave}
               onFeedback={() => undefined}
               showFeedback={false}
+              embedded
             />
           )
         ) : null}

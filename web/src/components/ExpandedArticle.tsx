@@ -13,6 +13,12 @@ export interface ExpandedArticleProps {
    * Into/Not-into, so voting here would target the wrong reader unit.
    */
   showFeedback?: boolean
+  /**
+   * Embedded inside StoryCard or SubArticleRow, which already render the
+   * article title and feed name; omits duplicate heading/feed chrome and
+   * nested card padding so the prose sits flush inside its parent.
+   */
+  embedded?: boolean
 }
 
 const actionButtonClass =
@@ -37,8 +43,9 @@ export function ExpandedArticle({
   onToggleSave,
   onFeedback,
   showFeedback = true,
+  embedded = false,
 }: ExpandedArticleProps): JSX.Element {
-  const [showExtracted, setShowExtracted] = useState(false)
+  const [showExtracted, setShowExtracted] = useState(true)
   const canShowExtracted =
     article.extraction_status === 'ok' &&
     Boolean(article.extracted_html?.trim())
@@ -50,35 +57,44 @@ export function ExpandedArticle({
   )
   const hasContent = html.trim().length > 0
   const externalUrl = safeExternalUrl(article.url)
+  const cleanAuthor = article.author
+    ? article.author
+        .replace(/^;+|;+$/g, '')
+        .replace(/;+/g, ', ')
+        .trim()
+    : ''
 
   return (
     <div
       role="region"
       aria-label={article.title}
-      className="bg-white px-6 py-5"
+      className={embedded ? 'mt-2.5' : 'bg-white px-6 py-5'}
     >
       <article className="max-w-[68ch]">
-        <h2 className="text-lg font-semibold tracking-tight text-slate-900">
-          {article.title}
-        </h2>
-        <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
-          <span className="font-medium text-slate-600">
-            {article.feed_title}
-          </span>
-          {article.author && (() => {
-            const cleanAuthor = article.author
-              .replace(/^;+|;+$/g, '')
-              .replace(/;+/g, ', ')
-              .trim()
-            if (!cleanAuthor) return null
-            return (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{cleanAuthor}</span>
-              </>
-            )
-          })()}
-          <span aria-hidden="true">·</span>
+        {!embedded && (
+          <h2 className="text-lg font-semibold tracking-tight text-slate-900">
+            {article.title}
+          </h2>
+        )}
+        <div
+          className={`${
+            embedded ? '' : 'mt-1'
+          } flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500`}
+        >
+          {!embedded && (
+            <>
+              <span className="font-medium text-slate-600">
+                {article.feed_title}
+              </span>
+              <span aria-hidden="true">·</span>
+            </>
+          )}
+          {cleanAuthor && (
+            <>
+              <span>{cleanAuthor}</span>
+              <span aria-hidden="true">·</span>
+            </>
+          )}
           <time dateTime={article.published_at}>
             {formatAbsoluteTimestamp(article.published_at)}
           </time>
@@ -95,32 +111,34 @@ export function ExpandedArticle({
               </a>
             </>
           )}
-        </p>
-
-        {canShowExtracted && (
-          <button
-            type="button"
-            aria-pressed={showingExtracted}
-            onClick={() => setShowExtracted((current) => !current)}
-            className="mt-3 rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700"
-          >
-            {showingExtracted ? 'Show feed text' : 'Show readable text'}
-          </button>
-        )}
+          {canShowExtracted && (
+            <>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                aria-pressed={showingExtracted}
+                onClick={() => setShowExtracted((current) => !current)}
+                className="font-medium text-blue-700 underline decoration-blue-200 underline-offset-2 hover:text-blue-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-700"
+              >
+                {showingExtracted ? 'Show feed text' : 'Show readable text'}
+              </button>
+            </>
+          )}
+        </div>
 
         {hasContent ? (
           <div
-            className="edition-prose mt-4 max-w-[68ch] text-slate-800"
+            className="edition-prose mt-3.5 max-w-[68ch] text-slate-800"
             dangerouslySetInnerHTML={{ __html: html }}
           />
         ) : (
-          <p className="mt-4 text-sm text-slate-500">No content available.</p>
+          <p className="mt-3.5 text-sm text-slate-500">No content available.</p>
         )}
 
         <div
           role="group"
           aria-label="Article actions"
-          className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3"
+          className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3"
         >
           {showFeedback && (
             <>

@@ -447,6 +447,7 @@ export function StoryCard({
               onFeedback('article', standaloneArticle.id, value)
             }
             showFeedback={false}
+            embedded
           />
         ) : (
           <p className="mt-3 text-sm text-stone-400">Loading article...</p>

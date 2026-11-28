@@ -167,7 +167,9 @@ describe('StreamList', () => {
       feed_title: 'Techmeme',
       title: 'Techmeme report',
       snippet: 'Techmeme brief text',
-      content_html: '<p>Hydrated alpha body</p>',
+      content_html: '<p>Feed alpha stub</p>',
+      extracted_html: '<p>Hydrated alpha body</p>',
+      extraction_status: 'ok',
     })
 
     render(
@@ -180,8 +182,13 @@ describe('StreamList', () => {
     )
 
     expect(screen.getByText('Hydrated alpha body')).toBeInTheDocument()
+    expect(screen.queryByText('Feed alpha stub')).not.toBeInTheDocument()
     expect(screen.queryByText('Techmeme brief text')).not.toBeInTheDocument()
     expect(screen.getByText('▾')).toBeInTheDocument()
+    // Must not repeat the article title inside a nested article header.
+    expect(screen.getAllByText('Techmeme report')).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Show feed text' }))
+    expect(screen.getByText('Feed alpha stub')).toBeInTheDocument()
   })
 
   it('TestSubArticleHeaderClickFocusesAndToggles', () => {
@@ -364,15 +371,27 @@ describe('StreamList', () => {
         {...baseProps([item], {
           openArticles: new Set([1]),
           articlesById: {
-            1: makeArticle({ id: 1, content_html: '<p>Full cached body</p>' }),
+            1: makeArticle({
+              id: 1,
+              title: 'Standalone article',
+              content_html: '<p>Full cached body</p>',
+              extracted_html: '<p>Readable standalone body</p>',
+              extraction_status: 'ok',
+            }),
           },
           onToggleStandalone,
         })}
       />,
     )
 
-    expect(screen.getByText('Full cached body')).toBeInTheDocument()
+    // Defaults to hydrated readable text and does not duplicate the headline.
+    expect(screen.getByText('Readable standalone body')).toBeInTheDocument()
+    expect(screen.queryByText('Full cached body')).not.toBeInTheDocument()
     expect(screen.queryByText('A long lead brief')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Standalone article')).toHaveLength(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show feed text' }))
+    expect(screen.getByText('Full cached body')).toBeInTheDocument()
   })
 
   it('TestSummaryThumbnailFloatsAndFallsBack', () => {

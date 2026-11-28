@@ -552,7 +552,7 @@ func evalOverviewSamples(ctx context.Context, llm model.TextGenerator, opts Eval
 				OverviewMD string `json:"overview_md"`
 			}
 			err := llm.GenerateJSON(ctx, opts.LLMModel,
-				"Write a neutral point-of-view overview of this story cluster, noting how the sources differ. Return JSON with keys headline and overview_md.",
+				storyOverviewInstructions,
 				evalOverviewInput(byID, candidate.ids), &generated)
 			if err != nil {
 				sample.Err = err.Error()

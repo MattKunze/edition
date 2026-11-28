@@ -15,14 +15,14 @@ import (
 
 const storyOverviewExcerptRunes = 1500
 
-const storyOverviewInstructions = `You write neutral journalistic overviews of one specific news event from multiple sources.
+const storyOverviewInstructions = `You write clear, neutral journalistic summaries that tell the actual story synthesized from multiple sources.
 Return only a JSON object with "headline" and "overview_md" fields.
 - headline: a concise, factual, neutral headline of at most 90 characters.
-- overview_md: two to four short Markdown paragraphs, or a lead paragraph plus concise "How coverage differs" bullets.
-Establish the verified core facts that the sources agree on.
-Explicitly contrast differences in angle, emphasis, evidence, and claims across sources.
-Use inline Markdown citations that link each cited source by name, for example [Source Name](https://example.com/story).
-Write in a neutral journalistic point of view. No filler and no hype.`
+- overview_md: two to four concise Markdown paragraphs that tell the story directly: what happened, concrete facts and technical or practical details, useful context, and why it matters.
+Synthesize the strongest factual reporting across all sources into one cohesive narrative, linking sources naturally inline when citing specific details, for example [The Verge](https://example.com/story).
+Focus on the story itself, not meta-commentary about how outlets covered it. Do not describe article length, outlet format ("is an aggregator"), or headline framing.
+Only mention a difference in perspective briefly (one sentence or short closing note) when sources genuinely disagree on a material fact, claim, or substantive viewpoint.
+Write in a clean, direct, neutral journalistic voice. No filler, no hype, and no emdashes.`
 
 // OverviewGenerator renders neutral multi-source overviews for story clusters.
 type OverviewGenerator struct {
@@ -149,9 +149,5 @@ func (g *OverviewGenerator) GenerateOverview(ctx context.Context, clusterID int6
 }
 
 func storyPreferredExcerpt(contentText, extractedText string, limit int) string {
-	body := strings.TrimSpace(contentText)
-	if body == "" {
-		body = strings.TrimSpace(extractedText)
-	}
-	return storyTruncateRunes(body, limit)
+	return storyTruncateRunes(storyBestBody(contentText, extractedText), limit)
 }
