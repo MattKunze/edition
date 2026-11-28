@@ -121,7 +121,7 @@ export function Sidebar({
       ) : null}
       <aside
         data-testid="sidebar"
-        className={`fixed inset-y-0 left-0 z-40 flex h-full w-60 shrink-0 flex-col border-r border-border bg-surface text-prose transition-transform duration-200 md:sticky md:top-0 md:h-screen md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex h-full w-60 shrink-0 flex-col border-r border-border bg-surface pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-prose transition-transform duration-200 md:sticky md:top-0 md:h-screen md:translate-x-0 ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         }`}
       >
@@ -169,7 +169,7 @@ export function Sidebar({
                   onClick={onManageTopics}
                   className="rounded px-1.5 py-0.5 text-[13px] font-medium text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt"
                 >
-                  + New
+                  + New topic
                 </button>
               ) : null}
             </div>
@@ -329,9 +329,9 @@ export function Sidebar({
           <button
             type="button"
             onClick={onAddFeed}
-            className="flex w-full items-center justify-center rounded-lg border border-border bg-canvas px-3 py-1.5 text-[13px] font-medium text-prose shadow-[0_1px_2px_rgba(17,19,24,0.04)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt"
+            className="flex w-full items-center justify-center rounded-lg border border-border bg-canvas px-3 py-2 text-[13px] font-medium text-prose shadow-[0_1px_2px_rgba(17,19,24,0.04)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt"
           >
-            Manage Feeds
+            Manage feeds
           </button>
         </div>
       </aside>

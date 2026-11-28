@@ -189,7 +189,7 @@ describe('StreamList', () => {
     ).toHaveAttribute('aria-expanded', 'true')
     // Must not repeat the article title inside a nested article header.
     expect(screen.getAllByText('Techmeme report')).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: 'Show feed text' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Feed view' }))
     expect(screen.getByText('Feed alpha stub')).toBeInTheDocument()
   })
 
@@ -266,20 +266,20 @@ describe('StreamList', () => {
       />,
     )
 
-    expect(screen.getByText('Dimmed')).toBeInTheDocument()
-    expect(screen.getByText('Dimmed · The Verge')).toBeInTheDocument()
+    expect(screen.getByText('Muted')).toBeInTheDocument()
+    expect(screen.getByText('Muted · The Verge')).toBeInTheDocument()
     const strip = screen.getByText('Dimmed story').closest('li')
     expect(strip).not.toBeNull()
     expect(strip).toHaveAttribute('data-dimmed', 'true')
-    expect(within(strip as HTMLElement).getByRole('button', { name: 'Unfold' })).toBeInTheDocument()
-    expect(within(strip as HTMLElement).getByRole('button', { name: 'Undo dim' })).toBeInTheDocument()
+    expect(within(strip as HTMLElement).getByRole('button', { name: 'Show' })).toBeInTheDocument()
+    expect(within(strip as HTMLElement).getByRole('button', { name: 'Unmute' })).toBeInTheDocument()
     expect(
-      within(strip as HTMLElement).queryByRole('button', { name: 'Into this' }),
+      within(strip as HTMLElement).queryByRole('button', { name: 'More like this' }),
     ).not.toBeInTheDocument()
     expect(onArticleRead).not.toHaveBeenCalled()
     expect(onClusterRead).not.toHaveBeenCalled()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Unfold' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show' }))
     expect(onPeek).toHaveBeenCalledWith(2)
     expect(onSelect).not.toHaveBeenCalled()
 
@@ -287,7 +287,7 @@ describe('StreamList', () => {
     expect(onSelect).toHaveBeenCalledWith({ itemIndex: 1, subIndex: null })
     expect(onPeek).toHaveBeenCalledTimes(2)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Undo dim' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Unmute' }))
     expect(onFeedback).toHaveBeenCalledWith('article', 2, 0)
 
     ranked.unmount()
@@ -303,8 +303,8 @@ describe('StreamList', () => {
       />,
     )
 
-    expect(screen.queryByText('Dimmed')).not.toBeInTheDocument()
-    expect(screen.getByText('Dimmed · The Verge')).toBeInTheDocument()
+    expect(screen.queryByText('Muted')).not.toBeInTheDocument()
+    expect(screen.getByText('Muted · The Verge')).toBeInTheDocument()
     expect(
       screen.getByText('Dimmed story').closest('li'),
     ).toHaveAttribute('data-dimmed', 'true')
@@ -325,8 +325,8 @@ describe('StreamList', () => {
       />,
     )
 
-    expect(screen.queryByRole('button', { name: 'Unfold' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Into this' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Show' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'More like this' })).toBeInTheDocument()
     expect(screen.getByText('Dimmed story')).toBeInTheDocument()
   })
 
@@ -349,7 +349,7 @@ describe('StreamList', () => {
     expect(container.querySelector('a[href^="javascript:"]')).toBeNull()
     expect(screen.getByText(/Visit/)).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /Hydrated view/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Full article/ }))
     expect(onToggleStandalone).toHaveBeenCalledWith(4)
   })
 
@@ -392,7 +392,7 @@ describe('StreamList', () => {
     expect(screen.queryByText('A long lead brief')).not.toBeInTheDocument()
     expect(screen.getAllByText('Standalone article')).toHaveLength(1)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show feed text' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Feed view' }))
     expect(screen.getByText('Full cached body')).toBeInTheDocument()
   })
 
@@ -496,10 +496,10 @@ describe('StreamList', () => {
       />,
     )
 
-    fireEvent.click(screen.getByRole('button', { name: 'Into this' }))
+    fireEvent.click(screen.getByRole('button', { name: 'More like this' }))
     expect(onFeedback).toHaveBeenCalledWith('cluster', 500, 0)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Not into this' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Less like this' }))
     expect(onFeedback).toHaveBeenCalledWith('cluster', 500, -1)
 
     fireEvent.click(screen.getByRole('button', { name: 'Mark cluster read' }))
@@ -581,7 +581,7 @@ describe('StreamList', () => {
     const onPointerDown = vi.fn()
     const noop = vi.fn()
     const item = makeItem()
-    render(
+    const { rerender } = render(
       <StreamList
         {...baseProps([item], {
           swipe: {
@@ -600,9 +600,32 @@ describe('StreamList', () => {
 
     const card = document.querySelector<HTMLElement>('[data-focus-key="item-0"]')
     expect(card).not.toBeNull()
-    expect(card?.style.transform).toBe('translateX(42px)')
+    const surface = card?.querySelector<HTMLElement>('[data-swipe-surface]')
+    expect(surface?.style.transform).toBe('translateX(42px)')
+    expect(card?.querySelector('[data-swipe-tray="right"]')).toHaveTextContent('Mark read')
     fireEvent.pointerDown(card!)
     expect(onPointerDown).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <StreamList
+        {...baseProps([item], {
+          swipe: {
+            getRowHandlers: () => ({
+              onPointerDown,
+              onPointerMove: vi.fn(),
+              onPointerUp: vi.fn(),
+              onPointerCancel: vi.fn(),
+            }),
+            activeIndex: 0,
+            offsetX: -84,
+            threshold: 72,
+          },
+        })}
+      />,
+    )
+    const leftTray = document.querySelector('[data-swipe-tray="left"]')
+    expect(leftTray).toHaveTextContent('Less like this')
+    expect(leftTray).toHaveClass('bg-muted', 'text-white')
   })
 
   it('TestReadEntriesDesaturateAndGreyOut', () => {

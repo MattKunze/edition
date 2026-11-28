@@ -471,8 +471,8 @@ describe('App', () => {
     )
     expect(readMutationCalls(fetchMock)).toHaveLength(0)
     expect(within(sidebar).getByTestId('scope-all')).toHaveTextContent('5')
-    expect(screen.getByText('Dimmed')).toBeInTheDocument()
-    expect(screen.getByText('Dimmed · Techmeme')).toBeInTheDocument()
+    expect(screen.getByText('Muted')).toBeInTheDocument()
+    expect(screen.getByText('Muted · Techmeme')).toBeInTheDocument()
 
     const strip = screen.getByText('Standalone Lead Story').closest('li')
     await waitFor(() => expect(strip).toHaveAttribute('data-dimmed', 'true'))
@@ -485,15 +485,15 @@ describe('App', () => {
       ),
     )
     await waitFor(() =>
-      expect(screen.queryByText('Dimmed · Techmeme')).not.toBeInTheDocument(),
+      expect(screen.queryByText('Muted · Techmeme')).not.toBeInTheDocument(),
     )
 
     fireEvent.keyDown(document, { key: '-' })
     await waitFor(() =>
-      expect(screen.getByText('Dimmed · Techmeme')).toBeInTheDocument(),
+      expect(screen.getByText('Muted · Techmeme')).toBeInTheDocument(),
     )
     await waitFor(() =>
-      expect(screen.queryByText('Dimmed')).not.toBeInTheDocument(),
+      expect(screen.queryByText('Muted')).not.toBeInTheDocument(),
     )
     expect(screen.getByText('Standalone Lead Story').closest('li')).toHaveAttribute(
       'data-dimmed',
@@ -506,18 +506,18 @@ describe('App', () => {
 
     fireEvent.keyDown(document, { key: '-' })
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Unfold' })).toBeInTheDocument(),
+      expect(screen.getByRole('button', { name: 'Show' })).toBeInTheDocument(),
     )
 
     fireEvent.keyDown(document, { key: 'ArrowRight' })
     await waitFor(() =>
-      expect(screen.queryByRole('button', { name: 'Unfold' })).not.toBeInTheDocument(),
+      expect(screen.queryByRole('button', { name: 'Show' })).not.toBeInTheDocument(),
     )
     expect(screen.getByRole('button', { name: /Read full post/ })).toBeInTheDocument()
 
     fireEvent.keyDown(document, { key: 'ArrowLeft' })
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Unfold' })).toBeInTheDocument(),
+      expect(screen.getByRole('button', { name: 'Show' })).toBeInTheDocument(),
     )
   })
 
@@ -794,5 +794,30 @@ describe('App', () => {
     await waitFor(() =>
       expect(screen.getAllByRole('heading', { name: 'All Unread' }).length).toBeGreaterThan(0),
     )
+  })
+
+  it('TestMobileBottomTabBarNavigatesOpensSearchAndOpensLibrary', async () => {
+    await renderLoadedApp()
+
+    const tabBar = screen.getByTestId('mobile-tab-bar')
+
+    // Search tab reveals mobile search bar with Unread/All filter and Read all.
+    fireEvent.click(within(tabBar).getByRole('button', { name: 'Search' }))
+    const mobileSearch = screen.getByTestId('mobile-search-bar')
+    expect(within(mobileSearch).getByLabelText('Search stories')).toBeInTheDocument()
+    fireEvent.click(within(mobileSearch).getByRole('button', { name: 'All' }))
+    await waitFor(() =>
+      expect(screen.getAllByRole('heading', { name: 'All Stories' }).length).toBeGreaterThan(0),
+    )
+
+    // Saved tab switches scope cleanly.
+    fireEvent.click(within(tabBar).getByRole('button', { name: /Saved/ }))
+    await waitFor(() =>
+      expect(screen.getAllByRole('heading', { name: 'Saved' }).length).toBeGreaterThan(0),
+    )
+
+    // Library tab opens the mobile drawer.
+    fireEvent.click(within(tabBar).getByRole('button', { name: 'Library' }))
+    expect(screen.getByRole('button', { name: 'Close sidebar' })).toBeInTheDocument()
   })
 })

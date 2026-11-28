@@ -49,10 +49,10 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
     rows: [
       { keys: ['m'], description: 'Toggle read / unread' },
       { keys: ['s'], description: 'Toggle saved' },
-      { keys: ['+', '='], description: 'Toggle "Into this"' },
+      { keys: ['+', '='], description: 'More like this (boost topic and similar posts)' },
       {
         keys: ['-'],
-        description: 'Toggle "Not into this": Dim to a quiet 1-line strip, stays unread',
+        description: 'Less like this (mute to a 1-line strip, stays unread)',
       },
       { keys: ['v'], description: 'Open the original in a new tab' },
     ],

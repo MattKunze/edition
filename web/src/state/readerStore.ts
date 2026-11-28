@@ -10,6 +10,13 @@ import type {
   StreamScope,
   StreamSort,
 } from '../api/types'
+import {
+  defaultOfflineStore,
+  streamCacheKey,
+  type OfflineMutation,
+  type OfflineMutationInput,
+  type OfflineStore,
+} from '../lib/offlineStore'
 
 export interface ReaderToast {
   message: string
@@ -69,6 +76,11 @@ export interface ReaderStore {
   toast: ReaderToast | null
   showToast: (toast: ReaderToast) => void
   dismissToast: () => void
+
+  isOffline: boolean
+  pendingSyncCount: number
+  syncing: boolean
+  syncNow: () => Promise<void>
 }
 
 interface StoreSnapshot {
@@ -185,7 +197,140 @@ function adjustSidebarReadCounts(
   }
 }
 
-export function useReaderStore(): ReaderStore {
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false
+}
+
+function applyQueuedMutationsToItems(
+  items: StreamItem[],
+  mutations: OfflineMutation[],
+): StreamItem[] {
+  if (mutations.length === 0 || items.length === 0) {
+    return items
+  }
+  let next = items
+  for (const m of mutations) {
+    if (m.kind === 'article_read') {
+      next = next.map((item) => {
+        if (item.kind === 'article' && item.id === m.articleId) {
+          return withItemRead(item, m.isRead)
+        }
+        if (!item.articles.some((a) => a.id === m.articleId)) {
+          return item
+        }
+        const members = item.articles.map((a) =>
+          a.id === m.articleId ? { ...a, is_read: m.isRead } : a,
+        )
+        const allRead = members.length > 0 && members.every((a) => a.is_read)
+        return { ...item, is_read: allRead, articles: members }
+      })
+    } else if (m.kind === 'cluster_read') {
+      next = next.map((item) =>
+        item.kind === 'cluster' && item.id === m.clusterId
+          ? withItemRead(item, m.isRead)
+          : item,
+      )
+    } else if (m.kind === 'article_save') {
+      next = next.map((item) => {
+        if (item.kind === 'article' && item.id === m.articleId) {
+          return { ...item, is_saved: m.isSaved }
+        }
+        if (!item.articles.some((a) => a.id === m.articleId)) {
+          return item
+        }
+        return {
+          ...item,
+          articles: item.articles.map((a) =>
+            a.id === m.articleId ? { ...a, is_saved: m.isSaved } : a,
+          ),
+        }
+      })
+    } else if (m.kind === 'feedback') {
+      if (m.targetType === 'cluster') {
+        next = next.map((item) =>
+          item.kind === 'cluster' && item.id === m.targetId
+            ? withFeedback(item, m.value, m.value === -1)
+            : item,
+        )
+      } else if (m.targetType === 'article') {
+        next = next.map((item) => {
+          if (item.kind === 'article' && item.id === m.targetId) {
+            return withFeedback(item, m.value, m.value === -1)
+          }
+          if (!item.articles.some((a) => a.id === m.targetId)) {
+            return item
+          }
+          return {
+            ...item,
+            articles: item.articles.map((a) =>
+              a.id === m.targetId
+                ? withFeedback(a, m.value, m.value === -1)
+                : a,
+            ),
+          }
+        })
+      }
+    }
+  }
+  return next
+}
+
+function applyQueuedMutationsToArticle(
+  article: Article,
+  mutations: OfflineMutation[],
+): Article {
+  let next = article
+  for (const m of mutations) {
+    if (m.kind === 'article_read' && m.articleId === article.id) {
+      next = { ...next, is_read: m.isRead }
+    } else if (m.kind === 'article_save' && m.articleId === article.id) {
+      next = { ...next, is_saved: m.isSaved }
+    } else if (
+      m.kind === 'feedback' &&
+      m.targetType === 'article' &&
+      m.targetId === article.id
+    ) {
+      next = withFeedback(next, m.value, m.value === -1)
+    }
+  }
+  return next
+}
+
+function applyQueuedMutationsToSidebar(
+  sidebar: SidebarData | null,
+  mutations: OfflineMutation[],
+): SidebarData | null {
+  if (!sidebar || mutations.length === 0) {
+    return sidebar
+  }
+  let next = sidebar
+  for (const m of mutations) {
+    if (m.kind === 'feedback' && m.targetType === 'topic') {
+      next = {
+        ...next,
+        topics: next.topics.map((topic) =>
+          topic.id === m.targetId
+            ? withFeedback(topic, m.value, m.value === -1)
+            : topic,
+        ),
+      }
+    }
+  }
+  return next
+}
+
+async function clearServiceWorkerAPICache(): Promise<void> {
+  if (typeof caches !== 'undefined') {
+    await caches.delete('edition-api-v1').catch(() => {})
+  }
+  if (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) {
+    navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_API_CACHE' })
+  }
+}
+
+export function useReaderStore(
+  offlineStore: OfflineStore = defaultOfflineStore,
+): ReaderStore {
   const [auth, setAuth] = useState<AuthStatus | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
 
@@ -207,8 +352,13 @@ export function useReaderStore(): ReaderStore {
   const [undoIds, setUndoIds] = useState<number[]>([])
   const [unreadBeforeMarkAll, setUnreadBeforeMarkAll] = useState(0)
 
+  const [isOffline, setIsOffline] = useState<boolean>(() => isBrowserOffline())
+  const [pendingSyncCount, setPendingSyncCount] = useState(0)
+  const [syncing, setSyncing] = useState(false)
+
   const cursorRef = useRef<string | null>(null)
   const loadingMoreRef = useRef(false)
+  const flushingRef = useRef(false)
   const itemsRef = useRef(items)
   const articlesRef = useRef(articles)
   const sidebarRef = useRef(sidebar)
@@ -219,6 +369,91 @@ export function useReaderStore(): ReaderStore {
   articlesRef.current = articles
   sidebarRef.current = sidebar
   undoIdsRef.current = undoIds
+
+  const queueOfflineMutation = useCallback(
+    async (input: OfflineMutationInput) => {
+      await offlineStore.enqueueMutation(input)
+      const queued = await offlineStore.listMutations()
+      setPendingSyncCount(queued.length)
+    },
+    [offlineStore],
+  )
+
+  const replayMutation = useCallback(async (mutation: OfflineMutation) => {
+    switch (mutation.kind) {
+      case 'article_read':
+        await apiClient.setArticleRead(mutation.articleId, mutation.isRead)
+        return
+      case 'cluster_read':
+        await apiClient.setClusterRead(mutation.clusterId, mutation.isRead)
+        return
+      case 'article_save':
+        await apiClient.setArticleSaved(mutation.articleId, mutation.isSaved)
+        return
+      case 'feedback':
+        await apiClient.setFeedback(
+          mutation.targetType,
+          mutation.targetId,
+          mutation.value,
+        )
+        return
+    }
+  }, [])
+
+  const flushOutbox = useCallback(async (): Promise<number> => {
+    if (flushingRef.current || isBrowserOffline()) {
+      return 0
+    }
+    const queued = await offlineStore.listMutations()
+    setPendingSyncCount(queued.length)
+    if (queued.length === 0) {
+      return 0
+    }
+    flushingRef.current = true
+    setSyncing(true)
+    let synced = 0
+    try {
+      for (const mutation of queued) {
+        try {
+          await replayMutation(mutation)
+          await offlineStore.removeMutation(mutation.key)
+          synced++
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) {
+            // Preserve queued edits when session expired; prompt sign-in.
+            setAuth((prev) =>
+              prev && prev.auth_enabled ? { ...prev, authenticated: false } : prev,
+            )
+            setToast({ message: 'Sign in to sync your offline changes' })
+            break
+          }
+          if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+            // Drop permanently invalid/deleted client mutations (e.g. 404/410)
+            // so they do not stall subsequent offline changes.
+            await offlineStore.removeMutation(mutation.key)
+            continue
+          }
+          setIsOffline(true)
+          break
+        }
+      }
+      const remaining = await offlineStore.listMutations()
+      setPendingSyncCount(remaining.length)
+      if (remaining.length === 0) {
+        setIsOffline(false)
+      }
+      return synced
+    } finally {
+      flushingRef.current = false
+      setSyncing(false)
+    }
+  }, [offlineStore, replayMutation])
+
+  useEffect(() => {
+    void offlineStore.listMutations().then((queued) => {
+      setPendingSyncCount(queued.length)
+    })
+  }, [offlineStore])
 
   const captureSnapshot = useCallback(
     (): StoreSnapshot => ({
@@ -250,13 +485,22 @@ export function useReaderStore(): ReaderStore {
   const refreshAuth = useCallback(async () => {
     setAuthLoading(true)
     try {
-      setAuth(await apiClient.getAuthStatus())
+      const status = await apiClient.getAuthStatus()
+      setAuth(status)
+      setIsOffline(false)
+      void offlineStore.saveAuth(status)
     } catch (err) {
-      setError(describeError(err, 'check sign-in status'))
+      const cached = await offlineStore.loadAuth()
+      if (cached && !(err instanceof ApiError)) {
+        setAuth(cached)
+        setIsOffline(true)
+      } else {
+        setError(describeError(err, 'check sign-in status'))
+      }
     } finally {
       setAuthLoading(false)
     }
-  }, [])
+  }, [offlineStore])
 
   useEffect(() => {
     void refreshAuth()
@@ -280,13 +524,24 @@ export function useReaderStore(): ReaderStore {
   const logout = useCallback(async () => {
     try {
       await apiClient.logout()
-      setAuth((prev) =>
-        prev && prev.auth_enabled ? { ...prev, authenticated: false } : prev,
-      )
+      await offlineStore.clearAll()
+      await clearServiceWorkerAPICache()
+      setPendingSyncCount(0)
+      setItems([])
+      setArticles({})
+      setSidebar(null)
+      setAuth((prev) => {
+        const next =
+          prev && prev.auth_enabled ? { ...prev, authenticated: false } : prev
+        if (next) {
+          void offlineStore.saveAuth(next)
+        }
+        return next
+      })
     } catch (err) {
       setError(describeError(err, 'sign out'))
     }
-  }, [])
+  }, [offlineStore])
 
   const selectScope = useCallback(
     (nextScope: StreamScope, nextScopeId: number | null = null) => {
@@ -318,11 +573,20 @@ export function useReaderStore(): ReaderStore {
 
   const refreshSidebar = useCallback(async () => {
     try {
-      setSidebar(await apiClient.getSidebar())
+      const fresh = await apiClient.getSidebar()
+      setSidebar(fresh)
+      setIsOffline(false)
+      void offlineStore.saveSidebar(fresh)
     } catch (err) {
+      const cached = await offlineStore.loadSidebar()
+      if (cached && !(err instanceof ApiError)) {
+        setSidebar(cached)
+        setIsOffline(true)
+        return
+      }
       setError(describeError(err, 'refresh the sidebar'))
     }
-  }, [])
+  }, [offlineStore])
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -334,17 +598,44 @@ export function useReaderStore(): ReaderStore {
       filter,
       q: query || undefined,
     }
+    const cacheKey = streamCacheKey(streamQuery)
+
+    if (isBrowserOffline()) {
+      const [cachedSidebar, cachedPage, queued] = await Promise.all([
+        offlineStore.loadSidebar(),
+        offlineStore.loadStream(cacheKey),
+        offlineStore.listMutations(),
+      ])
+      setIsOffline(true)
+      setPendingSyncCount(queued.length)
+      if (cachedSidebar) {
+        setSidebar(applyQueuedMutationsToSidebar(cachedSidebar, queued))
+      }
+      if (cachedPage) {
+        const reconciled = applyQueuedMutationsToItems(cachedPage.items, queued)
+        itemsRef.current = reconciled
+        setItems(reconciled)
+        cursorRef.current = null
+        setHasMore(false)
+      }
+      setLoading(false)
+      return
+    }
+
     const [sidebarResult, streamResult] = await Promise.allSettled([
       apiClient.getSidebar(),
       apiClient.getStream(streamQuery),
     ])
     if (sidebarResult.status === 'fulfilled') {
       setSidebar(sidebarResult.value)
+      void offlineStore.saveSidebar(sidebarResult.value)
     }
     if (streamResult.status === 'fulfilled') {
       setItems(streamResult.value.items)
       cursorRef.current = streamResult.value.next_cursor ?? null
       setHasMore(streamResult.value.has_more)
+      setIsOffline(false)
+      void offlineStore.saveStream(cacheKey, streamResult.value)
     }
     const failure =
       streamResult.status === 'rejected'
@@ -353,10 +644,80 @@ export function useReaderStore(): ReaderStore {
           ? sidebarResult.reason
           : null
     if (failure !== null) {
+      if (!(failure instanceof ApiError)) {
+        const [cachedSidebar, cachedPage, queued] = await Promise.all([
+          sidebarResult.status === 'rejected'
+            ? offlineStore.loadSidebar()
+            : Promise.resolve(null),
+          streamResult.status === 'rejected'
+            ? offlineStore.loadStream(cacheKey)
+            : Promise.resolve(null),
+          offlineStore.listMutations(),
+        ])
+        let servedFromCache = false
+        if (cachedSidebar) {
+          setSidebar(applyQueuedMutationsToSidebar(cachedSidebar, queued))
+          servedFromCache = true
+        }
+        if (cachedPage) {
+          setItems(applyQueuedMutationsToItems(cachedPage.items, queued))
+          cursorRef.current = null
+          setHasMore(false)
+          servedFromCache = true
+        }
+        if (servedFromCache) {
+          setIsOffline(true)
+          setLoading(false)
+          return
+        }
+      }
       setError(describeError(failure, 'load the stream'))
     }
     setLoading(false)
-  }, [scope, scopeId, sort, filter, query])
+  }, [scope, scopeId, sort, filter, query, offlineStore])
+
+  const syncNow = useCallback(async () => {
+    const synced = await flushOutbox()
+    if (!isBrowserOffline()) {
+      await refresh()
+      if (synced > 0) {
+        setToast({
+          message: `Synced ${synced} offline ${synced === 1 ? 'change' : 'changes'}`,
+        })
+      }
+    }
+  }, [flushOutbox, refresh])
+
+  const autoSyncedRef = useRef(false)
+  useEffect(() => {
+    if (!auth?.authenticated || isBrowserOffline() || autoSyncedRef.current) {
+      return
+    }
+    autoSyncedRef.current = true
+    void offlineStore.listMutations().then((queued) => {
+      setPendingSyncCount(queued.length)
+      if (queued.length > 0) {
+        void syncNow()
+      }
+    })
+  }, [auth?.authenticated, offlineStore, syncNow])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handleOffline = () => {
+      setIsOffline(true)
+    }
+    const handleOnline = () => {
+      setIsOffline(false)
+      void syncNow()
+    }
+    window.addEventListener('offline', handleOffline)
+    window.addEventListener('online', handleOnline)
+    return () => {
+      window.removeEventListener('offline', handleOffline)
+      window.removeEventListener('online', handleOnline)
+    }
+  }, [syncNow])
 
   const loadMore = useCallback(async () => {
     const cursor = cursorRef.current
@@ -387,6 +748,9 @@ export function useReaderStore(): ReaderStore {
   }, [scope, scopeId, sort, filter, query, hasMore])
 
   const prefetchArticles = useCallback(async (fromIndex: number, count = 3) => {
+    if (isBrowserOffline()) {
+      return
+    }
     const targets = itemsRef.current.slice(fromIndex, fromIndex + count)
     const cachedIds = new Set(Object.keys(articlesRef.current).map(Number))
     const ids: number[] = []
@@ -404,12 +768,14 @@ export function useReaderStore(): ReaderStore {
       return
     }
     const results = await Promise.allSettled(ids.map((id) => apiClient.getArticle(id)))
+    const loaded: Article[] = []
     setArticles((prev) => {
       let next = prev
       for (const result of results) {
         if (result.status !== 'fulfilled') {
           continue
         }
+        loaded.push(result.value)
         if (next === prev) {
           next = { ...prev }
         }
@@ -417,27 +783,59 @@ export function useReaderStore(): ReaderStore {
       }
       return next
     })
-  }, [])
+    if (loaded.length > 0) {
+      void offlineStore.saveArticles(loaded)
+    }
+  }, [offlineStore])
 
   const getCachedArticle = useCallback(
     (articleId: number): Article | undefined => articles[articleId],
     [articles],
   )
 
-  const loadArticle = useCallback(async (articleId: number): Promise<void> => {
-    if (articlesRef.current[articleId]) {
-      return
-    }
-    setError(null)
-    try {
-      const article = await apiClient.getArticle(articleId)
-      setArticles((prev) =>
-        prev[article.id] ? prev : { ...prev, [article.id]: article },
-      )
-    } catch (err) {
-      setError(describeError(err, 'load the article'))
-    }
-  }, [])
+  const loadArticle = useCallback(
+    async (articleId: number): Promise<void> => {
+      if (articlesRef.current[articleId]) {
+        return
+      }
+      setError(null)
+      if (isBrowserOffline()) {
+        const [cached, queued] = await Promise.all([
+          offlineStore.loadArticle(articleId),
+          offlineStore.listMutations(),
+        ])
+        if (cached) {
+          const reconciled = applyQueuedMutationsToArticle(cached, queued)
+          setArticles((prev) =>
+            prev[reconciled.id] ? prev : { ...prev, [reconciled.id]: reconciled },
+          )
+          return
+        }
+      }
+      try {
+        const article = await apiClient.getArticle(articleId)
+        setArticles((prev) =>
+          prev[article.id] ? prev : { ...prev, [article.id]: article },
+        )
+        void offlineStore.saveArticles([article])
+      } catch (err) {
+        const [cached, queued] = await Promise.all([
+          offlineStore.loadArticle(articleId),
+          offlineStore.listMutations(),
+        ])
+        if (cached && !(err instanceof ApiError)) {
+          const reconciled = applyQueuedMutationsToArticle(cached, queued)
+          setArticles((prev) =>
+            prev[reconciled.id] ? prev : { ...prev, [reconciled.id]: reconciled },
+          )
+          setIsOffline(true)
+          return
+        }
+        setError(describeError(err, 'load the article'))
+      }
+    },
+    [offlineStore],
+  )
 
   const applyFeedbackState = useCallback(
     (
@@ -509,6 +907,16 @@ export function useReaderStore(): ReaderStore {
       const snapshot = captureSnapshot()
       setError(null)
       applyFeedbackState(targetType, targetId, value, value === -1)
+      if (isBrowserOffline()) {
+        setIsOffline(true)
+        await queueOfflineMutation({
+          kind: 'feedback',
+          targetType,
+          targetId,
+          value,
+        })
+        return
+      }
       try {
         const response = await apiClient.setFeedback(targetType, targetId, value)
         applyFeedbackState(
@@ -522,7 +930,7 @@ export function useReaderStore(): ReaderStore {
         setError(describeError(err, 'update feedback'))
       }
     },
-    [applyFeedbackState, captureSnapshot, restoreSnapshot],
+    [applyFeedbackState, captureSnapshot, queueOfflineMutation, restoreSnapshot],
   )
 
   const reconcileArticleRead = useCallback(
@@ -637,6 +1045,15 @@ export function useReaderStore(): ReaderStore {
               )
         })
       }
+      if (isBrowserOffline()) {
+        setIsOffline(true)
+        await queueOfflineMutation({
+          kind: 'article_read',
+          articleId,
+          isRead: nextRead,
+        })
+        return
+      }
       try {
         reconcileArticleRead(articleId, await apiClient.setArticleRead(articleId, nextRead))
       } catch (err) {
@@ -644,7 +1061,7 @@ export function useReaderStore(): ReaderStore {
         setError(describeError(err, 'update read state'))
       }
     },
-    [captureSnapshot, reconcileArticleRead, restoreSnapshot],
+    [captureSnapshot, queueOfflineMutation, reconcileArticleRead, restoreSnapshot],
   )
 
   const toggleClusterRead = useCallback(
@@ -674,6 +1091,15 @@ export function useReaderStore(): ReaderStore {
       )
       setArticles((prev) => applyArticlesRead(prev, memberIds, nextRead))
       setSidebar((prev) => adjustSidebarReadCounts(prev, target, nextRead))
+      if (isBrowserOffline()) {
+        setIsOffline(true)
+        await queueOfflineMutation({
+          kind: 'cluster_read',
+          clusterId,
+          isRead: nextRead,
+        })
+        return
+      }
       try {
         const result = await apiClient.setClusterRead(clusterId, nextRead)
         if (result.is_read !== nextRead) {
@@ -697,7 +1123,7 @@ export function useReaderStore(): ReaderStore {
         setError(describeError(err, 'update read state'))
       }
     },
-    [captureSnapshot, restoreSnapshot],
+    [captureSnapshot, queueOfflineMutation, restoreSnapshot],
   )
 
   const toggleSave = useCallback(
@@ -735,6 +1161,15 @@ export function useReaderStore(): ReaderStore {
           prev ? { ...prev, saved_count: clampZero(prev.saved_count + delta) } : prev,
         )
       }
+      if (isBrowserOffline()) {
+        setIsOffline(true)
+        await queueOfflineMutation({
+          kind: 'article_save',
+          articleId,
+          isSaved: nextSaved,
+        })
+        return
+      }
       try {
         const result = await apiClient.setArticleSaved(articleId, nextSaved)
         const resultId = result.article_id ?? articleId
@@ -764,7 +1199,7 @@ export function useReaderStore(): ReaderStore {
         setError(describeError(err, 'save article'))
       }
     },
-    [captureSnapshot, restoreSnapshot],
+    [captureSnapshot, queueOfflineMutation, restoreSnapshot],
   )
 
   const undoMarkAllRead = useCallback(async () => {
@@ -922,5 +1357,10 @@ export function useReaderStore(): ReaderStore {
     toast,
     showToast,
     dismissToast,
+
+    isOffline,
+    pendingSyncCount,
+    syncing,
+    syncNow,
   }
 }

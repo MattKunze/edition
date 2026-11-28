@@ -145,3 +145,95 @@ export function IconChevron({
     </svg>
   )
 }
+
+export function IconInbox({ className = 'h-5 w-5' }: IconProps): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M3.5 11.5V5.75A2.25 2.25 0 0 1 5.75 3.5h8.5a2.25 2.25 0 0 1 2.25 2.25v5.75" />
+      <path d="M3.5 11.5h3.25l1.35 2h3.8l1.35-2h3.25v2.75a2.25 2.25 0 0 1-2.25 2.25h-8.5a2.25 2.25 0 0 1-2.25-2.25V11.5z" />
+    </svg>
+  )
+}
+
+export function IconBookmark({
+  filled = false,
+  className = 'h-5 w-5',
+}: IconProps & { filled?: boolean }): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      fill={filled ? 'currentColor' : 'none'}
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M5.5 3.75h9a1 1 0 0 1 1 1v11.75l-5.5-3.4-5.5 3.4V4.75a1 1 0 0 1 1-1z" />
+    </svg>
+  )
+}
+
+export function IconLibrary({ className = 'h-5 w-5' }: IconProps): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M4 5.5h12M4 10h8.5M4 14.5h10.5" />
+    </svg>
+  )
+}
+
+export function IconRefresh({ className = 'h-4 w-4' }: IconProps): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M16 10a6 6 0 1 1-1.55-4.02" />
+      <path d="M16 4.25v3.25h-3.25" />
+    </svg>
+  )
+}
+
+export function IconCloudOff({ className = 'h-4 w-4' }: IconProps): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M3 3l14 14" />
+      <path d="M6.7 6.7A4.5 4.5 0 0 1 14.5 9h.5a2.75 2.75 0 0 1 2.24 4.35" />
+      <path d="M13.8 14.75H5.75a3.25 3.25 0 0 1-.4-6.48" />
+    </svg>
+  )
+}

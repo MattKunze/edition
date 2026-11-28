@@ -14,6 +14,7 @@ export interface SwipeRowHandlers {
 export interface StreamSwipe {
   activeIndex: number | null
   offsetX: number
+  threshold?: number
   getRowHandlers: (index: number) => SwipeRowHandlers
 }
 
@@ -106,7 +107,7 @@ export function StreamList({
               role="presentation"
               className="py-3 text-[13px] font-medium text-subtle"
             >
-              Dimmed
+              Muted
             </li>
           )}
           <StoryCard
@@ -123,6 +124,7 @@ export function StreamList({
             swipeOffsetX={
               swipe && swipe.activeIndex === index ? swipe.offsetX : undefined
             }
+            swipeThreshold={swipe?.threshold}
             onFocus={onSelect}
             onToggleSubArticles={onToggleSubArticles}
             onToggleSubArticle={onToggleSubArticle}

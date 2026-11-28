@@ -281,7 +281,7 @@ describe('Sidebar', () => {
     await user.click(screen.getByRole('button', { name: /Ars Technica/ }))
     expect(props.onSelectScope).toHaveBeenCalledWith('feed', 10)
 
-    await user.click(screen.getByRole('button', { name: 'Manage Feeds' }))
+    await user.click(screen.getByRole('button', { name: 'Manage feeds' }))
     expect(props.onAddFeed).toHaveBeenCalledTimes(1)
   })
 

@@ -18,17 +18,19 @@ export interface SwipeTriageState {
   activeIndex: number | null
   offsetX: number
   isSwiping: boolean
+  threshold: number
   getRowHandlers: (index: number) => SwipeRowHandlers
 }
 
 const MAX_OFFSET_X = 120
 const VERTICAL_CANCEL_DISTANCE = 10
-const DEFAULT_THRESHOLD = 72
+export const DEFAULT_SWIPE_THRESHOLD = 72
 
 interface Gesture {
   index: number
   startX: number
   startY: number
+  buzzed: boolean
 }
 
 /**
@@ -36,8 +38,9 @@ interface Gesture {
  * a time; a mostly-vertical drag is treated as scrolling and cancels silently.
  */
 export function useSwipeTriage(options: SwipeTriageOptions): SwipeTriageState {
+  const threshold = options.threshold ?? DEFAULT_SWIPE_THRESHOLD
   const optionsRef = useRef(options)
-  const thresholdRef = useRef(options.threshold ?? DEFAULT_THRESHOLD)
+  const thresholdRef = useRef(threshold)
   const gestureRef = useRef<Gesture | null>(null)
   const offsetRef = useRef(0)
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
@@ -46,7 +49,7 @@ export function useSwipeTriage(options: SwipeTriageOptions): SwipeTriageState {
 
   useEffect(() => {
     optionsRef.current = options
-    thresholdRef.current = options.threshold ?? DEFAULT_THRESHOLD
+    thresholdRef.current = options.threshold ?? DEFAULT_SWIPE_THRESHOLD
   })
 
   const reset = useCallback(() => {
@@ -65,7 +68,18 @@ export function useSwipeTriage(options: SwipeTriageOptions): SwipeTriageState {
   const getRowHandlers = useCallback(
     (index: number): SwipeRowHandlers => ({
       onPointerDown: (event) => {
-        gestureRef.current = { index, startX: event.clientX, startY: event.clientY }
+        if (event.pointerType === 'mouse') {
+          return
+        }
+        if (typeof event.button === 'number' && event.button > 0) {
+          return
+        }
+        gestureRef.current = {
+          index,
+          startX: event.clientX,
+          startY: event.clientY,
+          buzzed: false,
+        }
         offsetRef.current = 0
         setActiveIndex(index)
         setOffsetX(0)
@@ -82,7 +96,17 @@ export function useSwipeTriage(options: SwipeTriageOptions): SwipeTriageState {
           reset()
           return
         }
-        updateOffset(Math.max(-MAX_OFFSET_X, Math.min(MAX_OFFSET_X, dx)))
+        const clamped = Math.max(-MAX_OFFSET_X, Math.min(MAX_OFFSET_X, dx))
+        if (
+          !gesture.buzzed &&
+          Math.abs(clamped) >= thresholdRef.current &&
+          typeof navigator !== 'undefined' &&
+          typeof navigator.vibrate === 'function'
+        ) {
+          gesture.buzzed = true
+          navigator.vibrate(10)
+        }
+        updateOffset(clamped)
       },
       onPointerUp: () => {
         const gesture = gestureRef.current
@@ -103,5 +127,5 @@ export function useSwipeTriage(options: SwipeTriageOptions): SwipeTriageState {
     [reset, updateOffset],
   )
 
-  return { activeIndex, offsetX, isSwiping, getRowHandlers }
+  return { activeIndex, offsetX, isSwiping, threshold, getRowHandlers }
 }

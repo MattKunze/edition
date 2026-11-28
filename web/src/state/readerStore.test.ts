@@ -8,6 +8,7 @@ import type {
   StreamPage,
   TopicBadge,
 } from '../api/types'
+import { createMemoryOfflineStore } from '../lib/offlineStore'
 import { useReaderStore } from './readerStore'
 
 type FetchRoute = (context: { url: URL; init?: RequestInit }) => Response | Promise<Response>
@@ -513,5 +514,196 @@ describe('useReaderStore', () => {
     expect(result.current.canUndoMarkAll).toBe(false)
     expect(result.current.toast).toBeNull()
     expect(result.current.error).toBeTruthy()
+  })
+
+  it('TestOfflineCacheServesStreamsArticlesAndSyncsQueuedTriageOnReconnect', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    let online = true
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online)
+
+    const syncedCalls: string[] = []
+    installFetch(
+      readerRoutes({
+        'GET /api/articles/20': () =>
+          jsonResponse({ ...articleFixture(20, 2, 'Article Twenty'), content_html: '<p>Full offline body</p>' }),
+        'POST /api/articles/20/read': () => {
+          syncedCalls.push('article_read:20')
+          return jsonResponse({ article_id: 20, is_read: true })
+        },
+        'POST /api/articles/20/save': () => {
+          syncedCalls.push('article_save:20')
+          return jsonResponse({ article_id: 20, is_saved: true })
+        },
+        'POST /api/feedback': () => {
+          syncedCalls.push('feedback:cluster:100')
+          return jsonResponse({ target_type: 'cluster', target_id: 100, value: -1, is_dimmed: true })
+        },
+      }),
+    )
+
+    try {
+      // 1. Prime cache while online.
+      const { result, unmount } = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(result.current.authLoading).toBe(false))
+      await act(async () => {
+        await result.current.refresh()
+        await result.current.prefetchArticles(0, 2)
+      })
+      expect(result.current.items).toHaveLength(2)
+      unmount()
+
+      // 2. Go offline and cold-boot a fresh store instance -> loads cached auth, sidebar, stream, and article.
+      online = false
+      const offlineHook = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(offlineHook.result.current.auth?.authenticated).toBe(true))
+      await act(async () => {
+        await offlineHook.result.current.refresh()
+        await offlineHook.result.current.loadArticle(20)
+      })
+      expect(offlineHook.result.current.isOffline).toBe(true)
+      expect(offlineHook.result.current.error).toBeNull()
+      expect(offlineHook.result.current.items).toHaveLength(2)
+      expect(offlineHook.result.current.articles[20]?.content_html).toBe('<p>Full offline body</p>')
+
+      // 3. Triage offline -> optimistic updates stick and queue in outbox without rolling back.
+      await act(async () => {
+        await offlineHook.result.current.toggleArticleRead(20, true)
+        await offlineHook.result.current.toggleSave(20, true)
+        await offlineHook.result.current.setFeedback('cluster', 100, -1)
+      })
+      expect(findItem(offlineHook.result.current.items, 'article', 20).is_read).toBe(true)
+      expect(findItem(offlineHook.result.current.items, 'article', 20).is_saved).toBe(true)
+      expect(findItem(offlineHook.result.current.items, 'cluster', 100).is_dimmed).toBe(true)
+      expect(offlineHook.result.current.pendingSyncCount).toBe(3)
+      expect(syncedCalls).toHaveLength(0)
+
+      // 4. Reconnect -> browser 'online' event automatically flushes all 3 queued changes.
+      online = true
+      await act(async () => {
+        window.dispatchEvent(new Event('online'))
+      })
+      await waitFor(() => expect(offlineHook.result.current.pendingSyncCount).toBe(0))
+      expect(syncedCalls).toEqual([
+        'article_read:20',
+        'article_save:20',
+        'feedback:cluster:100',
+      ])
+      expect(offlineHook.result.current.isOffline).toBe(false)
+    } finally {
+      onLineSpy.mockRestore()
+    }
+  })
+
+  it('TestOfflineReloadReappliesOutboxAndOnlineReloadAutoSyncs', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    let online = true
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online)
+    const synced: string[] = []
+
+    installFetch(
+      readerRoutes({
+        'POST /api/articles/20/read': () => {
+          synced.push('read:20')
+          return jsonResponse({ article_id: 20, is_read: true })
+        },
+        'POST /api/feedback': () => {
+          synced.push('mute:100')
+          return jsonResponse({ target_type: 'cluster', target_id: 100, value: -1, is_dimmed: true })
+        },
+      }),
+    )
+
+    try {
+      // Prime cache online, then unmount.
+      const initial = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(initial.result.current.authLoading).toBe(false))
+      await act(async () => {
+        await initial.result.current.refresh()
+      })
+      initial.unmount()
+
+      // Go offline, perform triage, unmount (simulate closing PWA while offline).
+      online = false
+      const offlineSession = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(offlineSession.result.current.auth?.authenticated).toBe(true))
+      await act(async () => {
+        await offlineSession.result.current.refresh()
+      })
+      await act(async () => {
+        await offlineSession.result.current.toggleArticleRead(20, true)
+        await offlineSession.result.current.setFeedback('cluster', 100, -1)
+      })
+      offlineSession.unmount()
+
+      // Cold-reload STILL offline -> queued edits remain visible on cached stream.
+      const offlineReload = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(offlineReload.result.current.auth?.authenticated).toBe(true))
+      await act(async () => {
+        await offlineReload.result.current.refresh()
+      })
+      expect(findItem(offlineReload.result.current.items, 'article', 20).is_read).toBe(true)
+      expect(findItem(offlineReload.result.current.items, 'cluster', 100).is_dimmed).toBe(true)
+      expect(offlineReload.result.current.pendingSyncCount).toBe(2)
+      offlineReload.unmount()
+
+      // Cold-reload back ONLINE -> auto-sync flushes queued mutations automatically without manual click.
+      online = true
+      const onlineReload = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(onlineReload.result.current.pendingSyncCount).toBe(0))
+      expect(synced).toEqual(['read:20', 'mute:100'])
+    } finally {
+      onLineSpy.mockRestore()
+    }
+  })
+
+  it('TestLogoutWipesOfflineCacheAnd401PreservesOutbox', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    let online = true
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online)
+
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: true }),
+        'POST /api/auth/logout': () => jsonResponse({ ok: true }),
+        'POST /api/articles/20/read': () => jsonResponse({ error: 'unauthorized' }, 401),
+      }),
+    )
+
+    try {
+      // Queue an offline change, come online, hit 401 -> outbox stays intact & user prompted to sign in.
+      const hook = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(hook.result.current.authLoading).toBe(false))
+      await act(async () => {
+        await hook.result.current.refresh()
+      })
+
+      online = false
+      await act(async () => {
+        await hook.result.current.toggleArticleRead(20, true)
+      })
+      expect(hook.result.current.pendingSyncCount).toBe(1)
+
+      online = true
+      await act(async () => {
+        await hook.result.current.syncNow()
+      })
+      expect(hook.result.current.pendingSyncCount).toBe(1)
+      expect(hook.result.current.auth?.authenticated).toBe(false)
+      expect(hook.result.current.toast?.message).toMatch(/Sign in to sync/i)
+
+      // Logout clears all cached sidebar/stream/articles/outbox and marks cached auth signed out.
+      await act(async () => {
+        await hook.result.current.logout()
+      })
+      expect(await offlineStore.loadSidebar()).toBeNull()
+      expect(await offlineStore.listMutations()).toHaveLength(0)
+      expect(await offlineStore.loadAuth()).toEqual({
+        auth_enabled: true,
+        authenticated: false,
+      })
+    } finally {
+      onLineSpy.mockRestore()
+    }
   })
 })

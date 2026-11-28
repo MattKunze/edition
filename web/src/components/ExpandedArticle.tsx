@@ -120,7 +120,7 @@ export function ExpandedArticle({
                 onClick={() => setShowExtracted((current) => !current)}
                 className="font-medium text-cobalt underline decoration-cobalt/35 underline-offset-2 transition-colors duration-150 hover:text-cobalt-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt"
               >
-                {showingExtracted ? 'Show feed text' : 'Show readable text'}
+                {showingExtracted ? 'Feed view' : 'Reader view'}
               </button>
             </>
           )}
@@ -148,7 +148,7 @@ export function ExpandedArticle({
                 onClick={() => onFeedback(1)}
                 className={actionButtonClass}
               >
-                Into
+                More like this
               </button>
               <button
                 type="button"
@@ -156,7 +156,7 @@ export function ExpandedArticle({
                 onClick={() => onFeedback(-1)}
                 className={actionButtonClass}
               >
-                Not into
+                Less like this
               </button>
             </>
           )}

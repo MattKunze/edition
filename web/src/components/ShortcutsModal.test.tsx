@@ -50,7 +50,7 @@ describe('ShortcutsModal', () => {
     expect(dialog).toHaveTextContent('Smart-page down')
     expect(dialog).toHaveTextContent('Jump to the next story')
     expect(dialog).toHaveTextContent('Open the focused sub-article or essay')
-    expect(dialog).toHaveTextContent('Dim to a quiet 1-line strip')
+    expect(dialog).toHaveTextContent('Less like this (mute to a 1-line strip, stays unread)')
   })
 
   it('calls onClose from the close button', () => {

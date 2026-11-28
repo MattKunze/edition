@@ -137,4 +137,34 @@ describe('useSwipeTriage', () => {
     expect(result.current.offsetX).toBe(0)
     expect(result.current.isSwiping).toBe(false)
   })
+
+  it('ignores mouse pointer drags so desktop text selection never triggers swipes', () => {
+    const onSwipeRight = vi.fn<(index: number) => void>()
+    const onSwipeLeft = vi.fn<(index: number) => void>()
+    const { result } = renderHook(() =>
+      useSwipeTriage({ onSwipeRight, onSwipeLeft }),
+    )
+
+    act(() => {
+      result.current.getRowHandlers(0).onPointerDown({
+        clientX: 100,
+        clientY: 100,
+        pointerType: 'mouse',
+      } as ReactPointerEvent<HTMLElement>)
+      result.current.getRowHandlers(0).onPointerMove({
+        clientX: 220,
+        clientY: 100,
+        pointerType: 'mouse',
+      } as ReactPointerEvent<HTMLElement>)
+      result.current.getRowHandlers(0).onPointerUp({
+        clientX: 220,
+        clientY: 100,
+        pointerType: 'mouse',
+      } as ReactPointerEvent<HTMLElement>)
+    })
+
+    expect(onSwipeRight).not.toHaveBeenCalled()
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+    expect(result.current.offsetX).toBe(0)
+  })
 })

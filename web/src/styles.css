@@ -31,6 +31,20 @@ body,
   min-height: 100%;
   background-color: var(--color-canvas);
   color: var(--color-ink);
+  overscroll-behavior-y: contain;
+}
+
+button,
+a,
+[role="button"] {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+@media (pointer: coarse) {
+  [data-testid="sidebar"] button {
+    min-height: 40px;
+  }
 }
 
 .no-scrollbar {

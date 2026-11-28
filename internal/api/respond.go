@@ -66,7 +66,7 @@ func SPAHandler(spaFS fs.FS) http.Handler {
 }
 
 // serveSPAFile serves a single file from spaFS with a content type derived
-// from its extension.
+// from its extension and PWA-safe cache headers.
 func serveSPAFile(w http.ResponseWriter, r *http.Request, spaFS fs.FS, name string) {
 	payload, err := fs.ReadFile(spaFS, name)
 	if err != nil {
@@ -74,8 +74,22 @@ func serveSPAFile(w http.ResponseWriter, r *http.Request, spaFS fs.FS, name stri
 		return
 	}
 
-	if contentType := mime.TypeByExtension(path.Ext(name)); contentType != "" {
-		w.Header().Set("Content-Type", contentType)
+	ext := path.Ext(name)
+	switch ext {
+	case ".webmanifest":
+		w.Header().Set("Content-Type", "application/manifest+json")
+	default:
+		if contentType := mime.TypeByExtension(ext); contentType != "" {
+			w.Header().Set("Content-Type", contentType)
+		}
 	}
+
+	switch {
+	case name == "sw.js" || name == "manifest.webmanifest" || name == "index.html":
+		w.Header().Set("Cache-Control", "no-cache")
+	case strings.HasPrefix(name, "assets/"):
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
+
 	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(payload))
 }

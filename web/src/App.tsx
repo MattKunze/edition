@@ -3,8 +3,9 @@ import type { JSX } from 'react'
 import { apiClient } from './api/client'
 import type { Article, StreamScope } from './api/types'
 import { FeedManagerModal } from './components/FeedManagerModal'
-import { IconMenu, IconSearch } from './components/Icons'
+import { IconCloudOff, IconRefresh, IconSearch } from './components/Icons'
 import { LoginScreen } from './components/LoginScreen'
+import { MobileTabBar } from './components/MobileTabBar'
 import { QuickSwitcher } from './components/QuickSwitcher'
 import { ShortcutsModal } from './components/ShortcutsModal'
 import { Sidebar } from './components/Sidebar'
@@ -13,6 +14,7 @@ import { TopicManagerModal } from './components/TopicManagerModal'
 import { TopicPills } from './components/TopicPills'
 import { focusKey, useKeyboardNav } from './hooks/useKeyboardNav'
 import type { FocusTarget } from './hooks/useKeyboardNav'
+import { usePullToRefresh } from './hooks/usePullToRefresh'
 import { useSwipeTriage } from './hooks/useSwipeTriage'
 import { safeExternalUrl } from './lib/url'
 import { useReaderStore } from './state/readerStore'
@@ -34,7 +36,7 @@ function streamTitle(store: ReaderStore): string {
       'Edition'
     )
   }
-  return 'All Unread'
+  return store.filter === 'all' ? 'All Stories' : 'All Unread'
 }
 
 function segmentClass(active: boolean): string {
@@ -124,7 +126,9 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   const [confirmingHeaderTopicDelete, setConfirmingHeaderTopicDelete] = useState(false)
   const [deletingHeaderTopic, setDeletingHeaderTopic] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
+  const mobileSearchRef = useRef<HTMLInputElement>(null)
   const navLockRef = useRef(false)
 
   const { auth, scope, scopeId, sort, filter, query, refresh } = store
@@ -137,7 +141,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }, [auth, scope, scopeId, sort, filter, query, refresh])
 
   useEffect(() => {
-    void prefetchArticles(focus.itemIndex, 2)
+    void prefetchArticles(focus.itemIndex, 6)
   }, [focus.itemIndex, items, prefetchArticles])
 
   useEffect(() => {
@@ -544,22 +548,30 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     onSwipeRight: (index) => {
       const item = items[index]
       if (!item) return
+      const nextRead = !item.is_read
       if (item.kind === 'cluster') {
-        void store.toggleClusterRead(item.id, { item, isRead: true })
+        void store.toggleClusterRead(item.id, { item, isRead: nextRead })
       } else {
-        void store.toggleArticleRead(item.id, true)
+        void store.toggleArticleRead(item.id, nextRead)
       }
-      store.showToast({ message: 'Marked read' })
+      store.showToast({
+        message: nextRead ? 'Marked read' : 'Marked unread',
+        undo: () =>
+          item.kind === 'cluster'
+            ? store.toggleClusterRead(item.id, { item, isRead: !nextRead })
+            : store.toggleArticleRead(item.id, !nextRead),
+      })
     },
     onSwipeLeft: (index) => {
       const item = items[index]
       if (!item) return
-      if (item.kind === 'cluster') {
-        void store.setFeedback('cluster', item.id, -1)
-      } else {
-        void store.setFeedback('article', item.id, -1)
-      }
-      store.showToast({ message: 'Noted. Dimmed.' })
+      const nextValue: -1 | 0 = item.is_dimmed ? 0 : -1
+      const prevValue: -1 | 0 | 1 = item.feedback_value
+      void store.setFeedback(item.kind, item.id, nextValue)
+      store.showToast({
+        message: nextValue === -1 ? 'Showing less like this' : 'Restored to stream',
+        undo: () => store.setFeedback(item.kind, item.id, prevValue),
+      })
     },
   })
 
@@ -581,13 +593,56 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }, [store.scope, store.scopeId])
 
   function openFeedManager(feedId: number | null = null): void {
+    setMobileOpen(false)
     setEditFeedId(feedId)
     setFeedManagerOpen(true)
   }
 
   function openTopicManager(topicId: number | null = null): void {
+    setMobileOpen(false)
     setEditTopicId(topicId)
     setTopicManagerOpen(true)
+  }
+
+  const pullToRefresh = usePullToRefresh({
+    onRefresh: () => store.syncNow(),
+    disabled:
+      feedManagerOpen ||
+      topicManagerOpen ||
+      shortcutsOpen ||
+      quickSwitcherOpen ||
+      mobileOpen,
+  })
+
+  function handleMobileStreamTab(): void {
+    setMobileOpen(false)
+    setMobileSearchOpen(false)
+    if (store.scope === 'all' && store.scopeId === null) {
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
+    selectScope('all', null)
+  }
+
+  function handleMobileSavedTab(): void {
+    setMobileOpen(false)
+    setMobileSearchOpen(false)
+    if (store.scope === 'saved') {
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
+    selectScope('saved', null)
+  }
+
+  function handleToggleMobileSearch(): void {
+    setMobileOpen(false)
+    setMobileSearchOpen((wasOpen) => {
+      const next = !wasOpen
+      if (next) {
+        window.setTimeout(() => mobileSearchRef.current?.focus(), 0)
+      }
+      return next
+    })
   }
 
   async function deleteTopicById(id: number): Promise<void> {
@@ -665,7 +720,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 hidden h-14 items-center gap-3 border-b border-border bg-canvas/92 px-6 backdrop-blur-md md:flex">
+        <header className="sticky top-0 z-20 hidden min-h-[56px] items-center gap-2 border-b border-border bg-canvas/92 px-4 pt-[env(safe-area-inset-top)] backdrop-blur-xl md:flex lg:gap-3 lg:px-6">
           <h1 className="min-w-0 truncate text-base font-semibold tracking-[-0.015em] text-ink">
             {title}
           </h1>
@@ -688,7 +743,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               onClick={() => store.setSort('chrono')}
               className={segmentClass(sort === 'chrono')}
             >
-              Chronological
+              Chrono<span className="hidden xl:inline">logical</span>
             </button>
           </div>
           <div
@@ -713,7 +768,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               All
             </button>
           </div>
-          <div className="ml-auto flex min-w-0 items-center gap-2">
+          <div className="ml-auto flex min-w-0 items-center gap-1.5 lg:gap-2">
             {activeFeed ? (
               <div className="flex shrink-0 items-center gap-1">
                 <button
@@ -807,13 +862,13 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 placeholder="Search..."
                 value={query}
                 onChange={(event) => store.setQuery(event.target.value)}
-                className="h-8 w-44 rounded-lg border border-transparent bg-surface pl-8 pr-3 text-[13px] text-ink placeholder:text-subtle transition-colors duration-150 focus:border-cobalt focus:bg-canvas focus:outline-none"
+                className="h-8 w-28 rounded-lg border border-transparent bg-surface pl-8 pr-2.5 text-[13px] text-ink placeholder:text-subtle transition-colors duration-150 focus:border-cobalt focus:bg-canvas focus:outline-none lg:w-40 xl:w-48"
               />
             </div>
             <button
               type="button"
               onClick={markAll}
-              className="h-8 shrink-0 rounded-lg px-2.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+              className="h-8 shrink-0 whitespace-nowrap rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink lg:px-2.5"
             >
               Mark all read
             </button>
@@ -821,7 +876,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               type="button"
               aria-label="Keyboard shortcuts"
               onClick={() => setShortcutsOpen((open) => !open)}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink lg:flex"
             >
               ?
             </button>
@@ -838,19 +893,21 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           </div>
         </header>
 
-        <header className="sticky top-0 z-20 border-b border-border bg-canvas/95 backdrop-blur-md md:hidden">
-          <div className="flex h-13 items-center gap-2 px-3">
-            <button
-              type="button"
-              aria-label="Open sidebar"
-              onClick={() => setMobileOpen(true)}
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
-            >
-              <IconMenu />
-            </button>
-            <h1 className="min-w-0 flex-1 truncate text-base font-semibold tracking-[-0.015em] text-ink">
-              {title}
-            </h1>
+        <header className="sticky top-0 z-20 border-b border-border bg-canvas/90 pt-[env(safe-area-inset-top)] backdrop-blur-xl md:hidden">
+          <div className="flex h-12 items-center gap-2 px-4">
+            {store.scope === 'all' && filter === 'unread' ? (
+              <button
+                type="button"
+                onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+                className="min-w-0 flex-1 truncate text-left font-serif text-[22px] font-semibold leading-none tracking-[-0.03em] text-ink"
+              >
+                Edition
+              </button>
+            ) : (
+              <h1 className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-[-0.015em] text-ink">
+                {title}
+              </h1>
+            )}
             {activeFeed ? (
               <button
                 type="button"
@@ -894,6 +951,55 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               </button>
             </div>
           </div>
+
+          {mobileSearchOpen || query.length > 0 ? (
+            <div
+              data-testid="mobile-search-bar"
+              className="flex flex-wrap items-center gap-2 border-t border-border-subtle px-4 py-2.5"
+            >
+              <div className="relative min-w-0 flex-1">
+                <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle" />
+                <input
+                  ref={mobileSearchRef}
+                  type="search"
+                  aria-label="Search stories"
+                  placeholder="Search stories..."
+                  value={query}
+                  onChange={(event) => store.setQuery(event.target.value)}
+                  className="h-9 w-full rounded-lg border border-transparent bg-surface pl-8 pr-3 text-sm text-ink placeholder:text-subtle focus:border-cobalt focus:bg-canvas focus:outline-none"
+                />
+              </div>
+              <div
+                role="group"
+                aria-label="Mobile read filter"
+                className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
+              >
+                <button
+                  type="button"
+                  aria-pressed={filter === 'unread'}
+                  onClick={() => store.setFilter('unread')}
+                  className={compactSegmentClass(filter === 'unread')}
+                >
+                  Unread
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={filter === 'all'}
+                  onClick={() => store.setFilter('all')}
+                  className={compactSegmentClass(filter === 'all')}
+                >
+                  All
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={markAll}
+                className="h-9 shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
+              >
+                Read all
+              </button>
+            </div>
+          ) : null}
         </header>
         <div className="border-b border-border bg-canvas md:hidden">
           <TopicPills
@@ -903,6 +1009,40 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             onSelectScope={selectScope}
           />
         </div>
+
+        {store.isOffline || store.pendingSyncCount > 0 || store.syncing ? (
+          <div
+            role="status"
+            data-testid="offline-status-bar"
+            className="flex items-center justify-between gap-3 border-b border-border bg-surface px-4 py-1.5 text-[13px] text-muted md:px-6"
+          >
+            <span className="inline-flex min-w-0 items-center gap-2">
+              {store.syncing ? (
+                <IconRefresh className="h-3.5 w-3.5 shrink-0 animate-spin text-cobalt" />
+              ) : (
+                <IconCloudOff className="h-3.5 w-3.5 shrink-0 text-subtle" />
+              )}
+              <span className="truncate">
+                {store.syncing
+                  ? 'Syncing changes...'
+                  : store.isOffline
+                    ? store.pendingSyncCount > 0
+                      ? `Offline · ${store.pendingSyncCount} ${store.pendingSyncCount === 1 ? 'change' : 'changes'} waiting to sync`
+                      : 'Offline · Reading cached stories'
+                    : `${store.pendingSyncCount} ${store.pendingSyncCount === 1 ? 'change' : 'changes'} waiting to sync`}
+              </span>
+            </span>
+            {!store.isOffline && !store.syncing && store.pendingSyncCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => void store.syncNow()}
+                className="shrink-0 font-medium text-cobalt hover:text-cobalt-hover"
+              >
+                Sync now
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         {store.error ? (
           <div
@@ -921,7 +1061,39 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           </div>
         ) : null}
 
-        <main className="flex-1">
+        <main
+          {...pullToRefresh.handlers}
+          className="flex-1 pb-[calc(5.25rem+env(safe-area-inset-bottom))] md:pb-8"
+        >
+          {pullToRefresh.pullDistance > 0 || pullToRefresh.refreshing ? (
+            <div
+              role="status"
+              data-testid="pull-to-refresh"
+              style={{
+                height: pullToRefresh.refreshing
+                  ? 44
+                  : Math.max(28, pullToRefresh.pullDistance),
+              }}
+              className="flex items-center justify-center gap-2 overflow-hidden border-b border-border-subtle bg-surface/70 text-[13px] font-medium text-muted transition-[height] duration-150 md:hidden"
+            >
+              <IconRefresh
+                className={`h-4 w-4 ${
+                  pullToRefresh.refreshing
+                    ? 'animate-spin text-cobalt'
+                    : pullToRefresh.armed
+                      ? 'rotate-180 text-cobalt transition-transform duration-150'
+                      : 'text-subtle transition-transform duration-150'
+                }`}
+              />
+              <span>
+                {pullToRefresh.refreshing
+                  ? 'Refreshing...'
+                  : pullToRefresh.armed
+                    ? 'Release to refresh'
+                    : 'Pull to refresh'}
+              </span>
+            </div>
+          ) : null}
           <StreamList
             items={items}
             sort={store.sort}
@@ -1029,10 +1201,25 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         onDeleteTopic={deleteTopicById}
       />
 
+      <MobileTabBar
+        activeScope={store.scope}
+        searchOpen={mobileSearchOpen}
+        libraryOpen={mobileOpen}
+        unreadCount={store.sidebar?.all_unread ?? 0}
+        savedCount={store.sidebar?.saved_count ?? 0}
+        onSelectStream={handleMobileStreamTab}
+        onSelectSaved={handleMobileSavedTab}
+        onToggleSearch={handleToggleMobileSearch}
+        onOpenLibrary={() => {
+          setMobileSearchOpen(false)
+          setMobileOpen((open) => !open)
+        }}
+      />
+
       {store.toast ? (
         <div
           role="status"
-          className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg bg-ink px-4 py-2.5 text-[13px] text-white shadow-lg"
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg bg-ink px-4 py-2.5 text-[13px] text-white shadow-lg md:bottom-5"
         >
           <span>{store.toast.message}</span>
           {store.toast.undo ? (

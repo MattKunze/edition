@@ -1,0 +1,99 @@
+import type { JSX } from 'react'
+import type { StreamScope } from '../api/types'
+import { IconBookmark, IconInbox, IconLibrary, IconSearch } from './Icons'
+
+export interface MobileTabBarProps {
+  activeScope: StreamScope
+  searchOpen: boolean
+  libraryOpen: boolean
+  unreadCount: number
+  savedCount: number
+  onSelectStream: () => void
+  onSelectSaved: () => void
+  onToggleSearch: () => void
+  onOpenLibrary: () => void
+}
+
+function tabClass(active: boolean): string {
+  return `flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg py-1 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-cobalt ${
+    active ? 'text-cobalt' : 'text-muted hover:text-ink'
+  }`
+}
+
+export function MobileTabBar({
+  activeScope,
+  searchOpen,
+  libraryOpen,
+  unreadCount,
+  savedCount,
+  onSelectStream,
+  onSelectSaved,
+  onToggleSearch,
+  onOpenLibrary,
+}: MobileTabBarProps): JSX.Element {
+  const streamActive = !searchOpen && !libraryOpen && activeScope !== 'saved'
+  const savedActive = !searchOpen && !libraryOpen && activeScope === 'saved'
+
+  return (
+    <nav
+      aria-label="Mobile navigation"
+      data-testid="mobile-tab-bar"
+      className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-canvas/92 px-2 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl md:hidden"
+    >
+      <div className="mx-auto flex max-w-md items-center justify-around gap-1">
+        <button
+          type="button"
+          aria-current={streamActive ? 'page' : undefined}
+          onClick={onSelectStream}
+          className={tabClass(streamActive)}
+        >
+          <span className="relative">
+            <IconInbox className="h-[21px] w-[21px]" />
+            {unreadCount > 0 ? (
+              <span
+                aria-hidden="true"
+                className="absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-cobalt ring-2 ring-canvas"
+              />
+            ) : null}
+          </span>
+          <span className="text-[11px] font-medium leading-tight">Stream</span>
+        </button>
+
+        <button
+          type="button"
+          aria-current={savedActive ? 'page' : undefined}
+          onClick={onSelectSaved}
+          className={tabClass(savedActive)}
+        >
+          <span className="relative">
+            <IconBookmark filled={savedActive} className="h-[21px] w-[21px]" />
+            {savedCount > 0 ? (
+              <span className="sr-only">{savedCount} saved</span>
+            ) : null}
+          </span>
+          <span className="text-[11px] font-medium leading-tight">Saved</span>
+        </button>
+
+        <button
+          type="button"
+          aria-pressed={searchOpen}
+          onClick={onToggleSearch}
+          className={tabClass(searchOpen)}
+        >
+          <IconSearch className="h-[21px] w-[21px]" />
+          <span className="text-[11px] font-medium leading-tight">Search</span>
+        </button>
+
+        <button
+          type="button"
+          aria-expanded={libraryOpen}
+          onClick={onOpenLibrary}
+          className={tabClass(libraryOpen)}
+        >
+          <IconLibrary className="h-[21px] w-[21px]" />
+          <span className="text-[11px] font-medium leading-tight">Library</span>
+        </button>
+      </div>
+    </nav>
+  )
+}
