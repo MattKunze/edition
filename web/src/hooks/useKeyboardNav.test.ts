@@ -1,15 +1,19 @@
-import { act, fireEvent, renderHook } from '@testing-library/react'
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useKeyboardNav } from './useKeyboardNav'
-import type { KeyboardNavOptions } from './useKeyboardNav'
+import { focusKey, useKeyboardNav } from './useKeyboardNav'
+import type {
+  FocusTarget,
+  KeyboardNavOptions,
+  ScrollAdapter,
+} from './useKeyboardNav'
 
 function makeCallbacks() {
   return {
-    onMoveSelection: vi.fn<(index: number) => void>(),
-    onNavigate: vi.fn<(delta: 1 | -1) => void>(),
-    onLeaveExpandedCluster: vi.fn<() => void>(),
-    onToggleExpand: vi.fn<() => void>(),
-    onTabChange: vi.fn<(delta: 1 | -1) => void>(),
+    onFocusChange: vi.fn<(target: FocusTarget) => void>(),
+    onAdvancePast: vi.fn<(itemIndex: number) => void>(),
+    onExpand: vi.fn<() => void>(),
+    onCollapse: vi.fn<() => void>(),
+    onToggleOpen: vi.fn<() => void>(),
     onToggleRead: vi.fn<() => void>(),
     onToggleSave: vi.fn<() => void>(),
     onToggleInto: vi.fn<() => void>(),
@@ -28,295 +32,509 @@ function makeCallbacks() {
 
 type Callbacks = ReturnType<typeof makeCallbacks>
 
-function makeOptions(overrides: Partial<KeyboardNavOptions> = {}): {
-  callbacks: Callbacks
-  options: KeyboardNavOptions
+function makeScroll(
+  options: { viewportHeight?: number; scrollY?: number } = {},
+): ScrollAdapter & {
+  viewportHeight: ReturnType<typeof vi.fn>
+  scrollY: ReturnType<typeof vi.fn>
+  scrollBy: ReturnType<typeof vi.fn>
+  scrollNodeIntoView: ReturnType<typeof vi.fn>
 } {
-  const callbacks = makeCallbacks()
   return {
-    callbacks,
-    options: {
-      itemCount: 5,
-      selectedIndex: 2,
-      expandedKey: null,
-      ...callbacks,
-      ...overrides,
-    },
+    viewportHeight: vi.fn(() => options.viewportHeight ?? 800),
+    scrollY: vi.fn(() => options.scrollY ?? 0),
+    scrollBy: vi.fn<(deltaY: number) => void>(),
+    scrollNodeIntoView: vi.fn<(node: HTMLElement) => void>(),
   }
 }
 
-function setup(overrides: Partial<KeyboardNavOptions> = {}): Callbacks {
-  const { callbacks, options } = makeOptions(overrides)
-  renderHook(() => useKeyboardNav(options))
-  return callbacks
+const mounted: HTMLElement[] = []
+
+function mountTarget(
+  key: string,
+  rect: { top: number; bottom: number },
+): HTMLElement {
+  const node = document.createElement('div')
+  node.setAttribute('data-focus-key', key)
+  node.getBoundingClientRect = () =>
+    ({
+      top: rect.top,
+      bottom: rect.bottom,
+      height: rect.bottom - rect.top,
+      left: 0,
+      right: 0,
+      width: 0,
+      x: 0,
+      y: rect.top,
+      toJSON: () => ({}),
+    }) as DOMRect
+  document.body.appendChild(node)
+  mounted.push(node)
+  return node
 }
 
-function press(key: string, init: KeyboardEventInit = {}): KeyboardEvent {
-  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
-  act(() => {
-    document.dispatchEvent(event)
-  })
-  return event
+interface SetupResult {
+  callbacks: Callbacks
+  options: KeyboardNavOptions
+  scroll: ReturnType<typeof makeScroll>
+  navLock: { current: boolean }
+  send: (key: string, init?: KeyboardEventInit) => KeyboardEvent
+  rerender: () => void
 }
+
+function setup(overrides: Partial<KeyboardNavOptions> = {}): SetupResult {
+  const callbacks = makeCallbacks()
+  const scroll = (overrides.scroll as ReturnType<typeof makeScroll>) ?? makeScroll()
+  const navLock = overrides.navLock ?? { current: false }
+  const options: KeyboardNavOptions = {
+    focus: { itemIndex: 0, subIndex: null },
+    itemCount: 3,
+    getSubCount: (index) => (index === 1 ? 2 : 0),
+    scroll,
+    navLock,
+    ...callbacks,
+    ...overrides,
+  }
+  const view = renderHook(() => useKeyboardNav(options))
+  const send = (key: string, init: KeyboardEventInit = {}): KeyboardEvent => {
+    const event = new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    })
+    act(() => {
+      document.dispatchEvent(event)
+    })
+    const calls = callbacks.onFocusChange.mock.calls
+    if (calls.length > 0) {
+      options.focus = calls[calls.length - 1][0]
+    }
+    view.rerender()
+    return event
+  }
+  return {
+    callbacks,
+    options,
+    scroll,
+    navLock,
+    send,
+    rerender: view.rerender,
+  }
+}
+
+afterEach(() => {
+  for (const node of mounted.splice(0)) {
+    node.remove()
+  }
+  document.body.innerHTML = ''
+  vi.restoreAllMocks()
+})
+
+describe('focusKey', () => {
+  it('names the top-level card and nested sub-article focus nodes', () => {
+    expect(focusKey({ itemIndex: 0, subIndex: null })).toBe('item-0')
+    expect(focusKey({ itemIndex: 2, subIndex: 1 })).toBe('sub-2-1')
+  })
+})
 
 describe('useKeyboardNav', () => {
-  afterEach(() => {
-    vi.restoreAllMocks()
+  it('j steps from a short card to the next story and marks the passed card', () => {
+    const { callbacks, scroll, send } = setup()
+    const next = mountTarget('item-1', { top: 0, bottom: 200 })
+
+    send('j')
+
+    expect(callbacks.onFocusChange).toHaveBeenCalledWith({
+      itemIndex: 1,
+      subIndex: null,
+    })
+    expect(callbacks.onAdvancePast).toHaveBeenCalledWith(0)
+    expect(scroll.scrollNodeIntoView).toHaveBeenCalledWith(next)
   })
 
-  it('j and k navigate forward and back without leaving an expanded cluster', () => {
-    const c = setup()
+  it('j descends into visible cluster sources and then onto the next story', () => {
+    const { callbacks, send } = setup({ focus: { itemIndex: 1, subIndex: null } })
+    mountTarget('item-1', { top: 0, bottom: 200 })
 
-    press('j')
-    expect(c.onNavigate).toHaveBeenCalledTimes(1)
-    expect(c.onNavigate).toHaveBeenCalledWith(1)
-    expect(c.onLeaveExpandedCluster).not.toHaveBeenCalled()
+    send('j')
+    expect(callbacks.onFocusChange).toHaveBeenLastCalledWith({
+      itemIndex: 1,
+      subIndex: 0,
+    })
+    expect(callbacks.onAdvancePast).not.toHaveBeenCalled()
 
-    press('k')
-    expect(c.onNavigate).toHaveBeenCalledTimes(2)
-    expect(c.onNavigate).toHaveBeenLastCalledWith(-1)
-    expect(c.onLeaveExpandedCluster).not.toHaveBeenCalled()
+    send('j')
+    expect(callbacks.onFocusChange).toHaveBeenLastCalledWith({
+      itemIndex: 1,
+      subIndex: 1,
+    })
+    expect(callbacks.onAdvancePast).not.toHaveBeenCalled()
+
+    send('j')
+    expect(callbacks.onFocusChange).toHaveBeenLastCalledWith({
+      itemIndex: 2,
+      subIndex: null,
+    })
+    expect(callbacks.onAdvancePast).toHaveBeenCalledWith(1)
   })
 
-  it('TestExpandedJKCallsLeaveThenNavigate', () => {
-    const c = setup({ expandedKey: 'cluster:9' })
+  it('j smart-pages when the focused card extends below the viewport', () => {
+    const { callbacks, scroll, navLock, send } = setup({
+      focus: { itemIndex: 1, subIndex: null },
+    })
+    mountTarget('item-1', { top: -100, bottom: 900 })
 
-    press('j')
-    expect(c.onLeaveExpandedCluster).toHaveBeenCalledTimes(1)
-    expect(c.onNavigate).toHaveBeenCalledWith(1)
-    expect(c.onLeaveExpandedCluster.mock.invocationCallOrder[0]).toBeLessThan(
-      c.onNavigate.mock.invocationCallOrder[0],
-    )
+    send('j')
 
-    press('k')
-    expect(c.onLeaveExpandedCluster).toHaveBeenCalledTimes(2)
-    expect(c.onNavigate).toHaveBeenLastCalledWith(-1)
+    expect(scroll.scrollBy).toHaveBeenCalledWith(624)
+    expect(callbacks.onFocusChange).not.toHaveBeenCalled()
+    expect(navLock.current).toBe(true)
   })
 
-  it('n and p move the selection without navigating', () => {
-    const c = setup()
+  it('j steps instead of paging when the card bottom is within the slack', () => {
+    const { callbacks, scroll, send } = setup()
+    mountTarget('item-0', { top: 0, bottom: 824 })
 
-    press('n')
-    expect(c.onMoveSelection).toHaveBeenCalledTimes(1)
-    expect(c.onMoveSelection).toHaveBeenCalledWith(3)
+    send('j')
 
-    press('p')
-    expect(c.onMoveSelection).toHaveBeenCalledTimes(2)
-    expect(c.onMoveSelection).toHaveBeenLastCalledWith(1)
-    expect(c.onNavigate).not.toHaveBeenCalled()
+    expect(scroll.scrollBy).not.toHaveBeenCalled()
+    expect(callbacks.onFocusChange).toHaveBeenCalledWith({
+      itemIndex: 1,
+      subIndex: null,
+    })
   })
 
-  it('n clamps to the last item', () => {
-    const c = setup({ selectedIndex: 4 })
+  it('k smart-pages up clamped to the focused card top', () => {
+    const { callbacks, scroll, navLock, send } = setup({
+      focus: { itemIndex: 1, subIndex: null },
+      scroll: makeScroll({ scrollY: 1000 }),
+    })
+    mountTarget('item-1', { top: -300, bottom: 500 })
 
-    press('n')
-    expect(c.onMoveSelection).toHaveBeenCalledWith(4)
+    send('k')
+
+    expect(scroll.scrollBy).toHaveBeenCalledWith(-300)
+    expect(callbacks.onFocusChange).not.toHaveBeenCalled()
+    expect(navLock.current).toBe(true)
   })
 
-  it('p clamps to the first item', () => {
-    const c = setup({ selectedIndex: 0 })
+  it('k steps up linearly through sources and never marks anything read', () => {
+    const { callbacks, scroll, send } = setup({
+      focus: { itemIndex: 1, subIndex: 1 },
+    })
+    mountTarget('sub-1-1', { top: 100, bottom: 200 })
 
-    press('p')
-    expect(c.onMoveSelection).toHaveBeenCalledWith(0)
+    send('k')
+    expect(callbacks.onFocusChange).toHaveBeenLastCalledWith({
+      itemIndex: 1,
+      subIndex: 0,
+    })
+
+    send('k')
+    expect(callbacks.onFocusChange).toHaveBeenLastCalledWith({
+      itemIndex: 1,
+      subIndex: null,
+    })
+
+    send('k')
+    expect(callbacks.onFocusChange).toHaveBeenLastCalledWith({
+      itemIndex: 0,
+      subIndex: null,
+    })
+    expect(callbacks.onAdvancePast).not.toHaveBeenCalled()
+    expect(scroll.scrollBy).not.toHaveBeenCalled()
   })
 
-  it('does not move the selection when the stream is empty', () => {
-    const c = setup({ itemCount: 0, selectedIndex: 0 })
+  it('k does nothing at the first story', () => {
+    const { callbacks, send } = setup()
+    mountTarget('item-0', { top: 100, bottom: 200 })
 
-    press('n')
-    press('p')
-    expect(c.onMoveSelection).not.toHaveBeenCalled()
+    send('k')
+
+    expect(callbacks.onFocusChange).not.toHaveBeenCalled()
   })
 
-  it('o and Enter toggle expansion', () => {
-    const c = setup()
+  it('n and p jump story to story and mark forward skips read', () => {
+    const { callbacks, send } = setup({
+      focus: { itemIndex: 1, subIndex: 0 },
+    })
 
-    press('o')
-    press('Enter')
-    expect(c.onToggleExpand).toHaveBeenCalledTimes(2)
+    send('n')
+    expect(callbacks.onFocusChange).toHaveBeenLastCalledWith({
+      itemIndex: 2,
+      subIndex: null,
+    })
+    expect(callbacks.onAdvancePast).toHaveBeenCalledWith(1)
+
+    callbacks.onAdvancePast.mockClear()
+    send('p')
+    expect(callbacks.onFocusChange).toHaveBeenLastCalledWith({
+      itemIndex: 1,
+      subIndex: null,
+    })
+    expect(callbacks.onAdvancePast).not.toHaveBeenCalled()
   })
 
-  it('[ and ] change source tabs', () => {
-    const c = setup()
+  it('n clamps at the last story', () => {
+    const { callbacks, send } = setup({
+      focus: { itemIndex: 2, subIndex: null },
+    })
 
-    press('[')
-    expect(c.onTabChange).toHaveBeenLastCalledWith(-1)
+    send('n')
 
-    press(']')
-    expect(c.onTabChange).toHaveBeenLastCalledWith(1)
+    expect(callbacks.onFocusChange).not.toHaveBeenCalled()
+  })
+
+  it('Shift+J and Shift+K jump stories', () => {
+    const { callbacks, send } = setup()
+
+    send('J')
+    expect(callbacks.onFocusChange).toHaveBeenLastCalledWith({
+      itemIndex: 1,
+      subIndex: null,
+    })
+    expect(callbacks.onAdvancePast).toHaveBeenCalledWith(0)
+
+    send('K')
+    expect(callbacks.onFocusChange).toHaveBeenLastCalledWith({
+      itemIndex: 0,
+      subIndex: null,
+    })
+  })
+
+  it('ArrowRight and ArrowLeft delegate open and collapse', () => {
+    const { callbacks, send } = setup()
+
+    send('ArrowRight')
+    expect(callbacks.onExpand).toHaveBeenCalledTimes(1)
+
+    send('ArrowLeft')
+    expect(callbacks.onCollapse).toHaveBeenCalledTimes(1)
+  })
+
+  it('o and Enter toggle the focused node open', () => {
+    const { callbacks, send } = setup()
+
+    send('o')
+    send('Enter')
+
+    expect(callbacks.onToggleOpen).toHaveBeenCalledTimes(2)
   })
 
   it('m, s, +, =, -, v and r invoke their callbacks', () => {
-    const c = setup()
+    const { callbacks, send } = setup()
 
-    press('m')
-    press('s')
-    press('+')
-    press('=')
-    press('-')
-    press('v')
-    press('r')
+    send('m')
+    send('s')
+    send('+')
+    send('=')
+    send('-')
+    send('v')
+    send('r')
 
-    expect(c.onToggleRead).toHaveBeenCalledTimes(1)
-    expect(c.onToggleSave).toHaveBeenCalledTimes(1)
-    expect(c.onToggleInto).toHaveBeenCalledTimes(2)
-    expect(c.onToggleNotInto).toHaveBeenCalledTimes(1)
-    expect(c.onOpenOriginal).toHaveBeenCalledTimes(1)
-    expect(c.onToggleSort).toHaveBeenCalledTimes(1)
+    expect(callbacks.onToggleRead).toHaveBeenCalledTimes(1)
+    expect(callbacks.onToggleSave).toHaveBeenCalledTimes(1)
+    expect(callbacks.onToggleInto).toHaveBeenCalledTimes(2)
+    expect(callbacks.onToggleNotInto).toHaveBeenCalledTimes(1)
+    expect(callbacks.onOpenOriginal).toHaveBeenCalledTimes(1)
+    expect(callbacks.onToggleSort).toHaveBeenCalledTimes(1)
   })
 
   it('Shift+A marks all read only with shift', () => {
-    const c = setup()
+    const { callbacks, send } = setup()
 
-    press('A', { shiftKey: true })
-    expect(c.onMarkAllRead).toHaveBeenCalledTimes(1)
+    send('A', { shiftKey: true })
+    expect(callbacks.onMarkAllRead).toHaveBeenCalledTimes(1)
 
-    press('a')
-    expect(c.onMarkAllRead).toHaveBeenCalledTimes(1)
+    send('a')
+    expect(callbacks.onMarkAllRead).toHaveBeenCalledTimes(1)
 
-    press('a', { shiftKey: true })
-    expect(c.onMarkAllRead).toHaveBeenCalledTimes(2)
+    send('a', { shiftKey: true })
+    expect(callbacks.onMarkAllRead).toHaveBeenCalledTimes(2)
   })
 
   it('g chords jump to all unread, saved, and the quick switcher', () => {
-    const c = setup()
+    const { callbacks, send } = setup()
 
-    press('g')
-    expect(c.onJumpAllUnread).not.toHaveBeenCalled()
-    press('a')
-    expect(c.onJumpAllUnread).toHaveBeenCalledTimes(1)
+    send('g')
+    expect(callbacks.onJumpAllUnread).not.toHaveBeenCalled()
+    send('a')
+    expect(callbacks.onJumpAllUnread).toHaveBeenCalledTimes(1)
 
-    press('g')
-    press('s')
-    expect(c.onJumpSaved).toHaveBeenCalledTimes(1)
+    send('g')
+    send('s')
+    expect(callbacks.onJumpSaved).toHaveBeenCalledTimes(1)
 
-    press('g')
-    press('t')
-    expect(c.onOpenQuickSwitcher).toHaveBeenCalledTimes(1)
+    send('g')
+    send('t')
+    expect(callbacks.onOpenQuickSwitcher).toHaveBeenCalledTimes(1)
   })
 
   it('clears a pending g chord when another key arrives', () => {
-    const c = setup()
+    const { callbacks, send } = setup()
 
-    press('g')
-    press('m')
-    expect(c.onToggleRead).toHaveBeenCalledTimes(1)
-    expect(c.onJumpAllUnread).not.toHaveBeenCalled()
+    send('g')
+    send('m')
+    expect(callbacks.onToggleRead).toHaveBeenCalledTimes(1)
+    expect(callbacks.onJumpAllUnread).not.toHaveBeenCalled()
 
-    press('a')
-    expect(c.onJumpAllUnread).not.toHaveBeenCalled()
+    send('a')
+    expect(callbacks.onJumpAllUnread).not.toHaveBeenCalled()
   })
 
   it('/ focuses search and prevents the browser default', () => {
-    const c = setup()
+    const { callbacks, send } = setup()
 
-    const event = press('/')
-    expect(c.onFocusSearch).toHaveBeenCalledTimes(1)
+    const event = send('/')
+    expect(callbacks.onFocusSearch).toHaveBeenCalledTimes(1)
     expect(event.defaultPrevented).toBe(true)
   })
 
   it('? opens shortcuts and Escape calls onEscape', () => {
-    const c = setup()
+    const { callbacks, send } = setup()
 
-    press('?')
-    expect(c.onToggleShortcuts).toHaveBeenCalledTimes(1)
+    send('?')
+    expect(callbacks.onToggleShortcuts).toHaveBeenCalledTimes(1)
 
-    press('Escape')
-    expect(c.onEscape).toHaveBeenCalledTimes(1)
+    send('Escape')
+    expect(callbacks.onEscape).toHaveBeenCalledTimes(1)
   })
 
   it('ignores shortcuts while ctrl, meta, or alt is held', () => {
-    const c = setup()
+    const { callbacks, send } = setup()
 
-    press('m', { ctrlKey: true })
-    press('s', { metaKey: true })
-    press('r', { altKey: true })
-    press('j', { ctrlKey: true })
+    send('m', { ctrlKey: true })
+    send('s', { metaKey: true })
+    send('r', { altKey: true })
+    send('j', { ctrlKey: true })
+    send('ArrowRight', { metaKey: true })
 
-    expect(c.onToggleRead).not.toHaveBeenCalled()
-    expect(c.onToggleSave).not.toHaveBeenCalled()
-    expect(c.onToggleSort).not.toHaveBeenCalled()
-    expect(c.onNavigate).not.toHaveBeenCalled()
+    expect(callbacks.onToggleRead).not.toHaveBeenCalled()
+    expect(callbacks.onToggleSave).not.toHaveBeenCalled()
+    expect(callbacks.onToggleSort).not.toHaveBeenCalled()
+    expect(callbacks.onFocusChange).not.toHaveBeenCalled()
+    expect(callbacks.onExpand).not.toHaveBeenCalled()
   })
 
   it('does nothing when disabled', () => {
-    const c = setup({ enabled: false })
+    const { callbacks, send } = setup({ enabled: false })
 
-    press('j')
-    press('m')
-    press('/')
-    press('Escape')
+    send('j')
+    send('m')
+    send('/')
+    send('Escape')
+    send('ArrowLeft')
 
-    expect(c.onNavigate).not.toHaveBeenCalled()
-    expect(c.onToggleRead).not.toHaveBeenCalled()
-    expect(c.onFocusSearch).not.toHaveBeenCalled()
-    expect(c.onEscape).not.toHaveBeenCalled()
+    expect(callbacks.onFocusChange).not.toHaveBeenCalled()
+    expect(callbacks.onToggleRead).not.toHaveBeenCalled()
+    expect(callbacks.onFocusSearch).not.toHaveBeenCalled()
+    expect(callbacks.onEscape).not.toHaveBeenCalled()
+    expect(callbacks.onCollapse).not.toHaveBeenCalled()
   })
 
   it('TestShortcutsIgnoredInsideInputs', () => {
-    const c = setup()
+    const { callbacks, send } = setup()
     const input = document.createElement('input')
     const textarea = document.createElement('textarea')
     document.body.append(input, textarea)
 
-    try {
-      input.focus()
-      expect(document.activeElement).toBe(input)
-      for (const key of ['j', 'k', 'n', 'p', 'o', 'Enter', '[', ']', 'm', 's', '+', '=', '-', 'v', 'r', 'A', '/', '?']) {
-        fireEvent.keyDown(input, { key, shiftKey: key === 'A' })
-      }
-
-      textarea.focus()
-      expect(document.activeElement).toBe(textarea)
-      for (const key of ['j', 'm', '-', 'r']) {
-        fireEvent.keyDown(textarea, { key })
-      }
-
-      expect(c.onNavigate).not.toHaveBeenCalled()
-      expect(c.onMoveSelection).not.toHaveBeenCalled()
-      expect(c.onToggleExpand).not.toHaveBeenCalled()
-      expect(c.onTabChange).not.toHaveBeenCalled()
-      expect(c.onToggleRead).not.toHaveBeenCalled()
-      expect(c.onToggleSave).not.toHaveBeenCalled()
-      expect(c.onToggleInto).not.toHaveBeenCalled()
-      expect(c.onToggleNotInto).not.toHaveBeenCalled()
-      expect(c.onOpenOriginal).not.toHaveBeenCalled()
-      expect(c.onToggleSort).not.toHaveBeenCalled()
-      expect(c.onMarkAllRead).not.toHaveBeenCalled()
-      expect(c.onFocusSearch).not.toHaveBeenCalled()
-      expect(c.onToggleShortcuts).not.toHaveBeenCalled()
-      expect(c.onEscape).not.toHaveBeenCalled()
-
-      fireEvent.keyDown(input, { key: 'Escape' })
-      expect(c.onEscape).toHaveBeenCalledTimes(1)
-    } finally {
-      input.remove()
-      textarea.remove()
+    input.focus()
+    expect(document.activeElement).toBe(input)
+    for (const key of [
+      'j',
+      'k',
+      'n',
+      'p',
+      'o',
+      'Enter',
+      'ArrowRight',
+      'ArrowLeft',
+      'm',
+      's',
+      '+',
+      '=',
+      '-',
+      'v',
+      'r',
+      'A',
+      '/',
+      '?',
+    ]) {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key,
+          bubbles: true,
+          shiftKey: key === 'A',
+        }),
+      )
     }
+
+    textarea.focus()
+    for (const key of ['j', 'm', '-', 'r', 'ArrowRight']) {
+      textarea.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true }),
+      )
+    }
+
+    expect(callbacks.onFocusChange).not.toHaveBeenCalled()
+    expect(callbacks.onToggleOpen).not.toHaveBeenCalled()
+    expect(callbacks.onExpand).not.toHaveBeenCalled()
+    expect(callbacks.onToggleRead).not.toHaveBeenCalled()
+    expect(callbacks.onToggleSave).not.toHaveBeenCalled()
+    expect(callbacks.onToggleInto).not.toHaveBeenCalled()
+    expect(callbacks.onToggleNotInto).not.toHaveBeenCalled()
+    expect(callbacks.onOpenOriginal).not.toHaveBeenCalled()
+    expect(callbacks.onToggleSort).not.toHaveBeenCalled()
+    expect(callbacks.onMarkAllRead).not.toHaveBeenCalled()
+    expect(callbacks.onFocusSearch).not.toHaveBeenCalled()
+    expect(callbacks.onToggleShortcuts).not.toHaveBeenCalled()
+    expect(callbacks.onEscape).not.toHaveBeenCalled()
+
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })
+    act(() => {
+      input.dispatchEvent(escape)
+    })
+    expect(callbacks.onEscape).toHaveBeenCalledTimes(1)
+
+    // send is unused here, keep the reference explicit for the linter
+    void send
   })
 
   it('uses the latest options without rebinding the listener', () => {
-    const { callbacks, options } = makeOptions()
-    const { rerender } = renderHook(() => useKeyboardNav(options))
+    const { callbacks, options, rerender } = setup()
     const latestToggleRead = vi.fn<() => void>()
 
     options.onToggleRead = latestToggleRead
     rerender()
 
-    press('m')
+    const event = new KeyboardEvent('keydown', { key: 'm', bubbles: true })
+    act(() => {
+      document.dispatchEvent(event)
+    })
     expect(callbacks.onToggleRead).not.toHaveBeenCalled()
     expect(latestToggleRead).toHaveBeenCalledTimes(1)
   })
 
   it('removes the document listener on unmount', () => {
-    const { callbacks, options } = makeOptions()
+    const navLock = { current: false }
+    const callbacks = makeCallbacks()
+    const options: KeyboardNavOptions = {
+      focus: { itemIndex: 0, subIndex: null },
+      itemCount: 3,
+      getSubCount: () => 0,
+      ...callbacks,
+      navLock,
+    }
     const { unmount } = renderHook(() => useKeyboardNav(options))
 
     unmount()
-    press('j')
-    press('m')
+    const event = new KeyboardEvent('keydown', { key: 'j', bubbles: true })
+    act(() => {
+      document.dispatchEvent(event)
+    })
 
-    expect(callbacks.onNavigate).not.toHaveBeenCalled()
+    expect(callbacks.onFocusChange).not.toHaveBeenCalled()
     expect(callbacks.onToggleRead).not.toHaveBeenCalled()
   })
 })

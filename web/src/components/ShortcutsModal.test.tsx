@@ -24,10 +24,12 @@ describe('ShortcutsModal', () => {
         'k',
         'n',
         'p',
+        'Shift+J',
+        'Shift+K',
+        '→',
+        '←',
         'o',
         'Enter',
-        '[',
-        ']',
         'm',
         's',
         '+',
@@ -44,6 +46,11 @@ describe('ShortcutsModal', () => {
         'Esc',
       ]),
     )
+
+    expect(dialog).toHaveTextContent('Smart-page down')
+    expect(dialog).toHaveTextContent('Jump to the next story')
+    expect(dialog).toHaveTextContent('Open the focused sub-article or essay')
+    expect(dialog).toHaveTextContent('Dim to a quiet 1-line strip')
   })
 
   it('calls onClose from the close button', () => {

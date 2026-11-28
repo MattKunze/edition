@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
 import type { JSX } from 'react'
 import { apiClient } from './api/client'
-import type { Article, StreamItem, StreamScope } from './api/types'
+import type { Article, StreamScope } from './api/types'
 import { FeedManagerModal } from './components/FeedManagerModal'
 import { LoginScreen } from './components/LoginScreen'
 import { QuickSwitcher } from './components/QuickSwitcher'
 import { ShortcutsModal } from './components/ShortcutsModal'
 import { Sidebar } from './components/Sidebar'
-import { StreamList, itemKey } from './components/StreamList'
+import { StreamList } from './components/StreamList'
 import { TopicPills } from './components/TopicPills'
-import { useKeyboardNav } from './hooks/useKeyboardNav'
+import { focusKey, useKeyboardNav } from './hooks/useKeyboardNav'
+import type { FocusTarget } from './hooks/useKeyboardNav'
 import { useSwipeTriage } from './hooks/useSwipeTriage'
+import { safeExternalUrl } from './lib/url'
 import { useReaderStore } from './state/readerStore'
 import type { ReaderStore } from './state/readerStore'
 
@@ -49,6 +51,28 @@ function compactSegmentClass(active: boolean): string {
   }`
 }
 
+function addToSet(current: ReadonlySet<number>, id: number): ReadonlySet<number> {
+  const next = new Set(current)
+  next.add(id)
+  return next
+}
+
+function removeFromSet(
+  current: ReadonlySet<number>,
+  id: number,
+): ReadonlySet<number> {
+  const next = new Set(current)
+  next.delete(id)
+  return next
+}
+
+function toggleInSet(
+  current: ReadonlySet<number>,
+  id: number,
+): ReadonlySet<number> {
+  return current.has(id) ? removeFromSet(current, id) : addToSet(current, id)
+}
+
 export default function App(): JSX.Element {
   const store = useReaderStore()
 
@@ -68,17 +92,34 @@ export default function App(): JSX.Element {
 }
 
 function Reader({ store }: { store: ReaderStore }): JSX.Element {
-  const [selectedIndex, setSelectedIndex] = useState(0)
-  const [expandedKey, setExpandedKey] = useState<string | null>(null)
-  const [activeTabIndex, setActiveTabIndex] = useState(0)
+  const [focus, setFocus] = useState<FocusTarget>({
+    itemIndex: 0,
+    subIndex: null,
+  })
+  const [openSubArticles, setOpenSubArticles] = useState<ReadonlySet<number>>(
+    new Set<number>(),
+  )
+  const [openArticles, setOpenArticles] = useState<ReadonlySet<number>>(
+    new Set<number>(),
+  )
+  const [foldedClusters, setFoldedClusters] = useState<ReadonlySet<number>>(
+    new Set<number>(),
+  )
+  const [peekUnfolded, setPeekUnfolded] = useState<ReadonlySet<number>>(
+    new Set<number>(),
+  )
+  const [loadingArticleIds, setLoadingArticleIds] = useState<
+    ReadonlySet<number>
+  >(new Set<number>())
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false)
   const [feedManagerOpen, setFeedManagerOpen] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
-  const leavingExpandedRef = useRef(false)
+  const navLockRef = useRef(false)
 
   const { auth, scope, scopeId, sort, filter, query, refresh } = store
+  const { items, prefetchArticles, articles } = store
 
   useEffect(() => {
     if (!auth) return
@@ -86,127 +127,305 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     void refresh()
   }, [auth, scope, scopeId, sort, filter, query, refresh])
 
-  const { items, prefetchArticles } = store
+  useEffect(() => {
+    void prefetchArticles(focus.itemIndex, 2)
+  }, [focus.itemIndex, items, prefetchArticles])
 
   useEffect(() => {
-    void prefetchArticles(selectedIndex, 2)
-  }, [selectedIndex, items, prefetchArticles])
+    setFocus({ itemIndex: 0, subIndex: null })
+  }, [scope, scopeId, sort, filter, query])
 
   useEffect(() => {
-    setSelectedIndex((index) => Math.min(index, Math.max(items.length - 1, 0)))
-    setExpandedKey((current) => {
-      if (current === null) return current
-      return items.some((item) => itemKey(item) === current) ? current : null
+    setFocus((current) => {
+      if (items.length === 0) {
+        return current.itemIndex === 0 && current.subIndex === null
+          ? current
+          : { itemIndex: 0, subIndex: null }
+      }
+      const itemIndex = Math.min(current.itemIndex, items.length - 1)
+      if (itemIndex !== current.itemIndex) {
+        return { itemIndex, subIndex: null }
+      }
+      if (current.subIndex === null) {
+        return current
+      }
+      const item = items[itemIndex]
+      const subCount = item?.kind === 'cluster' ? item.articles.length : 0
+      return current.subIndex < subCount
+        ? current
+        : { itemIndex, subIndex: null }
     })
   }, [items])
 
-  const currentItem = items[selectedIndex]
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return
+    const nodes = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-focus-key^="item-"]'),
+    )
+    if (nodes.length === 0) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (navLockRef.current) return
+        const visible = entries.filter((entry) => entry.isIntersecting)
+        if (visible.length === 0) return
+        const best = visible.reduce((left, right) =>
+          right.intersectionRatio > left.intersectionRatio ? right : left,
+        )
+        const index = Number((best.target as HTMLElement).dataset.focusIndex)
+        if (Number.isNaN(index)) return
+        setFocus((current) =>
+          current.itemIndex === index
+            ? current
+            : { itemIndex: index, subIndex: null },
+        )
+      },
+      { rootMargin: '-64px 0px -65% 0px' },
+    )
+    for (const node of nodes) {
+      observer.observe(node)
+    }
+    return () => observer.disconnect()
+  }, [items])
 
   function selectScope(nextScope: StreamScope, nextScopeId?: number | null): void {
     store.selectScope(nextScope, nextScopeId ?? null)
     setMobileOpen(false)
   }
 
-  function expandedSourceArticle(item: StreamItem): Article | undefined {
-    if (expandedKey !== itemKey(item) || item.kind !== 'cluster') {
-      return undefined
-    }
-    const hasOverview = Boolean(item.overview_html?.trim())
-    const sourceIndex = hasOverview ? activeTabIndex - 1 : activeTabIndex
-    return sourceIndex >= 0 ? item.articles[sourceIndex] : undefined
+  function subCount(index: number): number {
+    const item = items[index]
+    if (!item || item.kind !== 'cluster') return 0
+    if (item.is_dimmed && !peekUnfolded.has(item.id)) return 0
+    if (foldedClusters.has(item.id)) return 0
+    return item.articles.length
   }
 
-  function toggleExpand(index: number): void {
-    const item = items[index]
-    if (!item) return
-    const key = itemKey(item)
-    if (expandedKey === key) {
-      setExpandedKey(null)
-      return
+  function revealFocus(target: FocusTarget): void {
+    navLockRef.current = true
+    window.setTimeout(() => {
+      navLockRef.current = false
+    }, 350)
+    const node = document.querySelector<HTMLElement>(
+      `[data-focus-key="${focusKey(target)}"]`,
+    )
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ block: 'start' })
     }
-    setExpandedKey(key)
-    setActiveTabIndex(0)
+  }
+
+  function ensureArticle(articleId: number): void {
+    if (articles[articleId]) return
+    setLoadingArticleIds((current) => addToSet(current, articleId))
+    void store.loadArticle(articleId).finally(() => {
+      setLoadingArticleIds((current) => removeFromSet(current, articleId))
+    })
+  }
+
+  function openSubArticle(articleId: number): void {
+    setOpenSubArticles((current) => addToSet(current, articleId))
+    ensureArticle(articleId)
+  }
+
+  function closeSubArticle(articleId: number): void {
+    setOpenSubArticles((current) => removeFromSet(current, articleId))
+  }
+
+  function toggleSubArticle(articleId: number): void {
+    if (openSubArticles.has(articleId)) {
+      closeSubArticle(articleId)
+    } else {
+      openSubArticle(articleId)
+    }
+  }
+
+  function toggleStandalone(itemId: number): void {
+    if (openArticles.has(itemId)) {
+      setOpenArticles((current) => removeFromSet(current, itemId))
+    } else {
+      setOpenArticles((current) => addToSet(current, itemId))
+      ensureArticle(itemId)
+    }
+  }
+
+  function toggleClusterSources(clusterId: number): void {
+    setFoldedClusters((current) => toggleInSet(current, clusterId))
+  }
+
+  function peekItem(itemId: number): void {
+    setPeekUnfolded((current) => addToSet(current, itemId))
+  }
+
+  function articleForFocus(): Article | undefined {
+    const item = items[focus.itemIndex]
+    if (!item) return undefined
     if (item.kind === 'article') {
+      return articles[item.id] ?? item.articles[0]
+    }
+    if (focus.subIndex !== null) {
+      return item.articles[focus.subIndex]
+    }
+    return item.articles[0]
+  }
+
+  function markAdvancedPast(index: number): void {
+    const item = items[index]
+    if (!item || item.is_read) return
+    if (item.kind === 'cluster') {
+      void store.toggleClusterRead(item.id, { item, isRead: true })
+    } else {
       void store.toggleArticleRead(item.id, true)
     }
   }
 
-  function leaveExpandedCluster(): void {
-    const expanded = items.find((item) => itemKey(item) === expandedKey)
-    if (expanded && expanded.kind === 'cluster') {
-      void store.toggleClusterRead(expanded.id, { item: expanded, isRead: true })
+  function expandFocused(): void {
+    const item = items[focus.itemIndex]
+    if (!item) return
+
+    if (item.is_dimmed && !peekUnfolded.has(item.id)) {
+      peekItem(item.id)
+      return
     }
-    setExpandedKey(null)
-    leavingExpandedRef.current = true
+
+    if (focus.subIndex !== null) {
+      if (item.kind !== 'cluster') return
+      const article = item.articles[focus.subIndex]
+      if (!article || openSubArticles.has(article.id)) return
+      openSubArticle(article.id)
+      return
+    }
+
+    if (item.kind === 'cluster') {
+      if (foldedClusters.has(item.id)) {
+        setFoldedClusters((current) => removeFromSet(current, item.id))
+        return
+      }
+      if (item.articles.length > 0) {
+        const target: FocusTarget = { itemIndex: focus.itemIndex, subIndex: 0 }
+        setFocus(target)
+        openSubArticle(item.articles[0].id)
+        window.setTimeout(() => revealFocus(target), 0)
+      }
+      return
+    }
+
+    if (!openArticles.has(item.id)) {
+      setOpenArticles((current) => addToSet(current, item.id))
+      ensureArticle(item.id)
+    }
   }
 
-  function navigate(delta: 1 | -1): void {
-    if (items.length === 0) return
-    const next = Math.min(Math.max(selectedIndex + delta, 0), items.length - 1)
-    setSelectedIndex(next)
-    if (leavingExpandedRef.current) {
-      leavingExpandedRef.current = false
-      const item = items[next]
-      if (item) {
-        setExpandedKey(itemKey(item))
-        setActiveTabIndex(0)
+  function collapseFocused(): void {
+    const item = items[focus.itemIndex]
+    if (!item) return
+
+    if (item.is_dimmed && peekUnfolded.has(item.id)) {
+      setPeekUnfolded((current) => removeFromSet(current, item.id))
+      return
+    }
+
+    if (focus.subIndex !== null) {
+      const article =
+        item.kind === 'cluster' ? item.articles[focus.subIndex] : undefined
+      if (!article) return
+      if (openSubArticles.has(article.id)) {
+        closeSubArticle(article.id)
+        return
+      }
+      const target: FocusTarget = { itemIndex: focus.itemIndex, subIndex: null }
+      setFocus(target)
+      revealFocus(target)
+      return
+    }
+
+    if (item.kind === 'cluster') {
+      if (!foldedClusters.has(item.id)) {
+        setFoldedClusters((current) => addToSet(current, item.id))
+      }
+      return
+    }
+
+    if (openArticles.has(item.id)) {
+      setOpenArticles((current) => removeFromSet(current, item.id))
+    }
+  }
+
+  function toggleOpenFocused(): void {
+    const item = items[focus.itemIndex]
+    if (!item) return
+
+    if (item.is_dimmed && !peekUnfolded.has(item.id)) {
+      peekItem(item.id)
+      return
+    }
+
+    if (focus.subIndex !== null) {
+      const article =
+        item.kind === 'cluster' ? item.articles[focus.subIndex] : undefined
+      if (article) toggleSubArticle(article.id)
+      return
+    }
+
+    if (item.kind === 'cluster') {
+      toggleClusterSources(item.id)
+      return
+    }
+
+    toggleStandalone(item.id)
+  }
+
+  function toggleReadFocused(): void {
+    const item = items[focus.itemIndex]
+    if (!item) return
+    if (focus.subIndex !== null) {
+      const article =
+        item.kind === 'cluster' ? item.articles[focus.subIndex] : undefined
+      if (article) void store.toggleArticleRead(article.id, !article.is_read)
+      return
+    }
+    if (item.kind === 'cluster') {
+      void store.toggleClusterRead(item.id, { item, isRead: !item.is_read })
+    } else {
+      void store.toggleArticleRead(item.id, !item.is_read)
+    }
+  }
+
+  function toggleSaveFocused(): void {
+    const item = items[focus.itemIndex]
+    if (!item) return
+    const article = articleForFocus()
+    const articleId = article?.id ?? item.id
+    const isSaved = article?.is_saved ?? item.is_saved
+    void store.toggleSave(articleId, !isSaved)
+  }
+
+  function toggleFeedbackFocused(value: 1 | -1): void {
+    const item = items[focus.itemIndex]
+    if (!item) return
+    const next = item.feedback_value === value ? 0 : value
+    if (item.kind === 'cluster') {
+      void store.setFeedback('cluster', item.id, next)
+    } else {
+      void store.setFeedback('article', item.id, next)
+    }
+    if (value === -1 && next === -1) {
+      setPeekUnfolded((current) => removeFromSet(current, item.id))
+      if (focus.subIndex !== null) {
+        setFocus({ itemIndex: focus.itemIndex, subIndex: null })
       }
     }
   }
 
-  function changeTab(delta: 1 | -1): void {
-    const item = items[selectedIndex]
-    if (!item || item.kind !== 'cluster' || expandedKey !== itemKey(item)) {
-      setActiveTabIndex(0)
-      return
-    }
-    const tabCount = (item.overview_html?.trim() ? 1 : 0) + item.articles.length
-    if (tabCount === 0) return
-    setActiveTabIndex((index) => Math.min(Math.max(index + delta, 0), tabCount - 1))
-  }
-
-  function toggleRead(): void {
-    if (!currentItem) return
-    if (currentItem.kind === 'cluster') {
-      void store.toggleClusterRead(currentItem.id, {
-        item: currentItem,
-        isRead: !currentItem.is_read,
-      })
-    } else {
-      void store.toggleArticleRead(currentItem.id, !currentItem.is_read)
-    }
-  }
-
-  function toggleSave(): void {
-    if (!currentItem) return
-    if (currentItem.kind === 'cluster') {
-      const source = expandedSourceArticle(currentItem) ?? currentItem.articles[0]
-      if (source) void store.toggleSave(source.id)
-      return
-    }
-    void store.toggleSave(currentItem.id)
-  }
-
-  function toggleFeedback(value: 1 | -1): void {
-    if (!currentItem) return
-    const next = currentItem.feedback_value === value ? 0 : value
-    if (currentItem.kind === 'cluster') {
-      void store.setFeedback('cluster', currentItem.id, next)
-    } else {
-      void store.setFeedback('article', currentItem.id, next)
-    }
-  }
-
-  function openOriginal(): void {
-    if (!currentItem) return
-    const source =
-      currentItem.kind === 'cluster' ? expandedSourceArticle(currentItem) : undefined
+  function openOriginalFocused(): void {
+    const item = items[focus.itemIndex]
+    if (!item) return
+    const article = articleForFocus()
     const url =
-      currentItem.kind === 'cluster'
-        ? (source?.url ?? currentItem.url ?? currentItem.articles[0]?.url)
-        : (currentItem.url ?? currentItem.articles[0]?.url)
-    if (url) {
-      window.open(url, '_blank', 'noopener,noreferrer')
+      article?.url ??
+      (item.kind === 'article' ? item.url : undefined) ??
+      item.articles[0]?.url
+    const safe = safeExternalUrl(url)
+    if (safe) {
+      window.open(safe, '_blank', 'noopener,noreferrer')
     }
   }
 
@@ -233,8 +452,25 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       setFeedManagerOpen(false)
       return
     }
-    if (expandedKey !== null) {
-      setExpandedKey(null)
+    const item = items[focus.itemIndex]
+    if (item && focus.subIndex !== null) {
+      const article =
+        item.kind === 'cluster' ? item.articles[focus.subIndex] : undefined
+      if (article && openSubArticles.has(article.id)) {
+        closeSubArticle(article.id)
+        return
+      }
+      if (article) {
+        setFocus({ itemIndex: focus.itemIndex, subIndex: null })
+        return
+      }
+    }
+    if (item?.kind === 'article' && openArticles.has(item.id)) {
+      setOpenArticles((current) => removeFromSet(current, item.id))
+      return
+    }
+    if (item?.is_dimmed && peekUnfolded.has(item.id)) {
+      setPeekUnfolded((current) => removeFromSet(current, item.id))
       return
     }
     if (document.activeElement instanceof HTMLElement) {
@@ -243,19 +479,19 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }
 
   useKeyboardNav({
+    focus,
     itemCount: items.length,
-    selectedIndex,
-    expandedKey,
-    onMoveSelection: setSelectedIndex,
-    onNavigate: navigate,
-    onLeaveExpandedCluster: leaveExpandedCluster,
-    onToggleExpand: () => toggleExpand(selectedIndex),
-    onTabChange: changeTab,
-    onToggleRead: toggleRead,
-    onToggleSave: toggleSave,
-    onToggleInto: () => toggleFeedback(1),
-    onToggleNotInto: () => toggleFeedback(-1),
-    onOpenOriginal: openOriginal,
+    getSubCount: subCount,
+    onFocusChange: setFocus,
+    onAdvancePast: markAdvancedPast,
+    onExpand: expandFocused,
+    onCollapse: collapseFocused,
+    onToggleOpen: toggleOpenFocused,
+    onToggleRead: toggleReadFocused,
+    onToggleSave: toggleSaveFocused,
+    onToggleInto: () => toggleFeedbackFocused(1),
+    onToggleNotInto: () => toggleFeedbackFocused(-1),
+    onOpenOriginal: openOriginalFocused,
     onToggleSort: store.toggleSort,
     onMarkAllRead: markAll,
     onJumpAllUnread: () => store.selectScope('all'),
@@ -264,6 +500,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     onFocusSearch: () => searchRef.current?.focus(),
     onToggleShortcuts: () => setShortcutsOpen((open) => !open),
     onEscape: handleEscape,
+    navLock: navLockRef,
   })
 
   const swipe = useSwipeTriage({
@@ -460,15 +697,20 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           <StreamList
             items={items}
             sort={store.sort}
-            selectedIndex={selectedIndex}
-            expandedKey={expandedKey}
-            activeTabIndex={activeTabIndex}
+            focus={focus}
+            openSubArticles={openSubArticles}
+            openArticles={openArticles}
+            foldedClusters={foldedClusters}
+            peekUnfolded={peekUnfolded}
             articlesById={store.articles}
+            loadingArticleIds={loadingArticleIds}
             loading={store.loading}
             swipe={swipe}
-            onSelect={setSelectedIndex}
-            onToggleExpand={toggleExpand}
-            onTabChange={setActiveTabIndex}
+            onSelect={setFocus}
+            onToggleSubArticles={toggleClusterSources}
+            onToggleSubArticle={toggleSubArticle}
+            onToggleStandalone={toggleStandalone}
+            onPeek={peekItem}
             onArticleRead={(articleId, isRead) =>
               void store.toggleArticleRead(articleId, isRead)
             }

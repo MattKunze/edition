@@ -1,9 +1,8 @@
 import { Fragment } from 'react'
 import type { JSX, PointerEventHandler } from 'react'
 import type { Article, StreamItem, StreamSort } from '../api/types'
-import { ExpandedArticle } from './ExpandedArticle'
-import { ExpandedCluster } from './ExpandedCluster'
-import { StreamRow } from './StreamRow'
+import type { FocusTarget } from '../hooks/useKeyboardNav'
+import { StoryCard } from './StoryCard'
 
 export interface SwipeRowHandlers {
   onPointerDown: PointerEventHandler<HTMLElement>
@@ -21,16 +20,21 @@ export interface StreamSwipe {
 export interface StreamListProps {
   items: StreamItem[]
   sort: StreamSort
-  selectedIndex: number
-  expandedKey: string | null
-  activeTabIndex: number
+  focus: FocusTarget
+  openSubArticles: ReadonlySet<number>
+  openArticles: ReadonlySet<number>
+  foldedClusters: ReadonlySet<number>
+  peekUnfolded: ReadonlySet<number>
   articlesById: Record<number, Article>
+  loadingArticleIds?: ReadonlySet<number>
   loading?: boolean
   emptyMessage?: string
   swipe?: StreamSwipe | null
-  onSelect: (index: number) => void
-  onToggleExpand: (index: number) => void
-  onTabChange: (index: number) => void
+  onSelect: (target: FocusTarget) => void
+  onToggleSubArticles: (clusterId: number) => void
+  onToggleSubArticle: (articleId: number) => void
+  onToggleStandalone: (articleId: number) => void
+  onPeek: (itemId: number) => void
   onArticleRead: (articleId: number, isRead: boolean) => void
   onClusterRead: (item: StreamItem, isRead: boolean) => void
   onSave: (articleId: number, isSaved: boolean) => void
@@ -48,16 +52,21 @@ export function itemKey(item: StreamItem): string {
 export function StreamList({
   items,
   sort,
-  selectedIndex,
-  expandedKey,
-  activeTabIndex,
+  focus,
+  openSubArticles,
+  openArticles,
+  foldedClusters,
+  peekUnfolded,
   articlesById,
+  loadingArticleIds = new Set<number>(),
   loading = false,
   emptyMessage,
   swipe,
   onSelect,
-  onToggleExpand,
-  onTabChange,
+  onToggleSubArticles,
+  onToggleSubArticle,
+  onToggleStandalone,
+  onPeek,
   onArticleRead,
   onClusterRead,
   onSave,
@@ -83,79 +92,46 @@ export function StreamList({
     sort === 'ranked' ? items.findIndex((item) => item.is_dimmed) : -1
 
   return (
-    <ul role="list" className="divide-y divide-slate-100 bg-white">
-      {items.map((item, index) => {
-        const key = itemKey(item)
-        const isExpanded = expandedKey === key
-        const dimmedClassName = item.is_dimmed
-          ? sort === 'ranked'
-            ? 'opacity-60'
-            : 'opacity-50'
-          : undefined
-        const article = articlesById[item.id] ?? item.articles[0]
-
-        return (
-          <Fragment key={key}>
-            {index === firstDimmedIndex && (
-              <li className="bg-slate-50/80 px-3 py-1 text-[11px] font-medium uppercase tracking-wide text-slate-400">
-                Dimmed
-              </li>
-            )}
-
-            <StreamRow
-              item={item}
-              index={index}
-              selected={index === selectedIndex}
-              dimmed={item.is_dimmed}
-              className={dimmedClassName}
-              swipeHandlers={swipe ? swipe.getRowHandlers(index) : undefined}
-              swipeOffsetX={
-                swipe && swipe.activeIndex === index ? swipe.offsetX : undefined
-              }
-              onActivate={() => {
-                onSelect(index)
-                onToggleExpand(index)
-              }}
-              onToggleRead={(isRead) => {
-                if (item.kind === 'cluster') {
-                  onClusterRead(item, isRead)
-                } else {
-                  onArticleRead(item.id, isRead)
-                }
-              }}
-              onToggleSave={(isSaved) => onSave(item.id, isSaved)}
-              onFeedback={(value) => onFeedback(item.kind, item.id, value)}
-            />
-
-            {isExpanded && (
-              <li className="bg-white">
-                {item.kind === 'cluster' ? (
-                  <ExpandedCluster
-                    item={item}
-                    activeTabIndex={activeTabIndex}
-                    onTabChange={onTabChange}
-                    onClusterRead={(isRead) => onClusterRead(item, isRead)}
-                    onArticleRead={onArticleRead}
-                    onArticleSave={onSave}
-                    onFeedback={(value) => onFeedback('cluster', item.id, value)}
-                  />
-                ) : article ? (
-                  <ExpandedArticle
-                    article={article}
-                    onToggleRead={(isRead) =>
-                      onArticleRead(article.id, isRead)
-                    }
-                    onToggleSave={(isSaved) => onSave(article.id, isSaved)}
-                    onFeedback={(value) =>
-                      onFeedback('article', article.id, value)
-                    }
-                  />
-                ) : null}
-              </li>
-            )}
-          </Fragment>
-        )
-      })}
+    <ul
+      role="list"
+      className="min-h-full space-y-3 bg-stone-50/70 px-4 py-6"
+    >
+      {items.map((item, index) => (
+        <Fragment key={itemKey(item)}>
+          {index === firstDimmedIndex && (
+            <li
+              role="presentation"
+              className="mx-auto max-w-[760px] px-1 py-1 text-[11px] font-medium uppercase tracking-wide text-stone-400"
+            >
+              Dimmed
+            </li>
+          )}
+          <StoryCard
+            item={item}
+            index={index}
+            focus={focus}
+            openSubArticles={openSubArticles}
+            openArticles={openArticles}
+            foldedClusters={foldedClusters}
+            peekUnfolded={peekUnfolded}
+            articlesById={articlesById}
+            loadingArticleIds={loadingArticleIds}
+            swipeHandlers={swipe ? swipe.getRowHandlers(index) : undefined}
+            swipeOffsetX={
+              swipe && swipe.activeIndex === index ? swipe.offsetX : undefined
+            }
+            onFocus={onSelect}
+            onToggleSubArticles={onToggleSubArticles}
+            onToggleSubArticle={onToggleSubArticle}
+            onToggleStandalone={onToggleStandalone}
+            onPeek={onPeek}
+            onArticleRead={onArticleRead}
+            onClusterRead={onClusterRead}
+            onSave={onSave}
+            onFeedback={onFeedback}
+          />
+        </Fragment>
+      ))}
     </ul>
   )
 }

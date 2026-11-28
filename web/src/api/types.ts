@@ -18,6 +18,8 @@ export interface Article {
   url: string
   canonical_url?: string
   linked_urls?: string[]
+  preview_html?: string
+  image_url?: string
   title: string
   author?: string
   content_html?: string
@@ -41,6 +43,8 @@ export interface StreamItem {
   id: number
   headline: string
   overview_html?: string
+  preview_html?: string
+  image_url?: string
   snippet?: string
   published_at: string
   feed_id?: number
