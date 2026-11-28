@@ -351,6 +351,22 @@ func TestSystemOneQuestionsAndFieldsAdapters(t *testing.T) {
 		}
 	})
 
+	t.Run("clairic-flash null extraction maps to 0.0", func(t *testing.T) {
+		srv := newJSONServer(t, nil, `{"model":"clairic-flash","answers":{"cand_1":{"value":null,"valid":true,"complete":true,"raw":"null","p_null":0.246,"confidence":0.246}}}`)
+		defer srv.Close()
+
+		client := NewClient(srv.URL+"/v1", "test-key", srv.Client())
+		got, err := client.Decide(context.Background(), "clairic-flash", "shared state", map[string]string{
+			"cand_1": "True if same event",
+		})
+		if err != nil {
+			t.Fatalf("Decide with null extraction: %v", err)
+		}
+		if got["cand_1"] != 0.0 {
+			t.Fatalf("cand_1 = %v, want 0.0", got["cand_1"])
+		}
+	})
+
 	t.Run("missing clairic confidence names the key", func(t *testing.T) {
 		srv := newJSONServer(t, nil, `{"answers":{"cand_1":{"value":true}}}`)
 		defer srv.Close()
