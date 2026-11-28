@@ -602,7 +602,7 @@ func evalTopicSummary(articles []evalArticle, embeddings *evalModelEmbeddings, e
 	}
 
 	k := evalTopicClusterCount(len(vectors))
-	assignments := evalKMeans(vectors, k)
+	assignments, _ := SphericalKMeans(vectors, k, evalTopicIterations, 42)
 
 	groups := make(map[int][]int)
 	for i, clusterID := range assignments {
@@ -651,76 +651,6 @@ func evalTopicClusterCount(articleCount int) int {
 		k = articleCount
 	}
 	return k
-}
-
-func evalKMeans(vectors [][]float32, k int) []int {
-	n := len(vectors)
-	assignments := make([]int, n)
-	if n == 0 {
-		return assignments
-	}
-	if k < 1 {
-		k = 1
-	}
-	if k > n {
-		k = n
-	}
-
-	centroids := make([][]float32, k)
-	for i := range centroids {
-		centroids[i] = evalNormalizeCopy(vectors[i*n/k])
-	}
-	for iteration := 0; iteration < evalTopicIterations; iteration++ {
-		changed := false
-		for i, vector := range vectors {
-			best, bestSim := 0, math.Inf(-1)
-			for c, centroid := range centroids {
-				if len(centroid) != len(vector) {
-					continue
-				}
-				sim := evalCosine(vector, centroid)
-				if sim > bestSim {
-					bestSim = sim
-					best = c
-				}
-			}
-			if assignments[i] != best {
-				assignments[i] = best
-				changed = true
-			}
-		}
-
-		sums := make([][]float64, k)
-		counts := make([]int, k)
-		for i, vector := range vectors {
-			clusterID := assignments[i]
-			if sums[clusterID] == nil {
-				sums[clusterID] = make([]float64, len(vector))
-			}
-			for d := range vector {
-				sums[clusterID][d] += float64(vector[d])
-			}
-			counts[clusterID]++
-		}
-		for c := range centroids {
-			if counts[c] == 0 {
-				continue
-			}
-			centroids[c] = evalNormalizeSum(sums[c])
-		}
-		if !changed {
-			break
-		}
-	}
-	return assignments
-}
-
-func evalNormalizeCopy(vector []float32) []float32 {
-	sum := make([]float64, len(vector))
-	for i, value := range vector {
-		sum[i] = float64(value)
-	}
-	return evalNormalizeSum(sum)
 }
 
 func evalNormalizeSum(sum []float64) []float32 {
