@@ -1,0 +1,141 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"strconv"
+
+	"github.com/obra/edition/internal/service"
+)
+
+// maxJSONBodyBytes bounds every JSON request body.
+const maxJSONBodyBytes = 2 << 20
+
+// RouterDeps holds the collaborators the JSON API serves from. Auth may be
+// nil, which means authentication is disabled.
+type RouterDeps struct {
+	Auth      *AuthManager
+	Stream    *service.StreamService
+	Mutations *service.MutationService
+	Feeds     *service.FeedService
+	SPAFS     fs.FS
+}
+
+// handlers serves the protectable JSON API routes.
+type handlers struct {
+	stream    *service.StreamService
+	mutations *service.MutationService
+	feeds     *service.FeedService
+}
+
+// NewRouter mounts Edition's JSON API and the SPA fallback on a ServeMux.
+// Each protected route is wrapped with RequireAuth individually so public
+// endpoints and future protocol adapters stay independently mountable.
+func NewRouter(deps RouterDeps) http.Handler {
+	auth := deps.Auth
+	if auth == nil {
+		auth, _ = NewAuthManager("", "", "")
+	}
+
+	h := &handlers{
+		stream:    deps.Stream,
+		mutations: deps.Mutations,
+		feeds:     deps.Feeds,
+	}
+	mux := http.NewServeMux()
+
+	// Public routes.
+	mux.HandleFunc("GET /api/health", h.health)
+	mux.HandleFunc("GET /api/auth/status", auth.StatusHandler())
+	mux.HandleFunc("POST /api/auth/login", auth.LoginHandler())
+	mux.HandleFunc("POST /api/auth/logout", auth.LogoutHandler())
+
+	// Protected routes. RequireAuth wraps each handler rather than the whole
+	// mux so public paths keep working and protocol adapters can mount on
+	// their own subtrees later.
+	mux.Handle("GET /api/sidebar", auth.RequireAuth(http.HandlerFunc(h.sidebar)))
+	mux.Handle("GET /api/stream", auth.RequireAuth(http.HandlerFunc(h.streamPage)))
+	mux.Handle("GET /api/articles/{id}", auth.RequireAuth(http.HandlerFunc(h.article)))
+	mux.Handle("POST /api/articles/{id}/read", auth.RequireAuth(http.HandlerFunc(h.articleRead)))
+	mux.Handle("POST /api/articles/{id}/save", auth.RequireAuth(http.HandlerFunc(h.articleSave)))
+	mux.Handle("POST /api/articles/read-bulk", auth.RequireAuth(http.HandlerFunc(h.articlesReadBulk)))
+	mux.Handle("POST /api/clusters/{id}/read", auth.RequireAuth(http.HandlerFunc(h.clusterRead)))
+	mux.Handle("POST /api/stream/mark-all-read", auth.RequireAuth(http.HandlerFunc(h.markAllRead)))
+	mux.Handle("POST /api/feedback", auth.RequireAuth(http.HandlerFunc(h.feedback)))
+	mux.Handle("GET /api/feeds", auth.RequireAuth(http.HandlerFunc(h.listFeeds)))
+	mux.Handle("POST /api/feeds", auth.RequireAuth(http.HandlerFunc(h.createFeed)))
+	mux.Handle("POST /api/feeds/discover", auth.RequireAuth(http.HandlerFunc(h.discoverFeeds)))
+	mux.Handle("POST /api/feeds/opml", auth.RequireAuth(http.HandlerFunc(h.importOPML)))
+	mux.Handle("GET /api/feeds/opml", auth.RequireAuth(http.HandlerFunc(h.exportOPML)))
+	mux.Handle("PATCH /api/feeds/{id}", auth.RequireAuth(http.HandlerFunc(h.updateFeed)))
+	mux.Handle("DELETE /api/feeds/{id}", auth.RequireAuth(http.HandlerFunc(h.deleteFeed)))
+
+	// Unknown API paths always answer with a JSON 404; every other path is
+	// the SPA's to resolve.
+	mux.HandleFunc("/api", handleUnknownAPI)
+	mux.HandleFunc("/api/", handleUnknownAPI)
+	mux.Handle("/", SPAHandler(deps.SPAFS))
+
+	return mux
+}
+
+// health reports server, database, and pipeline health without auth.
+func (h *handlers) health(w http.ResponseWriter, r *http.Request) {
+	status, err := h.feeds.GetHealth(r.Context())
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, status)
+}
+
+// handleUnknownAPI answers unrouted API requests with a JSON 404.
+func handleUnknownAPI(w http.ResponseWriter, r *http.Request) {
+	WriteError(w, http.StatusNotFound, "not found")
+}
+
+// decodeJSONBody decodes exactly one JSON value into dst, bounded in size and
+// rejecting trailing JSON values. It writes a 400 response and reports false
+// on failure.
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(dst); err != nil {
+		WriteError(w, http.StatusBadRequest, "invalid request body")
+		return false
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		WriteError(w, http.StatusBadRequest, "invalid request body")
+		return false
+	}
+	return true
+}
+
+// writeServiceError maps domain sentinel errors onto the API's error
+// envelope without leaking internal error text.
+func writeServiceError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, service.ErrNotFound):
+		WriteError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, service.ErrConflict):
+		WriteError(w, http.StatusConflict, "conflict")
+	case errors.Is(err, service.ErrInvalidInput):
+		WriteError(w, http.StatusBadRequest, "invalid input")
+	default:
+		WriteError(w, http.StatusInternalServerError, "internal server error")
+	}
+}
+
+// pathID parses and validates the {id} path wildcard. It writes a 400
+// response and reports false when the value is not a positive integer.
+func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		WriteError(w, http.StatusBadRequest, "invalid id")
+		return 0, false
+	}
+	return id, true
+}
