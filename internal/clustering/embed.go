@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	storyEmbedTextRunes = 1500
-	storyShortBodyRunes = 400
+	storyEmbedTextRunes    = 1500
+	storyEmbedShortMaxRune = 850
+	storyShortBodyRunes    = 400
 )
 
 // ArticleEmbedder embeds article text and enqueues downstream clustering work.
@@ -51,7 +52,7 @@ func (e *ArticleEmbedder) EmbedBatch(ctx context.Context, articleIDs []int64) er
 
 	texts := make([]string, len(articleIDs))
 	for i, articleID := range articleIDs {
-		text, err := storyEmbeddingText(ctx, e.pool, articleID)
+		text, err := storyEmbeddingText(ctx, e.pool, e.modelName, articleID)
 		if err != nil {
 			return err
 		}
@@ -97,7 +98,7 @@ func (e *ArticleEmbedder) EmbedBatch(ctx context.Context, articleIDs []int64) er
 	return nil
 }
 
-func storyEmbeddingText(ctx context.Context, pool *pgxpool.Pool, articleID int64) (string, error) {
+func storyEmbeddingText(ctx context.Context, pool *pgxpool.Pool, modelName string, articleID int64) (string, error) {
 	var (
 		title         string
 		contentText   string
@@ -114,9 +115,24 @@ func storyEmbeddingText(ctx context.Context, pool *pgxpool.Pool, articleID int64
 		return "", fmt.Errorf("load article %d: %w", articleID, err)
 	}
 
+	return formatEmbeddingInput(modelName, title, contentText, extractedText), nil
+}
+
+// formatEmbeddingInput builds the title + best-body text for embedding,
+// respecting 512-token context ceilings on models like emb-nomic-moe and
+// emb-granite while preserving 1500-rune bodies for longer-context models.
+func formatEmbeddingInput(modelName, title, contentText, extractedText string) string {
 	body := storyBestBody(contentText, extractedText)
+	lower := strings.ToLower(strings.TrimSpace(modelName))
+	if strings.Contains(lower, "nomic-moe") || strings.Contains(lower, "granite") {
+		combined := strings.TrimSpace(title)
+		if body != "" {
+			combined = combined + "\n" + body
+		}
+		return storyTruncateRunes(combined, storyEmbedShortMaxRune)
+	}
 	body = storyTruncateRunes(body, storyEmbedTextRunes)
-	return title + "\n" + body, nil
+	return title + "\n" + body
 }
 
 // storyBestBody prefers substantive content text, supplementing it with

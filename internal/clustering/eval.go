@@ -292,7 +292,7 @@ func evalCacheEmbeddings(ctx context.Context, pool *pgxpool.Pool, embedder model
 		}
 		texts := make([]string, end-start)
 		for i := start; i < end; i++ {
-			texts[i-start] = evalArticleEmbeddingText(missing[i])
+			texts[i-start] = evalArticleEmbeddingText(embedModel, missing[i])
 		}
 
 		embedStart := time.Now()
@@ -326,12 +326,8 @@ func evalCacheEmbeddings(ctx context.Context, pool *pgxpool.Pool, embedder model
 	return cached, nil
 }
 
-func evalArticleEmbeddingText(article evalArticle) string {
-	body := strings.TrimSpace(article.evalBody())
-	if body == "" {
-		return article.Title
-	}
-	return article.Title + "\n\n" + body
+func evalArticleEmbeddingText(embedModel string, article evalArticle) string {
+	return formatEmbeddingInput(embedModel, article.Title, article.ContentText, article.ExtractedText)
 }
 
 func evalRunClustering(ctx context.Context, decider model.Decider, deciderModel string, articles []evalArticle, embeddings *evalModelEmbeddings, opts EvalOptions) (EvalRunResult, map[int64]int, error) {

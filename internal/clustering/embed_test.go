@@ -316,3 +316,19 @@ func TestArticleEmbedderBatch(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatEmbeddingInputModelLimits(t *testing.T) {
+	longBody := strings.Repeat("word ", 1200)
+	nomic := formatEmbeddingInput("emb-nomic-moe", "Headline", longBody, "")
+	if n := len([]rune(nomic)); n > 900 {
+		t.Fatalf("emb-nomic-moe input length = %d runes, want <= 900", n)
+	}
+	granite := formatEmbeddingInput("emb-granite", "Headline", longBody, "")
+	if n := len([]rune(granite)); n > 900 {
+		t.Fatalf("emb-granite input length = %d runes, want <= 900", n)
+	}
+	qwen := formatEmbeddingInput("emb-qwen3", "Headline", longBody, "")
+	if n := len([]rune(qwen)); n > 1600 || n < 1400 {
+		t.Fatalf("emb-qwen3 input length = %d runes, want around 1500", n)
+	}
+}
