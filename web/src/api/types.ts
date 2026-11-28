@@ -133,3 +133,19 @@ export interface FeedbackResponse {
   value: -1 | 0 | 1
   is_dimmed: boolean
 }
+
+export interface ReadStateResult {
+  is_read: boolean
+  article_id?: number
+  cluster_id?: number
+  affected_article_ids?: number[]
+}
+
+export interface BulkReadResult {
+  affected_article_ids?: number[]
+}
+
+export interface SaveResult {
+  article_id?: number
+  is_saved: boolean
+}
