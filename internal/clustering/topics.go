@@ -1,0 +1,659 @@
+package clustering
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pgvector/pgvector-go"
+
+	"github.com/obra/edition/internal/model"
+)
+
+const (
+	topicDefaultDecideThreshold     = 0.65
+	topicDefaultMaxTopicsPerArticle = 3
+	topicDefaultLookbackDays        = 30
+	topicDiscoveryArticleLimit      = 5000
+	topicRepresentativeTitleLimit   = 10
+	topicCandidateLimit             = 6
+	topicCandidateSimilarityFloor   = 0.35
+	topicExcerptLimit               = 500
+)
+
+// TopicConfig configures topic discovery and per-article topic assignment.
+type TopicConfig struct {
+	EmbedModel          string
+	DeciderModel        string
+	LLMModel            string
+	DecideThreshold     float64
+	MaxTopicsPerArticle int
+}
+
+// TopicManager discovers high-level topics from article embeddings and
+// assigns articles to the topics that describe them.
+type TopicManager struct {
+	pool    *pgxpool.Pool
+	decider model.Decider
+	llm     model.TextGenerator
+	cfg     TopicConfig
+}
+
+// NewTopicManager builds a TopicManager, applying default thresholds for
+// fields left at their zero values.
+func NewTopicManager(pool *pgxpool.Pool, decider model.Decider, llm model.TextGenerator, cfg TopicConfig) *TopicManager {
+	if cfg.DecideThreshold == 0 {
+		cfg.DecideThreshold = topicDefaultDecideThreshold
+	}
+	if cfg.MaxTopicsPerArticle <= 0 {
+		cfg.MaxTopicsPerArticle = topicDefaultMaxTopicsPerArticle
+	}
+	return &TopicManager{pool: pool, decider: decider, llm: llm, cfg: cfg}
+}
+
+const topicDiscoverInstructions = `You maintain the sidebar topic feeds for a personal RSS reader.
+You are given raw clusters of recent articles (each with an index, size, article ids, and up to ten recent titles) and the current active topics.
+Return a single JSON object with three arrays: "keep", "create", and "archive".
+- "keep" lists existing active topics that still describe a recurring theme in the clusters. Keep existing slugs stable. For each keep entry set "slug", "name", "description", and "cluster_indices" referencing the numeric indexes of the clusters that belong to the topic.
+- "create" lists only genuinely new recurring themes that no existing active topic covers. Use the same fields as keep entries.
+- "archive" lists the slugs of existing topics that no longer match any significant cluster.
+Every cluster index must be copied exactly from the "index" field in the input. Do not repeat a slug between keep and create. Prefer keeping stable existing topics over renaming or replacing them. Only create a topic when a cluster clearly represents a distinct recurring theme, not when it is a one-off story.`
+
+// topicLoadedArticle is one recent article embedding used for discovery.
+type topicLoadedArticle struct {
+	ID     int64
+	Title  string
+	Vector []float32
+}
+
+// topicRawCluster is one surviving k-means cluster before the LLM names it.
+type topicRawCluster struct {
+	ArticleIDs   []int64
+	Titles       []string
+	Vectors      [][]float32
+	MinArticleID int64
+}
+
+// topicExistingTopic is an active topic shown to the discovery LLM.
+type topicExistingTopic struct {
+	Slug        string
+	Name        string
+	Description string
+}
+
+// topicClusterPayload is the JSON shape for one raw cluster in the LLM input.
+type topicClusterPayload struct {
+	Index      int      `json:"index"`
+	Size       int      `json:"size"`
+	ArticleIDs []int64  `json:"article_ids"`
+	Titles     []string `json:"titles"`
+}
+
+// topicExistingPayload is the JSON shape for one active topic in the LLM input.
+type topicExistingPayload struct {
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+// topicDiscoveryInput is the full JSON body passed to the discovery LLM.
+type topicDiscoveryInput struct {
+	Clusters       []topicClusterPayload  `json:"clusters"`
+	ExistingTopics []topicExistingPayload `json:"existing_topics"`
+}
+
+// topicPlanEntry is one keep or create instruction from the discovery LLM.
+type topicPlanEntry struct {
+	Slug           string `json:"slug"`
+	Name           string `json:"name"`
+	Description    string `json:"description"`
+	ClusterIndices []int  `json:"cluster_indices"`
+}
+
+// topicPlan is the discovery LLM's complete maintenance plan.
+type topicPlan struct {
+	Keep    []topicPlanEntry `json:"keep"`
+	Create  []topicPlanEntry `json:"create"`
+	Archive []string         `json:"archive"`
+}
+
+// DiscoverTopics clusters recent article embeddings and asks the LLM to
+// maintain the set of active topics from the discovered raw clusters.
+func (m *TopicManager) DiscoverTopics(ctx context.Context, lookbackDays int) error {
+	if lookbackDays <= 0 {
+		lookbackDays = topicDefaultLookbackDays
+	}
+
+	modelName := m.cfg.EmbedModel
+	if modelName == "" {
+		err := m.pool.QueryRow(ctx,
+			`SELECT model FROM article_embeddings ORDER BY created_at DESC, article_id DESC LIMIT 1`,
+		).Scan(&modelName)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("resolve discovery embedding model: %w", err)
+		}
+	}
+
+	articles, err := m.topicLoadRecentArticles(ctx, modelName, lookbackDays)
+	if err != nil {
+		return err
+	}
+	n := len(articles)
+	if n == 0 {
+		return nil
+	}
+
+	var k, minClusterSize int
+	if n < 40 {
+		k = n / 8
+		if k < 2 {
+			k = 2
+		}
+		minClusterSize = 4
+	} else {
+		k = topicClampInt(n/60, 8, 20)
+		minClusterSize = 8
+	}
+	if k > n {
+		k = n
+	}
+
+	vectors := make([][]float32, n)
+	for i := range articles {
+		vectors[i] = articles[i].Vector
+	}
+	assignments, _ := SphericalKMeans(vectors, k, 25, 42)
+
+	raw := make([]topicRawCluster, k)
+	for i := range raw {
+		raw[i].MinArticleID = 0
+	}
+	for i, assignment := range assignments {
+		if assignment < 0 || assignment >= k {
+			continue
+		}
+		cluster := &raw[assignment]
+		cluster.ArticleIDs = append(cluster.ArticleIDs, articles[i].ID)
+		cluster.Vectors = append(cluster.Vectors, articles[i].Vector)
+		if len(cluster.Titles) < topicRepresentativeTitleLimit {
+			cluster.Titles = append(cluster.Titles, articles[i].Title)
+		}
+		if cluster.MinArticleID == 0 || articles[i].ID < cluster.MinArticleID {
+			cluster.MinArticleID = articles[i].ID
+		}
+	}
+
+	survivors := make([]topicRawCluster, 0, k)
+	for i := range raw {
+		if len(raw[i].ArticleIDs) >= minClusterSize {
+			survivors = append(survivors, raw[i])
+		}
+	}
+	if len(survivors) == 0 {
+		return nil
+	}
+	sort.Slice(survivors, func(i, j int) bool {
+		if len(survivors[i].ArticleIDs) != len(survivors[j].ArticleIDs) {
+			return len(survivors[i].ArticleIDs) > len(survivors[j].ArticleIDs)
+		}
+		return survivors[i].MinArticleID < survivors[j].MinArticleID
+	})
+
+	existing, err := m.topicLoadActiveTopics(ctx)
+	if err != nil {
+		return err
+	}
+
+	input := topicDiscoveryInput{
+		Clusters:       make([]topicClusterPayload, len(survivors)),
+		ExistingTopics: make([]topicExistingPayload, len(existing)),
+	}
+	for i := range survivors {
+		input.Clusters[i] = topicClusterPayload{
+			Index:      i,
+			Size:       len(survivors[i].ArticleIDs),
+			ArticleIDs: survivors[i].ArticleIDs,
+			Titles:     survivors[i].Titles,
+		}
+	}
+	for i := range existing {
+		input.ExistingTopics[i] = topicExistingPayload{
+			Slug:        existing[i].Slug,
+			Name:        existing[i].Name,
+			Description: existing[i].Description,
+		}
+	}
+	inputJSON, err := json.Marshal(input)
+	if err != nil {
+		return fmt.Errorf("encode topic discovery input: %w", err)
+	}
+
+	var plan topicPlan
+	if err := m.llm.GenerateJSON(ctx, m.cfg.LLMModel, topicDiscoverInstructions, string(inputJSON), &plan); err != nil {
+		return fmt.Errorf("generate topic plan: %w", err)
+	}
+	return m.topicApplyPlan(ctx, modelName, survivors, plan)
+}
+
+// topicLoadRecentArticles loads up to 5000 embeddings for modelName, newest
+// article first. Rows whose dims disagree with the newest row are skipped so
+// mixed-dimension data cannot break clustering.
+func (m *TopicManager) topicLoadRecentArticles(ctx context.Context, modelName string, lookbackDays int) ([]topicLoadedArticle, error) {
+	rows, err := m.pool.Query(ctx,
+		`SELECT e.article_id, a.title, e.dims, e.embedding::text
+		 FROM article_embeddings e
+		 JOIN articles a ON a.id = e.article_id
+		 WHERE e.model = $1
+		   AND a.published_at >= now() - ($2::int * interval '1 day')
+		 ORDER BY a.published_at DESC, e.article_id DESC
+		 LIMIT $3`,
+		modelName, lookbackDays, topicDiscoveryArticleLimit)
+	if err != nil {
+		return nil, fmt.Errorf("load recent article embeddings: %w", err)
+	}
+	defer rows.Close()
+
+	var articles []topicLoadedArticle
+	dims := 0
+	for rows.Next() {
+		var (
+			articleID int64
+			title     string
+			rowDims   int
+			rawVector string
+		)
+		if err := rows.Scan(&articleID, &title, &rowDims, &rawVector); err != nil {
+			return nil, fmt.Errorf("scan article embedding: %w", err)
+		}
+		if dims == 0 {
+			dims = rowDims
+		} else if rowDims != dims {
+			continue
+		}
+		var vector pgvector.Vector
+		if err := vector.Parse(rawVector); err != nil {
+			return nil, fmt.Errorf("parse article embedding %d: %w", articleID, err)
+		}
+		articles = append(articles, topicLoadedArticle{
+			ID:     articleID,
+			Title:  title,
+			Vector: vector.Slice(),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate recent article embeddings: %w", err)
+	}
+	return articles, nil
+}
+
+func (m *TopicManager) topicLoadActiveTopics(ctx context.Context) ([]topicExistingTopic, error) {
+	rows, err := m.pool.Query(ctx,
+		`SELECT slug, name, description FROM topics WHERE status = 'active' ORDER BY slug`)
+	if err != nil {
+		return nil, fmt.Errorf("load active topics: %w", err)
+	}
+	defer rows.Close()
+
+	var topics []topicExistingTopic
+	for rows.Next() {
+		var topic topicExistingTopic
+		if err := rows.Scan(&topic.Slug, &topic.Name, &topic.Description); err != nil {
+			return nil, fmt.Errorf("scan active topic: %w", err)
+		}
+		topics = append(topics, topic)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active topics: %w", err)
+	}
+	return topics, nil
+}
+
+// topicApplyPlan archives requested slugs and upserts every keep/create entry
+// in one transaction. It preserves existing ids and slugs.
+func (m *TopicManager) topicApplyPlan(ctx context.Context, modelName string, clusters []topicRawCluster, plan topicPlan) error {
+	tx, err := m.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin topic plan transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if len(plan.Archive) > 0 {
+		if _, err := tx.Exec(ctx,
+			`UPDATE topics SET status = 'archived', updated_at = now() WHERE slug = ANY($1::text[])`,
+			plan.Archive); err != nil {
+			return fmt.Errorf("archive topics: %w", err)
+		}
+	}
+
+	entries := make([]topicPlanEntry, 0, len(plan.Keep)+len(plan.Create))
+	entries = append(entries, plan.Keep...)
+	entries = append(entries, plan.Create...)
+	for _, entry := range entries {
+		slug := strings.TrimSpace(entry.Slug)
+		if slug == "" {
+			continue
+		}
+		centroid, dims := topicCentroidForClusters(clusters, entry.ClusterIndices)
+		if len(centroid) == 0 {
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO topics (slug, name, description)
+				 VALUES ($1, $2, $3)
+				 ON CONFLICT (slug) DO UPDATE SET
+				     name = EXCLUDED.name,
+				     description = EXCLUDED.description,
+				     updated_at = now()`,
+				slug, entry.Name, entry.Description); err != nil {
+				return fmt.Errorf("upsert topic %q without centroid: %w", slug, err)
+			}
+			continue
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO topics (slug, name, description, embedding_model, centroid_dims, centroid)
+			 VALUES ($1, $2, $3, $4, $5, $6::vector)
+			 ON CONFLICT (slug) DO UPDATE SET
+			     name = EXCLUDED.name,
+			     description = EXCLUDED.description,
+			     embedding_model = EXCLUDED.embedding_model,
+			     centroid_dims = EXCLUDED.centroid_dims,
+			     centroid = EXCLUDED.centroid,
+			     updated_at = now()`,
+			slug, entry.Name, entry.Description, modelName, dims, pgvector.NewVector(centroid).String()); err != nil {
+			return fmt.Errorf("upsert topic %q: %w", slug, err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit topic plan: %w", err)
+	}
+	return nil
+}
+
+// topicCentroidForClusters returns the normalized mean of every vector in the
+// listed raw clusters. Out-of-range and duplicate indexes are ignored. It
+// returns nil when no usable vectors remain.
+func topicCentroidForClusters(clusters []topicRawCluster, indices []int) ([]float32, int) {
+	seen := make(map[int]struct{}, len(indices))
+	var sum []float64
+	count := 0
+	for _, index := range indices {
+		if index < 0 || index >= len(clusters) {
+			continue
+		}
+		if _, duplicate := seen[index]; duplicate {
+			continue
+		}
+		seen[index] = struct{}{}
+		for _, vector := range clusters[index].Vectors {
+			if sum == nil {
+				sum = make([]float64, len(vector))
+			}
+			if len(vector) != len(sum) {
+				continue
+			}
+			for d, x := range vector {
+				sum[d] += float64(x)
+			}
+			count++
+		}
+	}
+	if sum == nil || count == 0 {
+		return nil, 0
+	}
+	mean := make([]float32, len(sum))
+	for d := range sum {
+		mean[d] = float32(sum[d] / float64(count))
+	}
+	if topicNorm(mean) == 0 {
+		return nil, 0
+	}
+	topicNormalize(mean)
+	return mean, len(mean)
+}
+
+// topicCandidate is one active topic considered for an article.
+type topicCandidate struct {
+	ID          int64
+	Slug        string
+	Name        string
+	Description string
+	Similarity  float64
+}
+
+func (m *TopicManager) topicLoadCandidates(ctx context.Context, articleVector []float32) ([]topicCandidate, error) {
+	rows, err := m.pool.Query(ctx,
+		`SELECT id, slug, name, description, centroid::text
+		 FROM topics
+		 WHERE status = 'active'
+		   AND embedding_model = $1
+		   AND centroid_dims = $2
+		   AND centroid IS NOT NULL
+		 ORDER BY slug`,
+		m.cfg.EmbedModel, len(articleVector))
+	if err != nil {
+		return nil, fmt.Errorf("load topic candidates: %w", err)
+	}
+	defer rows.Close()
+
+	var all []topicCandidate
+	for rows.Next() {
+		var (
+			candidate topicCandidate
+			rawVector string
+		)
+		if err := rows.Scan(&candidate.ID, &candidate.Slug, &candidate.Name, &candidate.Description, &rawVector); err != nil {
+			return nil, fmt.Errorf("scan topic candidate: %w", err)
+		}
+		var centroid pgvector.Vector
+		if err := centroid.Parse(rawVector); err != nil {
+			return nil, fmt.Errorf("parse centroid for topic %q: %w", candidate.Slug, err)
+		}
+		candidate.Similarity = topicCosine(articleVector, centroid.Slice())
+		all = append(all, candidate)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate topic candidates: %w", err)
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+
+	sort.Slice(all, func(i, j int) bool { return topicCandidateLess(all[i], all[j]) })
+	limit := topicCandidateLimit
+	if limit > len(all) {
+		limit = len(all)
+	}
+	candidates := make([]topicCandidate, 0, len(all))
+	candidates = append(candidates, all[:limit]...)
+	for _, candidate := range all[limit:] {
+		if candidate.Similarity < topicCandidateSimilarityFloor {
+			continue
+		}
+		candidates = append(candidates, candidate)
+	}
+	sort.Slice(candidates, func(i, j int) bool { return topicCandidateLess(candidates[i], candidates[j]) })
+	return candidates, nil
+}
+
+func topicCandidateLess(a, b topicCandidate) bool {
+	if a.Similarity != b.Similarity {
+		return a.Similarity > b.Similarity
+	}
+	return a.Slug < b.Slug
+}
+
+// topicAssignment is one topic selected for an article.
+type topicAssignment struct {
+	TopicID    int64
+	Slug       string
+	Confidence float64
+}
+
+func topicSelectAssignments(candidates []topicCandidate, scores map[string]float64, threshold float64, maxTopics int) []topicAssignment {
+	var passing []topicAssignment
+	for _, candidate := range candidates {
+		score := scores[candidate.Slug]
+		if score < threshold {
+			continue
+		}
+		passing = append(passing, topicAssignment{
+			TopicID:    candidate.ID,
+			Slug:       candidate.Slug,
+			Confidence: score,
+		})
+	}
+	sort.Slice(passing, func(i, j int) bool {
+		if passing[i].Confidence != passing[j].Confidence {
+			return passing[i].Confidence > passing[j].Confidence
+		}
+		return passing[i].Slug < passing[j].Slug
+	})
+	if maxTopics > 0 && len(passing) > maxTopics {
+		passing = passing[:maxTopics]
+	}
+	return passing
+}
+
+// topicLoadArticle returns the article text and its embedding for the
+// configured model. An empty vector means the article has no embedding yet.
+func (m *TopicManager) topicLoadArticle(ctx context.Context, articleID int64) (title, contentText, extractedText string, vector []float32, err error) {
+	var rawVector string
+	err = m.pool.QueryRow(ctx,
+		`SELECT a.title, coalesce(a.content_text, ''), coalesce(a.extracted_text, ''), coalesce(e.embedding::text, '')
+		 FROM articles a
+		 LEFT JOIN article_embeddings e ON e.article_id = a.id AND e.model = $2
+		 WHERE a.id = $1`,
+		articleID, m.cfg.EmbedModel).Scan(&title, &contentText, &extractedText, &rawVector)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", "", nil, nil
+	}
+	if err != nil {
+		return "", "", "", nil, fmt.Errorf("load article %d: %w", articleID, err)
+	}
+	if rawVector == "" {
+		return title, contentText, extractedText, nil, nil
+	}
+	var parsed pgvector.Vector
+	if err := parsed.Parse(rawVector); err != nil {
+		return "", "", "", nil, fmt.Errorf("parse embedding for article %d: %w", articleID, err)
+	}
+	return title, contentText, extractedText, parsed.Slice(), nil
+}
+
+// AssignArticleTopics scores one article against its candidate topics and
+// replaces the article's topic assignments in one transaction.
+func (m *TopicManager) AssignArticleTopics(ctx context.Context, articleID int64) error {
+	title, contentText, extractedText, vector, err := m.topicLoadArticle(ctx, articleID)
+	if err != nil {
+		return err
+	}
+	if len(vector) == 0 {
+		return nil
+	}
+
+	candidates, err := m.topicLoadCandidates(ctx, vector)
+	if err != nil {
+		return err
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	state := topicAssignmentState(title, topicBestExcerpt(contentText, extractedText, topicExcerptLimit), candidates)
+	prompts := make(map[string]string, len(candidates))
+	for _, candidate := range candidates {
+		prompts[candidate.Slug] = fmt.Sprintf("Does this article belong in topic %s (%s)?", candidate.Name, candidate.Description)
+	}
+
+	scores, err := m.decider.Decide(ctx, m.cfg.DeciderModel, state, prompts)
+	if err != nil {
+		return fmt.Errorf("decide topics for article %d: %w", articleID, err)
+	}
+
+	selected := topicSelectAssignments(candidates, scores, m.cfg.DecideThreshold, m.cfg.MaxTopicsPerArticle)
+	return m.topicReplaceAssignments(ctx, articleID, selected)
+}
+
+// topicBestExcerpt prefers substantive feed text and supplements it with the
+// extracted text when the feed text is short, then trims to limit runes.
+func topicBestExcerpt(contentText, extractedText string, limit int) string {
+	contentText = strings.TrimSpace(contentText)
+	extractedText = strings.TrimSpace(extractedText)
+	text := contentText
+	if utf8.RuneCountInString(contentText) < 400 && utf8.RuneCountInString(extractedText) > utf8.RuneCountInString(contentText) {
+		text = extractedText
+	}
+	return topicTruncateRunes(text, limit)
+}
+
+func topicTruncateRunes(text string, limit int) string {
+	if limit <= 0 || utf8.RuneCountInString(text) <= limit {
+		return text
+	}
+	return string([]rune(text)[:limit])
+}
+
+func topicAssignmentState(title, excerpt string, candidates []topicCandidate) string {
+	var builder strings.Builder
+	builder.WriteString("Article title: ")
+	builder.WriteString(title)
+	builder.WriteString("\n\nArticle excerpt:\n")
+	builder.WriteString(excerpt)
+	builder.WriteString("\n\nCandidate topics:\n")
+	for _, candidate := range candidates {
+		fmt.Fprintf(&builder, "- %s: %s\n", candidate.Name, candidate.Description)
+	}
+	return builder.String()
+}
+
+// topicReplaceAssignments makes the selected set the article's complete set
+// of topic assignments. An empty selection deletes every existing assignment.
+func (m *TopicManager) topicReplaceAssignments(ctx context.Context, articleID int64, selected []topicAssignment) error {
+	tx, err := m.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin article topic transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if len(selected) == 0 {
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM article_topics WHERE article_id = $1`, articleID); err != nil {
+			return fmt.Errorf("clear topic assignments for article %d: %w", articleID, err)
+		}
+	} else {
+		topicIDs := make([]int64, len(selected))
+		for i := range selected {
+			topicIDs[i] = selected[i].TopicID
+		}
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM article_topics
+			 WHERE article_id = $1 AND topic_id <> ALL($2::bigint[])`,
+			articleID, topicIDs); err != nil {
+			return fmt.Errorf("replace topic assignments for article %d: %w", articleID, err)
+		}
+		for _, assignment := range selected {
+			if _, err := tx.Exec(ctx,
+				`INSERT INTO article_topics (article_id, topic_id, confidence, assigned_at)
+				 VALUES ($1, $2, $3, now())
+				 ON CONFLICT (article_id, topic_id) DO UPDATE SET
+				     confidence = EXCLUDED.confidence,
+				     assigned_at = now()`,
+				articleID, assignment.TopicID, float32(assignment.Confidence)); err != nil {
+				return fmt.Errorf("upsert topic assignment for article %d topic %q: %w", articleID, assignment.Slug, err)
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit topic assignments for article %d: %w", articleID, err)
+	}
+	return nil
+}
