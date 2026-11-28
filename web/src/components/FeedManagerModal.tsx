@@ -150,7 +150,7 @@ export function FeedManagerModal({
       `[data-testid="manage-feed-${initialEditFeedId}"]`,
     )
     if (node && typeof node.scrollIntoView === 'function') {
-      node.scrollIntoView({ block: 'nearest' })
+      node.scrollIntoView({ block: 'start' })
     }
   }, [open, initialEditFeedId])
 
@@ -452,7 +452,7 @@ export function FeedManagerModal({
               <a
                 href={exportOPMLUrl ?? '/api/feeds/opml'}
                 download
-                className="rounded border border-stone-300 bg-white px-2 py-0.5 text-xs font-medium text-stone-700 transition-colors hover:bg-stone-100"
+                className="shrink-0 whitespace-nowrap rounded border border-stone-300 bg-white px-2 py-0.5 text-xs font-medium text-stone-700 transition-colors hover:bg-stone-100"
               >
                 Export OPML
               </a>
