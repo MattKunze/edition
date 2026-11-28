@@ -8,26 +8,28 @@
 
 Jesse currently reads 99 RSS and Atom feeds in FreshRSS on `fsck.com`. Those feeds produce roughly 140 posts per day (~970 in the last 7 days, ~4,454 in the last 30 days), and the archive holds 427,451 entries with 11,681 unread. Because top subscriptions heavily overlap (The Verge, Engadget, Techmeme, Lifehacker, Hackaday, Fstoppers, DPReview, Daring Fireball, Simon Willison), the same news event or recurring noise (such as 16 Black Friday deal posts across 4 feeds in one afternoon) floods the stream. FreshRSS does not cluster, so reading feels overwhelming.
 
-Edition is a single-user, modern, open-source web feed reader designed to recapture the speed, lightness, and keyboard ergonomics of Google Reader while cutting daily volume down to a calm, scannable stream through automatic two-layer clustering and lightweight personal interest ranking.
+Edition is a single-user, modern, open-source web feed reader and attention firewall designed to recapture the speed, lightness, and keyboard ergonomics of Google Reader while cutting daily volume down to a calm, scannable stream. It collapses duplicate coverage into story clusters, writes high-quality neutral-POV overview articles highlighting how sources differ (an automated Techmeme), organizes unread items into auto-discovered high-level topic feeds, and learns personal reading taste via lightweight feedback.
 
 ## 2. Goals, Non-Goals, and Anti-Goals
 
 ### Goals
 - **Clean, light, fast reading experience:** Instant keyboard triage on desktop and effortless thumb/swipe triage on mobile web.
 - **Two-layer automatic clustering:**
-  1. **Tight story clusters** that collapse overlapping posts about the same specific news event or release into one expandable row with a short synthesis and clickable source tabs.
-  2. **Auto-discovered high-level topic feeds** surfaced in the sidebar as virtual feeds alongside raw subscriptions and Saved items. Multi-label membership: reading or marking a post or cluster read in any view marks it read everywhere.
-- **Interest signals and ranking:** Per-post, per-cluster, and per-topic "into this" / "not into this" signals that rank streams by default while preserving a chronological view on every stream.
+  1. **Tight story clusters with neutral overview articles:** Collapse overlapping posts about the same specific news event or release into one expandable row whose default view is a neutral-POV synthesis highlighting differences in coverage, angle, and claims across sources, with clickable source tabs underneath.
+  2. **Auto-discovered high-level topic feeds:** Surface ongoing themes in the sidebar as virtual feeds alongside raw subscriptions and Saved items. Multi-label membership: reading or marking a post or cluster read in any view marks it read everywhere.
+- **Attention firewall and interest ranking:** Bubble up important stories corroborated across distinct sources while applying per-post, per-cluster, and per-topic "into this" / "not into this" signals. Ranked by default, with a chronological view on every stream.
 - **Soft demote (never silent hiding):** Downvoting dims and sinks items without auto-marking them read; dimmed items remain visible (dimmed) in chronological views.
+- **Readability hydration for short and link-only posts:** Fetch readable article text for short/excerpt-only posts and linkblogs (such as Techmeme and Daring Fireball) so embeddings and cluster overviews have real source material, laying the exact ingestion foundation needed for future social media and WhatsApp link feeds.
 - **Web feed management and full FreshRSS migration:** Add feeds directly from the web (plus OPML import/export) and back-import Jesse's entire FreshRSS SQLite history (feeds, categories, 427k articles, read and favorite state), using real FreshRSS data to run clustering model experiments.
-- **Simple self-hosting:** Runs in Docker Compose on Jesse's Linux host (`magic-kingdom`, accessible over Tailscale) and packages cleanly as an open-source project under `obra/edition`.
+- **Simple self-hosting and future extensibility:** Runs in Docker Compose on Jesse's Linux host (`magic-kingdom`, accessible over Tailscale), packages cleanly under `obra/edition`, and keeps schema and service boundaries ready for future social/WhatsApp ingestion and Google Reader / Fever protocol adapters.
 
 ### Non-Goals (Deferred from v1)
 - **Sharing / publishing / public feeds:** Explicitly deferred ("let's do sharing later").
 - **Multi-user tenancy:** Single-user by design.
 - **Native mobile apps:** Mobile web (responsive + installable PWA) only.
-- **Third-party reader sync APIs (Google Reader / Fever server):** Not in v1.
-- **Full-page article extraction / scraping:** v1 renders sanitized feed HTML and links out cleanly (`v`); optional readability fetching can come later.
+- **Third-party reader sync APIs (Google Reader / Fever server):** Deferred past v1, with lightweight schema and service-layer guardrails built in now (Section 9.4).
+- **Social media and WhatsApp connectors:** Deferred past v1, with source-kind and linked-URL hooks built in now so adding link-drop connectors later does not require schema rework.
+- **Full-archive historical scraping:** Readability fetching runs on recent/newly ingested short posts (not retroactively scraping 427k historical URLs from 1996-2026).
 
 ### Anti-Goals (Failure Modes to Avoid)
 - **Laggy navigation:** Waiting on network round-trips for `j`/`k`, inline expand, or mark-read breaks the Google Reader feel.
@@ -76,7 +78,17 @@ All model names, base URL, and API key are configured via environment variables.
        }
      }
      ```
-     Question `type` supports `noul` (continuous probability 0..1), `choice`, or `score`. `pplx-decider-v1.3` evaluates with 0 output tokens; `djev` uses a short reasoning pass. Multiple candidate questions can be evaluated against one shared `state` in a single request.
+     Question `type` supports `noul` (continuous probability 0..1), `choice`, or `score`. `pplx-decider-v1.3` evaluates with 0 output tokens; `djev` uses a short reasoning pass. Multiple candidate questions can be evaluated against one shared `state` in a single request. Verified live JSON response shape:
+     ```json
+     {
+       "model": "pplx-decider-v1.3",
+       "answers": {
+         "cand_1": { "type": "noul", "noul": 0.9400252665505608 }
+       },
+       "usage": { "input_tokens": 107, "output_tokens": 0 }
+     }
+     ```
+     (`djev` returns the identical `answers.<key>.noul` shape with non-zero `output_tokens`.)
    - **Extraction shape (`clairic-flash`):**
      ```json
      {
@@ -90,7 +102,23 @@ All model names, base URL, and API key are configured via environment variables.
        }
      }
      ```
-     Returns `answers.<key>.value` alongside calibrated `confidence` and `log_probability`. Also supports evaluating multiple fields against one shared `state` in a single call.
+     Verified live JSON response shape (also supports evaluating multiple fields against one shared `state` in a single call):
+     ```json
+     {
+       "model": "clairic-flash",
+       "answers": {
+         "cand_1": {
+           "value": true,
+           "valid": true,
+           "complete": true,
+           "confidence": 0.9673402032211975,
+           "log_probability": -0.03320503234863281
+         }
+       },
+       "truncated": false,
+       "usage": { "input_tokens": 204, "output_tokens": 1, "passes": 1 }
+     }
+     ```
 3. **Full LLM (`POST /v1/responses`):**
    - `deepseek-4.1-flash-background` via OpenAI Responses API (`{"model": "deepseek-4.1-flash-background", "input": "..."}`).
    - Jesse's LunaRoute DeepSeek service is rate-limited (not per-token billed), so background workers must respect HTTP 429 / backoff headers and bound concurrency cleanly.
@@ -137,10 +165,10 @@ Chosen by Jesse via visual mockup review:
     - **Inline expansion (`o` / `Enter` / click):**
       - Expanding a **standalone post** opens the sanitized HTML article body directly underneath its row (clean readable column width ~68ch, author/date metadata, link to original, action bar) and marks that post read.
       - Expanding a **story cluster** opens an inline cluster card directly underneath its row showing:
-        - Synthesized headline and 1-2 sentence synthesis.
-        - Clickable source tabs (e.g., `Techmeme / FT (4h)`, `Engadget (3h)`), pre-selecting the richest/highest-ranked unread source article.
-        - The selected source's sanitized article body, plus per-post Save (`s`) and Open Original (`v`), and cluster-level actions (`+` into, `-` not into, `m` mark entire cluster read).
-        - *Read behavior on cluster expand (our call):* Opening a cluster marks the currently displayed source tab as read; pressing `m` (or clicking "Mark cluster read") marks all articles in the cluster as read at once. Leaving an expanded cluster via `j`/`k` marks the entire cluster read by default (configurable setting, defaulting to on so `j`/`k` triage clears overlapping coverage without a second keypress; `u` / `m` immediately restores unread if desired).
+        - Synthesized headline and clickable tabs: **`Overview`** (selected by default once generated) followed by each underlying source article (`Techmeme / FT (4h)`, `Engadget (3h)`, etc.).
+        - The **`Overview` tab**: a first-class, neutral-POV overview article written by `deepseek-4.1-flash-background` summarizing the core facts, explicitly calling out where sources differ in angle, emphasis, or claims, and citing/linking each source inline. While the background overview is still generating for a brand-new cluster, the cluster expands directly to the first source tab with a subtle "Generating overview..." note.
+        - Individual source tabs: each source's sanitized article body (plus hydrated readability view if the feed only shipped a brief stub), with per-post Save (`s`) and Open Original (`v`), plus cluster-level actions (`+` into, `-` not into, `m` mark entire cluster read).
+        - *Read behavior on cluster expand (our call):* Opening a cluster marks the viewed content/cluster read on leaving via `j`/`k` (or pressing `m` to mark the entire cluster read immediately; toggleable setting, defaulting to on so `j`/`k` triage clears overlapping coverage in one step, with `m` toggling back to unread anytime).
 
 - **Mobile (< 768px): Single-column list with thumb triage**
   - Sticky header: drawer button (`☰`) for Saved / Topics / Feeds / Add Feed, current view title, compact `[Ranked | Chrono]` toggle.
@@ -214,7 +242,8 @@ One Go binary with embedded Vite/React assets (`go:embed`) and subcommands:
 - `cmd/edition`: CLI entrypoint and subcommands.
 - `internal/config`: Env-var configuration (DB URL, bind address, optional auth password, LunaRoute URL/key/models, tuning thresholds).
 - `internal/db`: Postgres connection pool (`pgxpool`), embedded SQL migrations, typed query layer.
-- `internal/feeds`: Feed discovery (HTML `<link rel="alternate">` + direct RSS/Atom check), SSRF-safe HTTP client, `gofeed` parsing, `bluemonday` HTML sanitization, OPML import/export, background polling scheduler.
+- `internal/feeds`: Feed discovery (HTML `<link rel="alternate">` + direct RSS/Atom check), SSRF-safe HTTP client, `gofeed` parsing (MIT), `bluemonday` HTML sanitization (BSD-3-Clause), readability/link extraction via `codeberg.org/readeck/go-readability/v2` (MIT) plus URL-canonicalization and scraping heuristics informed by Miniflux (`miniflux/v2`, Apache-2.0, keeping licensing clean vs FreshRSS's AGPL-3.0), OPML import/export, and background polling scheduler.
+- `internal/service`: Core domain service layer (stream queries, mark read/unread, save/unsave, feedback, feed CRUD, OPML) shared by Edition's JSON API and future protocol adapters (GReader/Fever).
 - `internal/importer`: FreshRSS SQLite reader (pure-Go `modernc.org/sqlite` so Docker stays CGO-free) + batched `pgx` upsert into Postgres.
 - `internal/lunaroute`: Typed HTTP client for `/v1/embeddings`, `/v1/systemone` (supporting both `questions` and `fields` adapters behind one `Decider` interface), and `/v1/responses` (with retry, 429 rate-limit backoff, and timeouts).
 - `internal/clustering`: Story clustering, cluster synthesis, periodic topic discovery, multi-label topic assignment, and `cluster-eval` harness.
@@ -227,24 +256,24 @@ One Go binary with embedded Vite/React assets (`go:embed`) and subcommands:
 ### Core Tables
 - `categories`: `id BIGSERIAL PK`, `name TEXT UNIQUE NOT NULL`, `freshrss_id BIGINT UNIQUE`, `created_at TIMESTAMPTZ`.
 - `feeds`:
-  - `id BIGSERIAL PK`, `url TEXT UNIQUE NOT NULL`, `title TEXT NOT NULL`, `site_url TEXT`, `description TEXT`, `category_id BIGINT REFERENCES categories(id) ON DELETE SET NULL`, `freshrss_id BIGINT UNIQUE`.
+  - `id BIGSERIAL PK`, `kind TEXT NOT NULL DEFAULT 'rss'` (`rss` | `atom` | `jsonfeed` | `social` | `whatsapp` | `manual`), `url TEXT UNIQUE NOT NULL`, `title TEXT NOT NULL`, `site_url TEXT`, `description TEXT`, `category_id BIGINT REFERENCES categories(id) ON DELETE SET NULL`, `freshrss_id BIGINT UNIQUE`.
   - Polling state: `etag TEXT`, `last_modified TEXT`, `poll_interval_sec INT DEFAULT 900`, `next_poll_at TIMESTAMPTZ`, `last_polled_at TIMESTAMPTZ`, `last_error TEXT`, `error_count INT DEFAULT 0`, `paused BOOLEAN DEFAULT false`.
 - `articles`:
-  - `id BIGSERIAL PK`, `feed_id BIGINT NOT NULL REFERENCES feeds(id) ON DELETE CASCADE`, `guid TEXT NOT NULL`, `url TEXT NOT NULL`, `title TEXT NOT NULL`, `author TEXT`, `content_html TEXT`, `content_text TEXT`, `published_at TIMESTAMPTZ NOT NULL`, `fetched_at TIMESTAMPTZ NOT NULL DEFAULT now()`.
-  - User state: `is_read BOOLEAN NOT NULL DEFAULT false`, `read_at TIMESTAMPTZ`, `is_saved BOOLEAN NOT NULL DEFAULT false`, `saved_at TIMESTAMPTZ`.
-  - Provenance/search: `freshrss_id BIGINT`, `search_tsv TSVECTOR GENERATED ALWAYS AS (...) STORED` (GIN indexed).
+  - `id BIGSERIAL PK`, `feed_id BIGINT NOT NULL REFERENCES feeds(id) ON DELETE CASCADE`, `guid TEXT NOT NULL`, `url TEXT NOT NULL`, `canonical_url TEXT`, `linked_urls TEXT[] NOT NULL DEFAULT '{}'`, `title TEXT NOT NULL`, `author TEXT`, `content_html TEXT`, `content_text TEXT`, `extracted_html TEXT`, `extracted_text TEXT`, `extraction_status TEXT NOT NULL DEFAULT 'none'` (`none` | `ok` | `failed` | `skipped`), `source_meta JSONB`, `published_at TIMESTAMPTZ NOT NULL`, `fetched_at TIMESTAMPTZ NOT NULL DEFAULT now()`.
+  - User state: `is_read BOOLEAN NOT NULL DEFAULT false`, `read_at TIMESTAMPTZ`, `is_saved BOOLEAN NOT NULL DEFAULT false`, `saved_at TIMESTAMPTZ`, `state_updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`.
+  - Provenance/search: `freshrss_id BIGINT`, `search_tsv TSVECTOR GENERATED ALWAYS AS (...) STORED` (GIN indexed over `title`, `content_text`, and `extracted_text`).
   - Constraint: `UNIQUE(feed_id, guid)`.
-  - Indexes: `(is_read, published_at DESC)`, `(feed_id, is_read, published_at DESC)`, `(is_saved, saved_at DESC)` where `is_saved = true`.
+  - Indexes: `(is_read, published_at DESC)`, `(is_read, fetched_at DESC)`, `(state_updated_at DESC)`, `(feed_id, is_read, published_at DESC)`, `(is_saved, saved_at DESC)` where `is_saved = true`, `(canonical_url)`, and GIN index on `linked_urls`.
 - `article_embeddings`:
-  - `article_id BIGINT PK REFERENCES articles(id) ON DELETE CASCADE`, `model TEXT NOT NULL`, `embedding vector(1024) NOT NULL` (dimension tied to configured embedding model; default `emb-qwen3` = 1024, or `emb-nomic-moe` = 768 if chosen after eval; migration parameterizes or stores per-model), `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`.
-  - HNSW index on `embedding vector_cosine_ops`.
+  - `article_id BIGINT NOT NULL REFERENCES articles(id) ON DELETE CASCADE`, `model TEXT NOT NULL`, `dims INT NOT NULL`, `embedding vector NOT NULL`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `PK(article_id, model)`.
+  - Variable-dimension storage with partial expression HNSW indexes per supported dimension (`CREATE INDEX ... USING hnsw ((embedding::vector(1024)) vector_cosine_ops) WHERE dims = 1024`, and the same for `768` and `3584`). This lets `edition cluster-eval` store and compare `emb-qwen3` (1024d) and `emb-nomic-moe` (768d) side-by-side in Postgres and allows switching `EDITION_EMBED_MODEL` via config + `edition recluster` with zero schema surgery.
 - `story_clusters`:
-  - `id BIGSERIAL PK`, `headline TEXT NOT NULL`, `summary TEXT`, `centroid vector(1024)`, `first_published_at TIMESTAMPTZ NOT NULL`, `last_published_at TIMESTAMPTZ NOT NULL`, `article_count INT NOT NULL DEFAULT 0`, `summary_article_count INT NOT NULL DEFAULT 0`, `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ`.
-  - HNSW index on `centroid vector_cosine_ops` + btree on `last_published_at DESC`.
+  - `id BIGSERIAL PK`, `headline TEXT NOT NULL`, `overview_md TEXT`, `overview_html TEXT`, `embedding_model TEXT`, `centroid_dims INT`, `centroid vector`, `first_published_at TIMESTAMPTZ NOT NULL`, `last_published_at TIMESTAMPTZ NOT NULL`, `article_count INT NOT NULL DEFAULT 0`, `distinct_feed_count INT NOT NULL DEFAULT 0`, `overview_article_count INT NOT NULL DEFAULT 0`, `overview_updated_at TIMESTAMPTZ`, `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ`.
+  - Partial expression HNSW indexes on `(centroid::vector(N)) vector_cosine_ops` for `centroid_dims IN (768, 1024, 3584)` + btree on `last_published_at DESC`.
 - `story_cluster_articles`:
   - `cluster_id BIGINT NOT NULL REFERENCES story_clusters(id) ON DELETE CASCADE`, `article_id BIGINT UNIQUE NOT NULL REFERENCES articles(id) ON DELETE CASCADE`, `match_score REAL`, `added_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `PK(cluster_id, article_id)`.
 - `topics`:
-  - `id BIGSERIAL PK`, `slug TEXT UNIQUE NOT NULL`, `name TEXT NOT NULL`, `description TEXT NOT NULL`, `centroid vector(1024)`, `status TEXT NOT NULL DEFAULT 'active'` (`active` | `archived`), `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ`.
+  - `id BIGSERIAL PK`, `slug TEXT UNIQUE NOT NULL`, `name TEXT NOT NULL`, `description TEXT NOT NULL`, `embedding_model TEXT`, `centroid_dims INT`, `centroid vector`, `status TEXT NOT NULL DEFAULT 'active'` (`active` | `archived`), `created_at TIMESTAMPTZ`, `updated_at TIMESTAMPTZ`.
 - `article_topics`:
   - `article_id BIGINT NOT NULL REFERENCES articles(id) ON DELETE CASCADE`, `topic_id BIGINT NOT NULL REFERENCES topics(id) ON DELETE CASCADE`, `confidence REAL NOT NULL`, `assigned_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `PK(article_id, topic_id)`.
   - Index on `(topic_id, article_id)`.
@@ -258,22 +287,32 @@ One Go binary with embedded Vite/React assets (`go:embed`) and subcommands:
 
 ## 8. Two-Layer Clustering and Ranking Pipeline
 
-### 8.1 Stage 1: Article Embedding
-- Input text: `title + "\n" + first 1,500 characters of stripped content_text` (plus feed title prefix only if title is short/ambiguous? Keep plain `title + content_text` so identical stories across different publications embed tightly together!).
-- Batched calls (e.g., 32 articles per request) to `POST /v1/embeddings` using `EDITION_EMBED_MODEL` (default `emb-qwen3`, 1024d; benchmarked against `emb-nomic-moe` during `cluster-eval`).
+### 8.1 Stage 1: Link Hydration and Article Embedding
+- **URL canonicalization and link extraction (on ingest):** Strip tracking parameters (`utm_*`, `fbclid`, `gclid`, `ref`, etc., following Miniflux's Apache-2.0 URL-cleaning patterns) to populate `canonical_url` and extract outbound external links from HTML anchors into `linked_urls` (ignoring self-links, social-share buttons, and image assets).
+- **Readability hydration for short/link-only items:** When a newly ingested or recent-window article has fewer than ~400 characters of `content_text` (common for Techmeme, Daring Fireball, excerpt-only feeds, and future WhatsApp/social link posts), enqueue a hydration job before embedding:
+  - Target URL: for linkblog posts whose `url` points back to the aggregator/blog while `linked_urls` carries a primary external article link (e.g., Techmeme), hydrate the primary linked URL; otherwise hydrate `url`.
+  - Fetch through the SSRF-safe HTTP client with short timeouts (10s), sane size cap (e.g. 5 MB), and polite User-Agent; extract clean content with `codeberg.org/readeck/go-readability/v2` and sanitize via `bluemonday` into `extracted_html` / `extracted_text`.
+  - Graceful fallback: on HTTP 401/403/429, paywall shells, timeouts, or non-HTML responses, mark `extraction_status = 'failed'` and proceed immediately with feed `content_text` without blocking embedding or clustering.
+- **Embedding:** Combine `title + "\n" + first 1,500 characters of best available text` (preferring `content_text` when substantive, supplemented by `extracted_text` when `content_text` is short) -> batched calls (up to 32 articles/call) to `POST /v1/embeddings` using `EDITION_EMBED_MODEL` (default `emb-qwen3`, 1024d; benchmarked against `emb-nomic-moe` during `cluster-eval`).
 
-### 8.2 Stage 2: Layer 1 (Tight Story Clustering)
+### 8.2 Stage 2: Layer 1 (Tight Story Clustering and Neutral Overview Articles)
 - Triggered for each newly embedded article:
-  1. **Candidate retrieval (`pgvector`):** Find top 5 nearest existing `story_clusters` (by centroid) and recent standalone articles published within `±72 hours` of `published_at` with cosine similarity >= `0.72` (configurable).
-  2. **Decision call (`POST /v1/systemone`):** If candidates exist, pack the new article (title + 400-char excerpt) and all candidate summaries/titles into one shared `state` string, and evaluate one boolean/`noul` question per candidate in a single API call:
+  1. **Candidate retrieval (URL overlap + `pgvector`):** Find candidate recent `story_clusters` and standalone articles within `±72 hours` from two sources combined:
+     - **Direct link match:** Any recent item sharing the same `canonical_url` or intersecting `linked_urls` (immediately links Techmeme, Daring Fireball, and future social/WhatsApp link drops pointing at the same source story).
+     - **Vector match:** Top 5 nearest existing `story_clusters` (by centroid) and recent standalone articles with cosine similarity >= `0.72` (configurable).
+  2. **Decision call (`POST /v1/systemone`):** If candidates exist, pack the new article (title + 400-char best excerpt + linked URL domain) and all candidate summaries/titles into one shared `state` string, and evaluate one boolean/`noul` question per candidate in a single API call:
      - *"Does the new article cover the exact same specific news event, announcement, product launch, paper, or recurring deal roundup as Candidate N? Answer yes only if a reader who read Candidate N would treat the new article as another take on the same item, not merely the same broad industry."*
   3. **Attachment:** Select the highest-scoring candidate passing threshold (default `>= 0.70`, tuned via `cluster-eval`).
-     - Match on existing cluster -> insert into `story_cluster_articles`, update normalized centroid and `last_published_at`.
-     - Match on standalone article -> create a new `story_cluster` containing both articles (initial headline = earliest/cleanest title until synthesis completes).
+     - Match on existing cluster -> insert into `story_cluster_articles`, update normalized centroid, `article_count`, `distinct_feed_count`, and `last_published_at`.
+     - Match on standalone article -> create a new `story_cluster` containing both articles (initial headline = earliest/cleanest title until the overview finishes).
      - No match -> article stays standalone.
-  4. **Synthesis (`POST /v1/responses` with `deepseek-4.1-flash-background`):**
-     - Enqueued when a cluster reaches 2 articles, and re-enqueued only when `article_count >= summary_article_count + 3` (or doubles), preventing runaway LLM calls on noisy clusters.
-     - Prompt asks for JSON `{headline, summary}`: a concise neutral headline (<= 90 chars) and a crisp 1-2 sentence synthesis capturing the shared event and any distinct angles across sources.
+  4. **Neutral-POV Overview Generation (`POST /v1/responses` with `deepseek-4.1-flash-background`):**
+     - Enqueued when a cluster reaches 2 articles, and refreshed when `article_count >= overview_article_count + 2` (up to a cap, e.g. re-synthesize when size hits 2, 4, 7, 12, preventing runaway regeneration on 16-post deal floods).
+     - Input includes each source's feed name, publication time, headline, URL, and substantive excerpt (up to ~1,500 chars per source, prioritizing `content_text` + `extracted_text`).
+     - Prompt instructs `deepseek-4.1-flash-background` to return JSON `{headline, overview_md}`:
+       - `headline`: concise, factual, neutral headline (<= 90 chars).
+       - `overview_md`: a high-quality, neutral point-of-view briefing (2-4 short paragraphs or a lead paragraph plus concise "How coverage differs" bullets) that establishes the verified core facts, explicitly contrasts where sources differ in angle, emphasis, evidence, or claims, avoids filler and hype, and links inline to each cited source by name.
+     - Rendered from Markdown to sanitized HTML (`overview_html`) on write so expanding a cluster displays instantaneously.
 
 ### 8.3 Stage 3: Layer 2 (Auto-Discovered High-Level Topic Feeds)
 - **Topic Discovery / Maintenance** (runs after initial recent-window import, and periodically every 24h or when >= 150 unassigned/new articles accumulate):
@@ -300,18 +339,20 @@ One Go binary with embedded Vite/React assets (`go:embed`) and subcommands:
     - `embed_score = pos_sim - neg_sim`.
   - **Combined affinity:** `affinity = 0.55 * topic_score + 0.45 * embed_score` (capped to `[-1, 1]`), overridden strongly when the article/cluster itself has an explicit vote (`+1.0` or `-1.0`).
   - **Dim rule:** `is_dimmed = true` if explicit vote == `-1` OR `affinity <= -0.35` (conservative threshold so items only auto-dim after clear negative signal on a topic or tight cluster neighborhood).
-  - **Final Ranked sort score:**
-    `rank_score = 2.0 * affinity + 1.0 * exp(-age_hours / 36.0) + 0.15 * ln(cluster_article_count)`
-    - Non-dimmed items sort above dimmed items in **Ranked** mode.
-    - When no feedback exists yet (day 1), `affinity = 0`, so Ranked smoothly degrades to freshness + mild lift for multi-source stories.
+  - **Final Ranked sort score (Attention Firewall):**
+    `rank_score = 2.0 * affinity + 1.0 * exp(-age_hours / 36.0) + 0.35 * ln(max(distinct_feed_count, 1))`
+    - Corroboration across **distinct feeds/sources** lifts important multi-source stories (preventing one noisy feed from inflating its own score).
+    - Non-dimmed items always sort above dimmed items in **Ranked** mode, so even a 4-feed Black Friday deal cluster stays dimmed at the bottom once Jesse downvotes deals.
+    - When no feedback exists yet (day 1), `affinity = 0`, so Ranked smoothly surfaces corroborated breaking stories blended with recency.
   - Recomputing `article_scores` across recent/unread articles (~5k-15k rows) runs in-process in milliseconds whenever Jesse clicks `+`/`-`, so rankings update immediately on the next view refresh (and the clicked item updates optimistically in the UI right away).
 
-### 8.5 Early Clustering Experiment (`edition cluster-eval`)
-Per Jesse's request to use his FreshRSS archive for clustering experiments:
-- Right after FreshRSS import + LunaRoute client are working, run `edition cluster-eval --days 7` (~970 real posts) comparing:
+### 8.5 Build Sequencing and Early Clustering Experiment (`edition cluster-eval`)
+Per Jesse's request to start by importing his feeds and use his FreshRSS archive for clustering experiments:
+- **Milestone 1 (Import + Experiment):** Build the Postgres/`pgvector` schema, FreshRSS SQLite importer (`edition import-freshrss`), LunaRoute client, readability hydration, and `edition cluster-eval`. Copy a read-only snapshot of Jesse's FreshRSS DB from `fsck.com`, import all 99 feeds and 427k entries, and run `edition cluster-eval --days 7` (~970 real posts) comparing:
   - Decision models: `pplx-decider-v1.3` vs `djev` vs `clairic-flash`
-  - Embedding models: `emb-qwen3` vs `emb-nomic-moe`
-- Output a self-contained HTML report (served/inspected locally) showing resulting story clusters, auto-discovered topics, agreement rate, latency, and rate-limit behavior so Jesse can inspect real results on his own feeds and pick the winning default model and thresholds.
+  - Embedding models: `emb-qwen3` (1024d) vs `emb-nomic-moe` (768d)
+  - Output a self-contained HTML inspection report showing side-by-side story clusters, sample neutral-POV overviews, auto-discovered topics, agreement rate, latency, and rate-limit behavior.
+- **Checkpoint behavior (our call):** Share the Milestone 1 report with Jesse so he can inspect real clusters on his own feeds and adjust default model/threshold picks if he wants, while continuing cleanly into Milestones 2 and 3 (feed poller, live background clustering/overview workers, JSON API, and Layout A desktop/mobile SPA) using defaults (`emb-qwen3`, `pplx-decider-v1.3`, `deepseek-4.1-flash-background`) that remain runtime-configurable via env vars. Automated test suites run fully offline against synthetic fixtures and local Postgres without requiring `fsck.com` or live LunaRoute credentials.
 
 ## 9. Feed Fetching, FreshRSS Importer, and API Surface
 
@@ -336,7 +377,7 @@ Per Jesse's request to use his FreshRSS archive for clustering experiments:
 
 ### 9.3 HTTP JSON API (Summary)
 - `GET /api/sidebar`: unread counts for All Unread, Saved, active Topics (with user feedback state), and Feeds (grouped by category, with error status).
-- `GET /api/stream`: unified stream endpoint parameterized by `scope` (`all` | `topic` | `feed` | `saved`), `id`, `sort` (`ranked` | `chrono`), `filter` (`unread` | `all`), `q` (search query), `cursor`, `limit`. Returns normalized stream items (`kind: "cluster" | "article"`), each carrying headline, summary/snippet, member articles (for clusters), topics, read/saved flags, feedback state, `is_dimmed`, and rank metadata.
+- `GET /api/stream`: unified stream endpoint parameterized by `scope` (`all` | `topic` | `feed` | `saved`), `id`, `sort` (`ranked` | `chrono`), `filter` (`unread` | `all`), `q` (search query), `cursor`, `limit`. Returns normalized stream items (`kind: "cluster" | "article"`), each carrying headline, `overview_html` (for clusters) or snippet (for standalone posts), member articles (for clusters), topics, read/saved flags, feedback state, `is_dimmed`, and rank metadata.
 - `GET /api/articles/:id`: full sanitized HTML body and metadata (also included or prefetched for next few items so `j`/`k` expand has zero latency).
 - `POST /api/articles/:id/read` / `POST /api/clusters/:id/read`: `{is_read: bool}` (updates underlying articles, returns updated unread deltas).
 - `POST /api/stream/mark-all-read`: `{scope, id, before_timestamp}` (returns affected article IDs for client-side Undo).
@@ -344,6 +385,13 @@ Per Jesse's request to use his FreshRSS archive for clustering experiments:
 - `POST /api/feedback`: `{target_type: "article"|"cluster"|"topic", target_id, value: -1|0|1}` (0 removes vote; immediately recomputes affected scores and returns updated `is_dimmed`).
 - `GET /api/feeds`, `POST /api/feeds/discover`, `POST /api/feeds`, `PATCH /api/feeds/:id`, `DELETE /api/feeds/:id`, `POST /api/feeds/opml`, `GET /api/feeds/opml`.
 - `GET /api/health`: DB connectivity, poller status, queue depth, last cluster run.
+
+### 9.4 Future Feed-Reader Protocol Readiness (Deferred Past v1)
+To keep adding Google Reader API (`/api/greader.php/*`) and Fever API (`/api/fever.php`) straightforward later without bloating v1:
+1. **Service-layer boundary:** All read/save/feed/stream operations live in `internal/service` rather than HTTP handlers, so future protocol endpoints are thin adapters.
+2. **Sync-friendly IDs and timestamps:** Both `articles.id` and `story_clusters.id` are monotonic `BIGSERIAL` (`int64`, matching GReader 64-bit hex IDs and Fever integer IDs); `articles.fetched_at` supports GReader `crawlTimeMsec` (immune to backdated `published_at`), and `articles.state_updated_at` enables cheap incremental sync deltas.
+3. **Route-scoped auth middleware:** Edition's cookie auth attaches only to Edition's web and `/api/*` routes, leaving protocol routes free to mount `ClientLogin` token auth or Fever MD5 API-key auth.
+4. **Raw categories preserved alongside Topics:** Imported categories remain attached to feeds for classic folder views, while stable `topics` and `story_clusters` IDs leave the door open to exposing auto-discovered Topics as virtual feeds (containing synthesized cluster overview articles) in GReader/Fever clients later.
 
 ## 10. Deployment, Configuration, and Security
 
@@ -378,7 +426,9 @@ Per Jesse's request to use his FreshRSS archive for clustering experiments:
 - Deployment: Docker Compose on `magic-kingdom` (`0.0.0.0` for Tailscale access).
 - Architecture: Approach 1 (Go backend + Postgres `pgvector` + embedded React/TypeScript SPA).
 - UI layout: Layout A (Google Reader 2-pane list with inline expand on desktop; mobile list with quick topic switching and swipe triage; clean, light, fast feel).
-- Clustering model: Two layers (tight story clusters + auto-discovered high-level topic feeds in the sidebar; reading/marking read anywhere marks read everywhere).
+- Clustering model: Two layers (tight story clusters with high-quality neutral-POV overview articles highlighting coverage differences + auto-discovered high-level topic feeds in the sidebar; reading/marking read anywhere marks read everywhere).
+- Attention firewall and link hydration: Readability fetching for short/link-only posts (drawing on permissively licensed Go engines/libraries such as `codeberg.org/readeck/go-readability/v2` and Miniflux's Apache-2.0 scraping/URL-cleaning patterns), canonical `linked_urls` extraction, source `kind` extensibility for future social/WhatsApp link drops, and distinct-source corroboration in ranking.
+- Future protocol readiness: Keep schema and service boundaries ready for adding Google Reader / Fever APIs (and exposing Topics as virtual feeds) after v1.
 - Interest signals and ordering: Per-post and per-cluster (plus topic) "into this / not into this" feedback; Ranked default with Chronological toggle on every stream; soft demote (dimmed items stay unread and remain visible dimmed in chronological views).
 - Scope: Saving/starring in v1; sharing deferred; add feeds from the web; full FreshRSS back-import from `fsck.com` starting early and used for clustering experiments.
 - AI stack: LunaRoute (`emb-qwen3` / `emb-nomic-moe` / `emb-granite` / `emb-nomic-code` embeddings; `pplx-decider-v1.3` / `djev` / `clairic-flash` decision models; `deepseek-4.1-flash-background` full LLM).
@@ -390,6 +440,9 @@ Per Jesse's request to use his FreshRSS archive for clustering experiments:
 - **Auth:** Optional single-user password via `EDITION_PASSWORD` (zero login friction on private Tailscale when unset, ready for public Docker installs when set).
 - **SSRF protection & HTML sanitization:** Block private IPs on feed fetch by default and sanitize all feed HTML server-side via `bluemonday`.
 - **FreshRSS migration cadence:** One-time (idempotent/repeatable) import from a safe snapshot of `fsck.com`, after which Edition polls the 99 feeds directly.
+- **Dimension-flexible vector storage:** `article_embeddings` keys by `(article_id, model)` with untyped `vector` + partial expression HNSW indexes for 768/1024/3584 dims so `cluster-eval` can compare `emb-qwen3` and `emb-nomic-moe` side-by-side and model switching never requires schema changes.
+- **Milestone 1 experiment flow:** Build and run the FreshRSS import + 7-day `cluster-eval` report first so Jesse sees real clusters early, while keeping the rest of the build non-blocking using runtime-configurable defaults (`emb-qwen3`, `pplx-decider-v1.3`, `deepseek-4.1-flash-background`).
+- **Readability/scraper licensing:** Use MIT/BSD-3-Clause Go libraries (`go-readability/v2`, `gofeed`, `bluemonday`) and borrow URL-cleaning/scraping patterns from Apache-2.0 Miniflux (`miniflux/v2`), avoiding FreshRSS's AGPL-3.0 code.
 
 ### Left to the Builder
 - Exact Go packages, migration tool (e.g., `golang-migrate` or embedded numbered SQL), and React state/styling libraries (e.g., TanStack Query + Tailwind).
