@@ -134,3 +134,29 @@ func TestExtractLinkedURLs(t *testing.T) {
 		}
 	})
 }
+
+func TestSafeHTTPURL(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "keeps https", raw: "https://example.com/story", want: "https://example.com/story"},
+		{name: "keeps http", raw: "http://example.com/feed.xml", want: "http://example.com/feed.xml"},
+		{name: "trims surrounding whitespace", raw: "  https://example.com/story  ", want: "https://example.com/story"},
+		{name: "accepts an uppercase scheme", raw: "HTTPS://example.com/story", want: "HTTPS://example.com/story"},
+		{name: "rejects javascript", raw: "javascript:alert(1)", want: ""},
+		{name: "rejects data", raw: "data:text/html;base64,PHNjcmlwdD48L3NjcmlwdD4=", want: ""},
+		{name: "rejects ftp", raw: "ftp://example.com/feed", want: ""},
+		{name: "rejects a missing host", raw: "https:///story", want: ""},
+		{name: "rejects a relative path", raw: "/story", want: ""},
+		{name: "rejects blank input", raw: "   ", want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SafeHTTPURL(tc.raw); got != tc.want {
+				t.Errorf("SafeHTTPURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}

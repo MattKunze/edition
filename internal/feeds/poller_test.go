@@ -542,3 +542,128 @@ func TestPollerRunCancelledContext(t *testing.T) {
 		t.Fatal("Run did not return within 5s of context cancellation")
 	}
 }
+
+// TestPollerRejectsUnsafeArticleURLs proves a feed item whose link uses a
+// script or data scheme is never stored as the article URL.
+func TestPollerRejectsUnsafeArticleURLs(t *testing.T) {
+	pool := db.NewTestPool(t)
+	ctx := context.Background()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Unsafe Links</title>
+    <link>http://%s</link>
+    <description>fixture</description>
+    <item>
+      <title>Script link</title>
+      <link>javascript:alert(1)</link>
+      <guid>script-link</guid>
+      <description><![CDATA[<p>%s</p>]]></description>
+    </item>
+    <item>
+      <title>Data link</title>
+      <link>data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==</link>
+      <guid>data-link</guid>
+      <description><![CDATA[<p>%s</p>]]></description>
+    </item>
+  </channel>
+</rss>
+`, r.Host, strings.Repeat("Readable prose. ", 40), strings.Repeat("Readable prose. ", 40))
+	}))
+	defer srv.Close()
+
+	var feedID int64
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES ($1, 'Unsafe Links') RETURNING id`,
+		srv.URL+"/feed",
+	).Scan(&feedID); err != nil {
+		t.Fatalf("insert feed: %v", err)
+	}
+
+	poller := NewPoller(pool, srv.Client(), &pollerTestEnqueuer{}, 1)
+	if err := poller.PollFeedNow(ctx, feedID); err != nil {
+		t.Fatalf("PollFeedNow: %v", err)
+	}
+
+	articles := pollerTestLoadArticles(t, pool, feedID)
+	if len(articles) != 2 {
+		t.Fatalf("article count = %d, want 2", len(articles))
+	}
+	for _, article := range articles {
+		lowerURL := strings.ToLower(article.url)
+		if strings.HasPrefix(lowerURL, "javascript:") || strings.HasPrefix(lowerURL, "data:") {
+			t.Errorf("article %q stored unsafe url %q", article.guid, article.url)
+		}
+		if !strings.HasPrefix(lowerURL, "http://") && !strings.HasPrefix(lowerURL, "https://") {
+			t.Errorf("article %q url = %q, want an http(s) fallback or empty", article.guid, article.url)
+		}
+		if article.canonicalURL != "" && !strings.HasPrefix(strings.ToLower(article.canonicalURL), "http") {
+			t.Errorf("article %q canonical_url = %q, want empty or http(s)", article.guid, article.canonicalURL)
+		}
+	}
+}
+
+// TestPollerPreservesCustomFeedTitle proves a successful poll only auto-titles
+// feeds that still carry their URL fallback title.
+func TestPollerPreservesCustomFeedTitle(t *testing.T) {
+	pool := db.NewTestPool(t)
+	ctx := context.Background()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Publisher Original Name</title>
+    <link>http://%s</link>
+    <description>fixture</description>
+    <item>
+      <title>Title story</title>
+      <link>http://%s/title-story</link>
+      <guid>title-guid</guid>
+      <description><![CDATA[<p>Short teaser.</p>]]></description>
+    </item>
+  </channel>
+</rss>
+`, r.Host, r.Host)
+	}))
+	defer srv.Close()
+
+	var customFeedID, defaultFeedID int64
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES ($1, 'My Custom Feed Name') RETURNING id`,
+		srv.URL+"/custom",
+	).Scan(&customFeedID); err != nil {
+		t.Fatalf("insert custom-titled feed: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES ($1, $1) RETURNING id`,
+		srv.URL+"/default",
+	).Scan(&defaultFeedID); err != nil {
+		t.Fatalf("insert default-titled feed: %v", err)
+	}
+
+	poller := NewPoller(pool, srv.Client(), &pollerTestEnqueuer{}, 1)
+	for _, feedID := range []int64{customFeedID, defaultFeedID} {
+		if err := poller.PollFeedNow(ctx, feedID); err != nil {
+			t.Fatalf("PollFeedNow(%d): %v", feedID, err)
+		}
+	}
+
+	var customTitle, defaultTitle string
+	if err := pool.QueryRow(ctx, `SELECT title FROM feeds WHERE id = $1`, customFeedID).Scan(&customTitle); err != nil {
+		t.Fatalf("read custom feed title: %v", err)
+	}
+	if customTitle != "My Custom Feed Name" {
+		t.Errorf("custom feed title = %q, want %q", customTitle, "My Custom Feed Name")
+	}
+	if err := pool.QueryRow(ctx, `SELECT title FROM feeds WHERE id = $1`, defaultFeedID).Scan(&defaultTitle); err != nil {
+		t.Fatalf("read default feed title: %v", err)
+	}
+	if defaultTitle != "Publisher Original Name" {
+		t.Errorf("default feed title = %q, want %q", defaultTitle, "Publisher Original Name")
+	}
+}

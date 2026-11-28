@@ -503,3 +503,157 @@ func TestRunWorkersProcessAllAndStopOnCancel(t *testing.T) {
 		t.Fatalf("done jobs = %d, want %d", doneRows, jobCount)
 	}
 }
+
+// TestRecoverStaleRunningResetsStrandedJobs proves a job stranded in
+// 'running' by a crash returns to the queue, while finished jobs stay put.
+func TestRecoverStaleRunningResetsStrandedJobs(t *testing.T) {
+	pool := db.NewTestPool(t)
+	q := NewQueue(pool)
+	ctx := testContext(t)
+
+	for _, label := range []string{"stranded", "done", "failed"} {
+		mustEnqueue(t, q, ctx, KindHydrate, "recover-"+label, queueTestPayload{Label: label})
+	}
+	if _, err := pool.Exec(ctx, `
+		UPDATE jobs SET status = 'running', run_after = now() + interval '1 hour'
+		WHERE dedupe_key = 'recover-stranded'`); err != nil {
+		t.Fatalf("mark job running: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET status = 'done' WHERE dedupe_key = 'recover-done'`); err != nil {
+		t.Fatalf("mark job done: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE jobs SET status = 'failed' WHERE dedupe_key = 'recover-failed'`); err != nil {
+		t.Fatalf("mark job failed: %v", err)
+	}
+
+	recovered, err := q.RecoverStaleRunning(ctx)
+	if err != nil {
+		t.Fatalf("RecoverStaleRunning: %v", err)
+	}
+	if recovered != 1 {
+		t.Fatalf("RecoverStaleRunning = %d, want 1", recovered)
+	}
+
+	var (
+		status   string
+		runnable bool
+	)
+	if err := pool.QueryRow(ctx, `
+		SELECT status, run_after <= now() FROM jobs WHERE dedupe_key = 'recover-stranded'`,
+	).Scan(&status, &runnable); err != nil {
+		t.Fatalf("read recovered job: %v", err)
+	}
+	if status != "pending" {
+		t.Errorf("recovered job status = %q, want pending", status)
+	}
+	if !runnable {
+		t.Error("recovered job run_after is in the future, want it runnable now")
+	}
+
+	for key, want := range map[string]string{"recover-done": "done", "recover-failed": "failed"} {
+		if err := pool.QueryRow(ctx, `SELECT status FROM jobs WHERE dedupe_key = $1`, key).Scan(&status); err != nil {
+			t.Fatalf("read %s job: %v", key, err)
+		}
+		if status != want {
+			t.Errorf("%s job status = %q, want %q", key, status, want)
+		}
+	}
+}
+
+// TestRunRecoversAfterTransientInfrastructureError proves one failed claim or
+// status write backs off instead of permanently stopping the queue.
+func TestRunRecoversAfterTransientInfrastructureError(t *testing.T) {
+	pool := db.NewTestPool(t)
+	q := NewQueue(pool)
+	ctx := testContext(t)
+
+	const jobCount = 2
+	for i := 0; i < jobCount; i++ {
+		mustEnqueue(t, q, ctx, KindHydrate, "", queueTestPayload{
+			Label: fmt.Sprintf("survive-%d", i),
+			Value: i,
+		})
+	}
+
+	// Fail exactly one UPDATE on jobs, the mark-running step of the first
+	// claim, then allow every later write. A sequence survives the aborted
+	// transaction, unlike a table row.
+	statements := []string{
+		`CREATE SEQUENCE fail_once_seq`,
+		`CREATE FUNCTION fail_once_jobs_update() RETURNS trigger AS $$
+		BEGIN
+			IF nextval('fail_once_seq') = 1 THEN
+				RAISE EXCEPTION 'simulated transient database failure';
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql`,
+		`CREATE TRIGGER fail_once_jobs_update BEFORE UPDATE ON jobs
+		 FOR EACH ROW EXECUTE FUNCTION fail_once_jobs_update()`,
+	}
+	for _, statement := range statements {
+		if _, err := pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("install transient failure trigger: %v\nSQL: %s", err, statement)
+		}
+	}
+
+	var (
+		mu      sync.Mutex
+		handled = make(map[string]int, jobCount)
+	)
+	done := make(chan string, jobCount)
+	q.Register(KindHydrate, func(ctx context.Context, payload []byte) error {
+		var p queueTestPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return fmt.Errorf("unmarshal handler payload: %w", err)
+		}
+		mu.Lock()
+		handled[p.Label]++
+		mu.Unlock()
+		done <- p.Label
+		return nil
+	})
+
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	runErr := make(chan error, 1)
+	go func() {
+		runErr <- q.Run(runCtx, 1)
+	}()
+
+	timeout := time.After(30 * time.Second)
+	for i := 0; i < jobCount; i++ {
+		select {
+		case <-done:
+		case <-timeout:
+			t.Fatalf("only %d of %d jobs ran after the transient error", i, jobCount)
+		}
+	}
+	stop()
+
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("Run returned error after a transient infrastructure error: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after context cancellation")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for i := 0; i < jobCount; i++ {
+		label := fmt.Sprintf("survive-%d", i)
+		if handled[label] != 1 {
+			t.Errorf("handler ran %q %d times, want 1", label, handled[label])
+		}
+	}
+
+	var doneRows int64
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE status = 'done'`).Scan(&doneRows); err != nil {
+		t.Fatalf("count done jobs: %v", err)
+	}
+	if doneRows != jobCount {
+		t.Errorf("done jobs = %d, want %d", doneRows, jobCount)
+	}
+}

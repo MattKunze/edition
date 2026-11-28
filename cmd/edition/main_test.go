@@ -745,6 +745,188 @@ func TestLoginCookieSecureFlag(t *testing.T) {
 	}
 }
 
+// TestAppRunsHydrateJobsWithoutAI proves a server with no LunaRoute key still
+// drains hydrate jobs, skips the follow-up embed enqueue, and treats stray AI
+// jobs as clean no-ops.
+func TestAppRunsHydrateJobsWithoutAI(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	pool := db.NewTestPool(t)
+	site := newFixtureSite(t)
+
+	cfg := testConfig()
+	cfg.LunaRouteAPIKey = ""
+	cfg.Addr = "127.0.0.1:0"
+
+	application, err := app.New(ctx, cfg,
+		app.WithPool(pool),
+		app.WithHTTPClient(site.server.Client()),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+
+	var feedID int64
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO feeds (kind, url, title, paused)
+		VALUES ('rss', $1, 'Hydrate Feed', true)
+		RETURNING id`, site.alphaFeedURL()).Scan(&feedID); err != nil {
+		t.Fatalf("insert feed: %v", err)
+	}
+
+	var articleID int64
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO articles (feed_id, guid, url, title, content_text, published_at)
+		VALUES ($1, 'hydrate-guid', $2, 'Hydrate me', 'tiny teaser', now())
+		RETURNING id`, feedID, site.base+"/story/planet-agi7").Scan(&articleID); err != nil {
+		t.Fatalf("insert article: %v", err)
+	}
+
+	payload := map[string]int64{"article_id": articleID}
+	if err := application.Queue.Enqueue(ctx, jobs.KindHydrate, "", payload); err != nil {
+		t.Fatalf("enqueue hydrate job: %v", err)
+	}
+	// AI job kinds must be skipped cleanly when no key is configured, not
+	// retried until they dead-letter.
+	if err := application.Queue.Enqueue(ctx, jobs.KindTopicAssign, "", payload); err != nil {
+		t.Fatalf("enqueue topic assign job: %v", err)
+	}
+
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	runErr := make(chan error, 1)
+	go func() {
+		runErr <- application.RunServer(runCtx)
+	}()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var open int
+		if err := pool.QueryRow(ctx,
+			`SELECT count(*) FROM jobs WHERE status <> 'done'`).Scan(&open); err != nil {
+			t.Fatalf("count open jobs: %v", err)
+		}
+		if open == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			rows, queryErr := pool.Query(ctx,
+				`SELECT kind, status, attempts, COALESCE(last_error, '') FROM jobs ORDER BY id`)
+			if queryErr == nil {
+				defer rows.Close()
+				for rows.Next() {
+					var kind, status, lastError string
+					var attempts int
+					if err := rows.Scan(&kind, &status, &attempts, &lastError); err == nil {
+						t.Logf("job kind=%s status=%s attempts=%d last_error=%q", kind, status, attempts, lastError)
+					}
+				}
+			}
+			t.Fatalf("%d background jobs did not finish without a LunaRoute key", open)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	stop()
+
+	select {
+	case err := <-runErr:
+		if err != nil {
+			t.Fatalf("RunServer returned %v after cancellation", err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("RunServer did not return after cancellation")
+	}
+
+	var extractionStatus, extractedText string
+	if err := pool.QueryRow(ctx, `
+		SELECT extraction_status, COALESCE(extracted_text, '')
+		FROM articles WHERE id = $1`, articleID).Scan(&extractionStatus, &extractedText); err != nil {
+		t.Fatalf("read hydrated article: %v", err)
+	}
+	if extractionStatus != "ok" || extractedText == "" {
+		t.Errorf("hydrated article status = %q extracted_text length = %d, want ok with text",
+			extractionStatus, len(extractedText))
+	}
+
+	var embedJobs int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = $1`, jobs.KindEmbed).Scan(&embedJobs); err != nil {
+		t.Fatalf("count embed jobs: %v", err)
+	}
+	if embedJobs != 0 {
+		t.Errorf("embed jobs enqueued without AI configured = %d, want 0", embedJobs)
+	}
+
+	var topicAttempts int
+	if err := pool.QueryRow(ctx, `
+		SELECT attempts FROM jobs WHERE kind = $1`, jobs.KindTopicAssign).Scan(&topicAttempts); err != nil {
+		t.Fatalf("read topic assign job: %v", err)
+	}
+	if topicAttempts != 0 {
+		t.Errorf("AI job attempts without AI configured = %d, want a clean no-op", topicAttempts)
+	}
+}
+
+// TestReclusterReembedsArticlesMissingConfiguredModel proves recluster keys its
+// embedding check on the configured model instead of any model.
+func TestReclusterReembedsArticlesMissingConfiguredModel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	pool := db.NewTestPool(t)
+	t.Setenv("DATABASE_URL", schemaDSN(t, ctx, pool))
+	t.Setenv("EDITION_EMBED_MODEL", "emb-qwen3")
+	t.Setenv("LUNAROUTE_API_KEY", "")
+
+	var feedID int64
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO feeds (kind, url, title)
+		VALUES ('rss', 'https://example.com/feed.xml', 'Recluster Feed')
+		RETURNING id`).Scan(&feedID); err != nil {
+		t.Fatalf("insert feed: %v", err)
+	}
+	var articleID int64
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO articles (feed_id, guid, url, title, published_at)
+		VALUES ($1, 'recluster-guid', 'https://example.com/story', 'Recluster story', now())
+		RETURNING id`, feedID).Scan(&articleID); err != nil {
+		t.Fatalf("insert article: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO article_embeddings (article_id, model, dims, embedding)
+		VALUES ($1, 'emb-nomic-moe', 3, '[1,2,3]')`, articleID); err != nil {
+		t.Fatalf("insert embedding: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"recluster", "--days", "30"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI recluster = %d, want 0; stderr = %s", code, stderr.String())
+	}
+
+	rows, err := pool.Query(ctx, `SELECT kind FROM jobs ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query jobs: %v", err)
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var kind string
+		if err := rows.Scan(&kind); err != nil {
+			t.Fatalf("scan job kind: %v", err)
+		}
+		counts[kind]++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate jobs: %v", err)
+	}
+	if counts[jobs.KindEmbed] != 1 {
+		t.Errorf("embed jobs = %d, want 1 for an article embedded only for another model", counts[jobs.KindEmbed])
+	}
+	if counts[jobs.KindStoryCluster] != 0 {
+		t.Errorf("story_cluster jobs = %d, want 0 for an article missing the configured embedding", counts[jobs.KindStoryCluster])
+	}
+}
+
 func insertFeed(t *testing.T, ctx context.Context, pool *pgxpool.Pool, rawURL, title string) int64 {
 	t.Helper()
 

@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"sort"
@@ -316,42 +317,31 @@ func runRecluster(args []string, stdout, stderr io.Writer) int {
 	if !*topicsOnly {
 		rows, err := pool.Query(ctx, `
 			SELECT a.id,
-			       EXISTS (SELECT 1 FROM article_embeddings e WHERE e.article_id = a.id)
+			       EXISTS (
+			           SELECT 1 FROM article_embeddings e
+			           WHERE e.article_id = a.id AND e.model = $2
+			       )
 			FROM articles a
 			WHERE a.published_at >= now() - ($1::int * interval '1 day')
-			ORDER BY a.id`, *days)
+			ORDER BY a.id`, *days, cfg.EmbedModel)
 		if err != nil {
 			fmt.Fprintf(stderr, "edition recluster: query recent articles: %v\n", err)
 			return 1
 		}
+
+		type reclusterArticle struct {
+			id       int64
+			embedded bool
+		}
+		articles := make([]reclusterArticle, 0)
 		for rows.Next() {
-			var articleID int64
-			var embedded bool
-			if err := rows.Scan(&articleID, &embedded); err != nil {
+			var article reclusterArticle
+			if err := rows.Scan(&article.id, &article.embedded); err != nil {
 				rows.Close()
 				fmt.Fprintf(stderr, "edition recluster: scan recent article: %v\n", err)
 				return 1
 			}
-			payload := map[string]int64{"article_id": articleID}
-			kind := jobs.KindEmbed
-			if embedded {
-				kind = jobs.KindStoryCluster
-				clusterCount++
-			} else {
-				embedCount++
-			}
-			if err := queue.Enqueue(ctx, kind, "", payload); err != nil {
-				rows.Close()
-				fmt.Fprintf(stderr, "edition recluster: enqueue %s for article %d: %v\n", kind, articleID, err)
-				return 1
-			}
-			if embedded {
-				if err := queue.Enqueue(ctx, jobs.KindTopicAssign, "", payload); err != nil {
-					rows.Close()
-					fmt.Fprintf(stderr, "edition recluster: enqueue topic_assign for article %d: %v\n", articleID, err)
-					return 1
-				}
-			}
+			articles = append(articles, article)
 		}
 		if err := rows.Err(); err != nil {
 			rows.Close()
@@ -359,6 +349,29 @@ func runRecluster(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		rows.Close()
+
+		// Enqueue only after the read cursor is closed, so a slow insert never
+		// holds the article scan open.
+		for _, article := range articles {
+			payload := map[string]int64{"article_id": article.id}
+			kind := jobs.KindEmbed
+			if article.embedded {
+				kind = jobs.KindStoryCluster
+				clusterCount++
+			} else {
+				embedCount++
+			}
+			if err := queue.Enqueue(ctx, kind, "", payload); err != nil {
+				fmt.Fprintf(stderr, "edition recluster: enqueue %s for article %d: %v\n", kind, article.id, err)
+				return 1
+			}
+			if article.embedded {
+				if err := queue.Enqueue(ctx, jobs.KindTopicAssign, "", payload); err != nil {
+					fmt.Fprintf(stderr, "edition recluster: enqueue topic_assign for article %d: %v\n", article.id, err)
+					return 1
+				}
+			}
+		}
 	}
 
 	if err := queue.Enqueue(ctx, jobs.KindTopicDiscover, "", map[string]int{"lookback_days": *days}); err != nil {
@@ -379,17 +392,21 @@ func runRecluster(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "edition recluster: %v\n", err)
 			return 1
 		}
+		const drainCap = 100000
 		ran := 0
-		for i := 0; i < 100000; i++ {
-			more, err := application.Queue.RunOnce(ctx)
+		more := true
+		for more && ran < drainCap {
+			more, err = application.Queue.RunOnce(ctx)
 			if err != nil {
 				fmt.Fprintf(stderr, "edition recluster: run queue: %v\n", err)
 				return 1
 			}
-			if !more {
-				break
+			if more {
+				ran++
 			}
-			ran++
+		}
+		if more {
+			slog.Warn("recluster: --run-now drain cap reached with jobs still pending", "cap", drainCap)
 		}
 		fmt.Fprintf(stdout, "Ran %d jobs.\n", ran)
 	}

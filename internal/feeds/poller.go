@@ -149,7 +149,12 @@ func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 		UPDATE feeds
 		SET etag = $2,
 		    last_modified = $3,
-		    title = CASE WHEN $4 <> '' THEN $4 ELSE title END,
+		    title = CASE
+		        WHEN $4 <> ''
+		         AND COALESCE(NULLIF(TRIM(title), ''), url) = url
+		        THEN $4
+		        ELSE title
+		    END,
 		    site_url = CASE WHEN $5 <> '' THEN $5 ELSE site_url END,
 		    poll_interval_sec = $6,
 		    next_poll_at = now() + $7::double precision * interval '1 second',
@@ -270,12 +275,12 @@ func (p *Poller) insertArticle(ctx context.Context, feedID int64, feedURL string
 	}
 	contentHTML, contentText := SanitizeHTML(contentRaw)
 
-	articleURL := item.Link
+	articleURL := SafeHTTPURL(item.Link)
 	if articleURL == "" {
-		articleURL = feedLink
+		articleURL = SafeHTTPURL(feedLink)
 	}
 	if articleURL == "" {
-		articleURL = feedURL
+		articleURL = SafeHTTPURL(feedURL)
 	}
 
 	guid := item.GUID

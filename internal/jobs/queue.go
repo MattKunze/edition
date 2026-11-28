@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -41,6 +42,9 @@ const (
 	// bookkeepingTimeout bounds status writes made after a handler returns, so
 	// a canceled handler context cannot leave a claimed job stuck in 'running'.
 	bookkeepingTimeout = 10 * time.Second
+	// queueErrorBackoff is how long a worker waits after an infrastructure
+	// error before polling again, so a transient database outage does not spin.
+	queueErrorBackoff = time.Second
 )
 
 // Queue is a Postgres-backed job queue. It is safe for concurrent use.
@@ -201,8 +205,10 @@ func (q *Queue) recordFailure(ctx context.Context, id int64, cause error) error 
 	return nil
 }
 
-// Run drains the queue with workers concurrent goroutines. It returns nil when
-// ctx is canceled and returns the first infrastructure error from RunOnce.
+// Run drains the queue with workers concurrent goroutines. Jobs stranded in
+// 'running' by a previous process are released first. A transient
+// infrastructure error backs off that worker instead of stopping the queue,
+// and Run returns nil when ctx is canceled.
 func (q *Queue) Run(ctx context.Context, workers int) error {
 	if workers < 1 {
 		workers = 1
@@ -211,8 +217,13 @@ func (q *Queue) Run(ctx context.Context, workers int) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	if stale, err := q.RecoverStaleRunning(ctx); err != nil {
+		slog.Warn("job queue: recover stale running jobs", "error", err)
+	} else if stale > 0 {
+		slog.Info("job queue: recovered stale running jobs", "count", stale)
+	}
+
 	var wg sync.WaitGroup
-	firstErr := make(chan error, 1)
 	wg.Add(workers)
 	for i := 0; i < workers; i++ {
 		go func() {
@@ -223,12 +234,13 @@ func (q *Queue) Run(ctx context.Context, workers int) error {
 					if ctx.Err() != nil {
 						return
 					}
+					slog.Warn("job queue: infrastructure error", "error", err)
 					select {
-					case firstErr <- err:
-					default:
+					case <-ctx.Done():
+						return
+					case <-time.After(queueErrorBackoff):
 					}
-					cancel()
-					return
+					continue
 				}
 				if ran {
 					continue
@@ -242,13 +254,7 @@ func (q *Queue) Run(ctx context.Context, workers int) error {
 		}()
 	}
 	wg.Wait()
-
-	select {
-	case err := <-firstErr:
-		return err
-	default:
-		return nil
-	}
+	return nil
 }
 
 // PendingCount reports how many jobs are waiting to run.
@@ -258,4 +264,17 @@ func (q *Queue) PendingCount(ctx context.Context) (int64, error) {
 		return 0, fmt.Errorf("count pending jobs: %w", err)
 	}
 	return count, nil
+}
+
+// RecoverStaleRunning resets jobs stranded in 'running' by a crash or kill, so
+// a fresh queue process runs them again. It returns how many rows were reset.
+func (q *Queue) RecoverStaleRunning(ctx context.Context) (int64, error) {
+	tag, err := q.pool.Exec(ctx, `
+		UPDATE jobs
+		SET status = 'pending', run_after = now()
+		WHERE status = 'running'`)
+	if err != nil {
+		return 0, fmt.Errorf("recover stale running jobs: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }

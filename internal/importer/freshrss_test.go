@@ -360,3 +360,25 @@ func TestImportFreshRSSSchemaMappingAndIdempotency(t *testing.T) {
 			qaAfter.Title, qaAfter.IsRead, qaAfter.IsSaved, "Q&A & deals")
 	}
 }
+
+// TestStageRowRejectsUnsafeArticleURLs proves imported entries never carry a
+// script or data link into articles.url.
+func TestStageRowRejectsUnsafeArticleURLs(t *testing.T) {
+	entry := freshRSSEntry{
+		id:     7,
+		guid:   sql.NullString{String: "unsafe", Valid: true},
+		title:  sql.NullString{String: "Unsafe", Valid: true},
+		link:   sql.NullString{String: "javascript:alert(1)", Valid: true},
+		date:   sql.NullInt64{Int64: time.Now().Unix(), Valid: true},
+		feedID: sql.NullInt64{Int64: 1, Valid: true},
+	}
+	row := stageRow(entry, 1, "https://example.com/feed.xml")
+	entryURL := row[2].(string)
+	if entryURL != "https://example.com/feed.xml" {
+		t.Errorf("staged url = %q, want the http feed URL fallback", entryURL)
+	}
+	canonicalURL := row[3].(string)
+	if canonicalURL == "" || !strings.HasPrefix(canonicalURL, "https://") {
+		t.Errorf("staged canonical_url = %q, want the canonical feed URL", canonicalURL)
+	}
+}

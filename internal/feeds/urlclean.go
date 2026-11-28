@@ -90,6 +90,26 @@ func CanonicalizeURL(raw string) string {
 	return out
 }
 
+// SafeHTTPURL returns raw trimmed when it is an absolute http or https URL
+// with a host, and "" otherwise. Only web links are safe to store as an
+// article URL and render into an href attribute.
+func SafeHTTPURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		return trimmed
+	default:
+		return ""
+	}
+}
+
 // ExtractLinkedURLs returns the external article links in an HTML fragment.
 // Hrefs are resolved against articleURL, same-host links, social share intents,
 // and media files are dropped, and the survivors are canonicalized and

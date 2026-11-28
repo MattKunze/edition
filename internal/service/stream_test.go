@@ -799,3 +799,65 @@ func TestStreamCursorAndGetArticle(t *testing.T) {
 		t.Errorf("GetArticle missing error = %v, want ErrNotFound", err)
 	}
 }
+
+// TestStreamListingUsesCompactSnippetsAndFilterAllPagination proves stream
+// rows carry a bounded snippet rather than the whole article body, and that
+// filter=all pagination walks a flat stream in order.
+func TestStreamListingUsesCompactSnippetsAndFilterAllPagination(t *testing.T) {
+	pool := db.NewTestPool(t)
+	ctx := context.Background()
+	svc := service.NewStreamService(pool)
+
+	now := time.Now().UTC()
+	feed := seedFeed(t, pool, "Snippet Feed")
+
+	longText := strings.Repeat("Long article body sentence. ", 300)
+	longArticle := insertID(t, pool, `
+		INSERT INTO articles (feed_id, guid, url, title, content_html, content_text, published_at)
+		VALUES ($1, 'long-guid', 'https://example.com/long', 'Long article', $2, $2, $3)
+		RETURNING id`,
+		feed, longText, now.Add(-time.Hour))
+
+	wantOrder := []int64{longArticle}
+	for i := 0; i < 6; i++ {
+		id := seedArticle(t, pool, feed, articleSpec{
+			Title:       fmt.Sprintf("Short article %d", i),
+			ContentText: fmt.Sprintf("Short body %d.", i),
+			PublishedAt: now.Add(-time.Duration(i+2) * time.Hour),
+		})
+		wantOrder = append(wantOrder, id)
+	}
+
+	page, err := svc.GetStream(ctx, model.StreamQuery{
+		Scope: "feed", ScopeID: feed, Filter: "all", Sort: "chrono",
+	})
+	if err != nil {
+		t.Fatalf("GetStream feed chrono: %v", err)
+	}
+	item := streamItem(t, page, "article", longArticle)
+	if want := longText[:300]; item.Snippet != want {
+		t.Errorf("stream item Snippet = %q, want the first 300 characters of the body", item.Snippet)
+	}
+	if len(item.Snippet) != 300 {
+		t.Errorf("stream item Snippet length = %d, want 300", len(item.Snippet))
+	}
+
+	got := []int64{}
+	cursor := ""
+	for pages := 0; pages < 10; pages++ {
+		page, err := svc.GetStream(ctx, model.StreamQuery{
+			Scope: "all", Filter: "all", Sort: "chrono", Limit: 3, Cursor: cursor,
+		})
+		if err != nil {
+			t.Fatalf("GetStream all chrono page %d: %v", pages, err)
+		}
+		got = append(got, pageItemIDs(page)...)
+		if !page.HasMore {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if !slices.Equal(got, wantOrder) {
+		t.Errorf("filter=all page IDs = %v, want %v", got, wantOrder)
+	}
+}

@@ -637,6 +637,74 @@ describe('StreamList', () => {
     expect(screen.getByText('Overview briefing text')).toBeInTheDocument()
     expect(screen.queryByText('Techmeme source body')).not.toBeInTheDocument()
   })
+
+  it('TestExpandedArticleOmitsUnsafeOriginalLink', () => {
+    const article = makeArticle({ url: 'javascript:alert(1)' })
+    const item = makeItem({ articles: [article] })
+
+    render(
+      <StreamList
+        {...baseProps([item], { expandedKey: 'article:101' })}
+      />,
+    )
+
+    const panel = screen.getByRole('region', { name: 'Standalone article' })
+    expect(
+      within(panel).queryByRole('link', { name: 'Open original' }),
+    ).not.toBeInTheDocument()
+    expect(panel.querySelector('a[href^="javascript:"]')).toBeNull()
+  })
+
+  it('TestClusterSourceTabOmitsArticleFeedbackButtons', () => {
+    const source = makeArticle({
+      id: 201,
+      feed_title: 'Techmeme',
+      title: 'Techmeme report',
+      content_html: '<p>Techmeme source body</p>',
+      published_at: hoursAgo(4),
+    })
+    const cluster = makeItem({
+      kind: 'cluster',
+      id: 500,
+      headline: 'Big story',
+      overview_html: '<p>Overview briefing text</p>',
+      distinct_feed_count: 1,
+      article_count: 1,
+      articles: [source],
+    })
+
+    render(
+      <StreamList
+        {...baseProps([cluster], {
+          expandedKey: itemKey(cluster),
+          activeTabIndex: 1,
+        })}
+      />,
+    )
+
+    const clusterActions = screen.getByRole('group', {
+      name: 'Cluster actions',
+    })
+    expect(
+      within(clusterActions).getByRole('button', { name: 'Into' }),
+    ).toBeInTheDocument()
+
+    const articleActions = screen.getByRole('group', {
+      name: 'Article actions',
+    })
+    expect(
+      within(articleActions).queryByRole('button', { name: 'Into' }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(articleActions).queryByRole('button', { name: 'Not into' }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(articleActions).getByRole('button', { name: 'Save' }),
+    ).toBeInTheDocument()
+    expect(
+      within(articleActions).getByRole('link', { name: 'Open original' }),
+    ).toHaveAttribute('href', source.url)
+  })
 })
 
 describe('formatAge', () => {

@@ -143,6 +143,7 @@ export function ExpandedCluster({
             onArticleSave(activeArticle.id, isSaved)
           }
           onFeedback={onFeedback}
+          showFeedback={false}
         />
       ) : null}
     </section>
