@@ -46,7 +46,7 @@ SELECT (
 )::int`
 
 const sidebarTopicsSQL = `
-SELECT t.id, t.slug, t.name, t.description,
+SELECT t.id, t.slug, t.name, t.description, t.source, t.prompt,
 	COALESCE(f.value, 0)::int AS feedback_value,
 	((
 		SELECT count(*)::int
@@ -129,7 +129,7 @@ func (s *StreamService) loadSidebarTopics(ctx context.Context) ([]model.SidebarT
 	for rows.Next() {
 		var topic model.SidebarTopic
 		var feedback int
-		if err := rows.Scan(&topic.ID, &topic.Slug, &topic.Name, &topic.Description, &feedback, &topic.UnreadCount); err != nil {
+		if err := rows.Scan(&topic.ID, &topic.Slug, &topic.Name, &topic.Description, &topic.Source, &topic.Prompt, &feedback, &topic.UnreadCount); err != nil {
 			return nil, fmt.Errorf("scan sidebar topic: %w", err)
 		}
 		topic.FeedbackValue = int16(feedback)

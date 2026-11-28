@@ -98,12 +98,14 @@ type StoryCluster struct {
 	UpdatedAt            time.Time  `json:"updated_at"`
 }
 
-// Topic is an auto-discovered high-level feed shown in the sidebar.
+// Topic is an auto-discovered or user-defined high-level feed shown in the sidebar.
 type Topic struct {
 	ID          int64     `json:"id"`
 	Slug        string    `json:"slug"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
+	Source      string    `json:"source"`
+	Prompt      string    `json:"prompt,omitempty"`
 	Status      string    `json:"status"`
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -172,6 +174,8 @@ type SidebarTopic struct {
 	Slug          string  `json:"slug"`
 	Name          string  `json:"name"`
 	Description   string  `json:"description"`
+	Source        string  `json:"source"`
+	Prompt        string  `json:"prompt,omitempty"`
 	UnreadCount   int     `json:"unread_count"`
 	FeedbackValue int16   `json:"feedback_value"`
 	IsDimmed      bool    `json:"is_dimmed"`

@@ -708,4 +708,91 @@ describe('App', () => {
     expect(await screen.findByText('Server exploded')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Unsubscribe from Techmeme' })).toBeInTheDocument()
   })
+
+  it('TestCustomTopicCreationAndHeaderEditDelete', async () => {
+    let createdBody: unknown = null
+    let deletedTopicId: number | null = null
+    let topicsList = [
+      ...clone(sidebarFixture.topics),
+      {
+        id: 22,
+        slug: 'custom-keyboards',
+        name: 'Keyboards',
+        description: 'Split mechanical keyboards and custom firmware.',
+        source: 'manual' as const,
+        prompt: 'Split mechanical keyboards and custom firmware.',
+        unread_count: 2,
+        feedback_value: 0 as const,
+        is_dimmed: false,
+        sort_score: 2,
+      },
+    ]
+
+    await renderLoadedApp(
+      readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse({ ...clone(sidebarFixture), topics: clone(topicsList) }),
+        'POST /api/topics': ({ init }) => {
+          createdBody = init?.body ? JSON.parse(String(init.body)) : null
+          return jsonResponse(
+            {
+              id: 25,
+              slug: 'custom-outages',
+              name: 'Outages',
+              description: 'Production outage postmortems.',
+              source: 'manual',
+              prompt: 'Production outage postmortems.',
+              status: 'active',
+            },
+            201,
+          )
+        },
+        'DELETE /api/topics/22': () => {
+          deletedTopicId = 22
+          topicsList = topicsList.filter((t) => t.id !== 22)
+          return { ok: true, status: 204, json: async () => undefined } as unknown as Response
+        },
+      }),
+    )
+
+    // Open Manage topics from Sidebar Topics header.
+    const sidebar = screen.getByTestId('sidebar')
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Manage topics' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Manage topics' })
+
+    fireEvent.change(within(dialog).getByLabelText('Topic name'), {
+      target: { value: 'Outages' },
+    })
+    fireEvent.change(within(dialog).getByLabelText('Clustering prompt'), {
+      target: { value: 'Production outage postmortems.' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Create topic' }))
+
+    await waitFor(() =>
+      expect(createdBody).toEqual({
+        name: 'Outages',
+        prompt: 'Production outage postmortems.',
+      }),
+    )
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close topic manager' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Manage topics' })).not.toBeInTheDocument(),
+    )
+
+    // Select custom topic Keyboards -> header shows Edit and Delete controls.
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Keyboards 2' }))
+    await waitFor(() =>
+      expect(screen.getAllByRole('heading', { name: 'Keyboards' }).length).toBeGreaterThan(0),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete topic Keyboards' }))
+    expect(deletedTopicId).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete topic Keyboards' }))
+
+    await waitFor(() => expect(deletedTopicId).toBe(22))
+    await waitFor(() =>
+      expect(screen.getAllByRole('heading', { name: 'All Unread' }).length).toBeGreaterThan(0),
+    )
+  })
 })

@@ -248,6 +248,7 @@ func newAPITestApp(t *testing.T, auth *api.AuthManager) *apiTestApp {
 		Stream:    service.NewStreamService(pool),
 		Mutations: service.NewMutationService(pool, &sqlRanker{pool: pool}),
 		Feeds:     service.NewFeedService(pool, discoverer, poller, &sqlOPMLCodec{pool: pool}),
+		Topics:    service.NewTopicService(pool, nil),
 		SPAFS: fstest.MapFS{
 			"index.html": &fstest.MapFile{Data: []byte(apiTestIndexHTML)},
 		},
@@ -1107,5 +1108,66 @@ func TestAPIArticleStateAndRequestValidation(t *testing.T) {
 	resp = app.request(t, http.MethodGet, "/api", "", nil)
 	if msg := decodeAPIError(t, resp, http.StatusNotFound); msg != "not found" {
 		t.Errorf("bare /api error = %q, want %q", msg, "not found")
+	}
+}
+
+func TestAPICustomTopicsCRUDAndSidebar(t *testing.T) {
+	app := newAPITestApp(t, nil)
+
+	resp := app.requestJSON(t, http.MethodPost, "/api/topics", map[string]any{
+		"name":   "Outage Postmortems",
+		"prompt": "Detailed engineering postmortems of production outages and root-cause analyses.",
+	})
+	var created model.Topic
+	decodeAPIResponse(t, resp, http.StatusCreated, &created)
+	if created.ID == 0 || created.Source != "manual" || created.Prompt == "" {
+		t.Fatalf("created topic = %+v, want manual custom topic with prompt", created)
+	}
+
+	var sidebar model.SidebarData
+	app.getJSON(t, "/api/sidebar", http.StatusOK, &sidebar)
+	found := false
+	for _, topic := range sidebar.Topics {
+		if topic.ID == created.ID && topic.Source == "manual" && topic.Prompt == created.Prompt {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("sidebar topics missing custom topic with source/prompt: %+v", sidebar.Topics)
+	}
+
+	resp = app.requestJSON(t, http.MethodPatch, fmt.Sprintf("/api/topics/%d", created.ID), map[string]any{
+		"name":   "Production Postmortems",
+		"prompt": "Incident postmortems, SRE outage writeups, and cascading failure analyses.",
+	})
+	var updated model.Topic
+	decodeAPIResponse(t, resp, http.StatusOK, &updated)
+	if updated.Name != "Production Postmortems" || !strings.Contains(updated.Prompt, "SRE outage") {
+		t.Fatalf("updated topic = %+v", updated)
+	}
+
+	var listed []model.Topic
+	app.getJSON(t, "/api/topics", http.StatusOK, &listed)
+	if len(listed) != 1 || listed[0].ID != created.ID {
+		t.Fatalf("listed topics = %+v, want 1 matching topic", listed)
+	}
+
+	resp = app.requestJSON(t, http.MethodPost, "/api/topics", map[string]any{
+		"name":   "Missing Prompt",
+		"prompt": "   ",
+	})
+	if msg := decodeAPIError(t, resp, http.StatusBadRequest); msg == "" {
+		t.Fatal("blank prompt expected 400 error")
+	}
+
+	resp = app.request(t, http.MethodDelete, fmt.Sprintf("/api/topics/%d", created.ID), "", nil)
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE /api/topics/%d status = %d, want 204", created.ID, resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
+	app.getJSON(t, "/api/topics", http.StatusOK, &listed)
+	if len(listed) != 0 {
+		t.Fatalf("topics after delete = %+v, want none", listed)
 	}
 }

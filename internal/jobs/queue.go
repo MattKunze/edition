@@ -26,6 +26,7 @@ const (
 	KindClusterOverview = "cluster_overview"
 	KindTopicAssign     = "topic_assign"
 	KindTopicDiscover   = "topic_discover"
+	KindTopicBackfill   = "topic_backfill"
 	KindRankRefresh     = "rank_refresh"
 )
 

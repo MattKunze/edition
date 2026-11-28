@@ -21,6 +21,7 @@ type RouterDeps struct {
 	Stream    *service.StreamService
 	Mutations *service.MutationService
 	Feeds     *service.FeedService
+	Topics    *service.TopicService
 	SPAFS     fs.FS
 }
 
@@ -29,6 +30,7 @@ type handlers struct {
 	stream    *service.StreamService
 	mutations *service.MutationService
 	feeds     *service.FeedService
+	topics    *service.TopicService
 }
 
 // NewRouter mounts Edition's JSON API and the SPA fallback on a ServeMux.
@@ -44,6 +46,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 		stream:    deps.Stream,
 		mutations: deps.Mutations,
 		feeds:     deps.Feeds,
+		topics:    deps.Topics,
 	}
 	mux := http.NewServeMux()
 
@@ -72,6 +75,10 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("GET /api/feeds/opml", auth.RequireAuth(http.HandlerFunc(h.exportOPML)))
 	mux.Handle("PATCH /api/feeds/{id}", auth.RequireAuth(http.HandlerFunc(h.updateFeed)))
 	mux.Handle("DELETE /api/feeds/{id}", auth.RequireAuth(http.HandlerFunc(h.deleteFeed)))
+	mux.Handle("GET /api/topics", auth.RequireAuth(http.HandlerFunc(h.listTopics)))
+	mux.Handle("POST /api/topics", auth.RequireAuth(http.HandlerFunc(h.createTopic)))
+	mux.Handle("PATCH /api/topics/{id}", auth.RequireAuth(http.HandlerFunc(h.updateTopic)))
+	mux.Handle("DELETE /api/topics/{id}", auth.RequireAuth(http.HandlerFunc(h.deleteTopic)))
 
 	// Unknown API paths always answer with a JSON 404; every other path is
 	// the SPA's to resolve.

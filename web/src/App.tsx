@@ -9,6 +9,7 @@ import { QuickSwitcher } from './components/QuickSwitcher'
 import { ShortcutsModal } from './components/ShortcutsModal'
 import { Sidebar } from './components/Sidebar'
 import { StreamList } from './components/StreamList'
+import { TopicManagerModal } from './components/TopicManagerModal'
 import { TopicPills } from './components/TopicPills'
 import { focusKey, useKeyboardNav } from './hooks/useKeyboardNav'
 import type { FocusTarget } from './hooks/useKeyboardNav'
@@ -118,6 +119,10 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   const [editFeedId, setEditFeedId] = useState<number | null>(null)
   const [confirmingHeaderDelete, setConfirmingHeaderDelete] = useState(false)
   const [deletingHeaderFeed, setDeletingHeaderFeed] = useState(false)
+  const [topicManagerOpen, setTopicManagerOpen] = useState(false)
+  const [editTopicId, setEditTopicId] = useState<number | null>(null)
+  const [confirmingHeaderTopicDelete, setConfirmingHeaderTopicDelete] = useState(false)
+  const [deletingHeaderTopic, setDeletingHeaderTopic] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const navLockRef = useRef(false)
@@ -506,7 +511,11 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }, [shortcutsOpen])
 
   useKeyboardNav({
-    enabled: !feedManagerOpen && !shortcutsOpen && !quickSwitcherOpen,
+    enabled:
+      !feedManagerOpen &&
+      !topicManagerOpen &&
+      !shortcutsOpen &&
+      !quickSwitcherOpen,
     focus,
     itemCount: items.length,
     getSubCount: subCount,
@@ -559,14 +568,55 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     store.scope === 'feed' && store.scopeId != null
       ? (store.sidebar?.feeds.find((feed) => feed.id === store.scopeId) ?? null)
       : null
+  const activeCustomTopic =
+    store.scope === 'topic' && store.scopeId != null
+      ? (store.sidebar?.topics.find(
+          (topic) => topic.id === store.scopeId && topic.source === 'manual',
+        ) ?? null)
+      : null
 
   useEffect(() => {
     setConfirmingHeaderDelete(false)
+    setConfirmingHeaderTopicDelete(false)
   }, [store.scope, store.scopeId])
 
   function openFeedManager(feedId: number | null = null): void {
     setEditFeedId(feedId)
     setFeedManagerOpen(true)
+  }
+
+  function openTopicManager(topicId: number | null = null): void {
+    setEditTopicId(topicId)
+    setTopicManagerOpen(true)
+  }
+
+  async function deleteTopicById(id: number): Promise<void> {
+    const topicName =
+      store.sidebar?.topics.find((topic) => topic.id === id)?.name ?? 'topic'
+    await apiClient.deleteTopic(id)
+    setConfirmingHeaderTopicDelete(false)
+    await store.refreshSidebar()
+    if (store.scope === 'topic' && store.scopeId === id) {
+      selectScope('all', null)
+    }
+    store.showToast({ message: `Deleted topic ${topicName}` })
+  }
+
+  async function handleHeaderTopicDelete(id: number): Promise<void> {
+    if (deletingHeaderTopic) return
+    setDeletingHeaderTopic(true)
+    try {
+      await deleteTopicById(id)
+    } catch (error) {
+      setConfirmingHeaderTopicDelete(false)
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Could not delete topic'
+      store.showToast({ message })
+    } finally {
+      setDeletingHeaderTopic(false)
+    }
   }
 
   async function deleteFeedById(id: number): Promise<void> {
@@ -611,6 +661,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           void store.setFeedback('topic', topicId, value)
         }
         onAddFeed={() => openFeedManager(null)}
+        onManageTopics={() => openTopicManager(null)}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -705,6 +756,48 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 )}
               </div>
             ) : null}
+            {activeCustomTopic ? (
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Edit topic"
+                  onClick={() => openTopicManager(activeCustomTopic.id)}
+                  className="h-8 shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+                >
+                  Edit
+                </button>
+                {confirmingHeaderTopicDelete ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={deletingHeaderTopic}
+                      aria-label={`Confirm delete topic ${activeCustomTopic.name}`}
+                      onClick={() => void handleHeaderTopicDelete(activeCustomTopic.id)}
+                      className="h-8 shrink-0 rounded-lg bg-crimson px-2.5 text-[13px] font-medium text-white transition-colors duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {deletingHeaderTopic ? 'Deleting...' : 'Confirm'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingHeaderTopic}
+                      onClick={() => setConfirmingHeaderTopicDelete(false)}
+                      className="h-8 shrink-0 rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label={`Delete topic ${activeCustomTopic.name}`}
+                    onClick={() => setConfirmingHeaderTopicDelete(true)}
+                    className="h-8 shrink-0 rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-red-50 hover:text-crimson"
+                  >
+                    Delete
+                  </button>
+                )}
+              </div>
+            ) : null}
             <div className="relative">
               <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle" />
               <input
@@ -763,6 +856,16 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 type="button"
                 aria-label="Edit feed"
                 onClick={() => openFeedManager(activeFeed.id)}
+                className="shrink-0 rounded-lg border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
+              >
+                Edit
+              </button>
+            ) : null}
+            {activeCustomTopic ? (
+              <button
+                type="button"
+                aria-label="Edit topic"
+                onClick={() => openTopicManager(activeCustomTopic.id)}
                 className="shrink-0 rounded-lg border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
               >
                 Edit
@@ -906,6 +1009,24 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           await apiClient.importOPML(file)
           await store.refreshSidebar()
         }}
+      />
+      <TopicManagerModal
+        open={topicManagerOpen}
+        topics={store.sidebar?.topics ?? []}
+        initialEditTopicId={editTopicId}
+        onClose={() => {
+          setTopicManagerOpen(false)
+          setEditTopicId(null)
+        }}
+        onCreateTopic={async (input) => {
+          await apiClient.createTopic(input)
+          await store.refreshSidebar()
+        }}
+        onUpdateTopic={async (id, patch) => {
+          await apiClient.updateTopic(id, patch)
+          await store.refreshSidebar()
+        }}
+        onDeleteTopic={deleteTopicById}
       />
 
       {store.toast ? (

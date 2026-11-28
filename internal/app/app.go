@@ -58,10 +58,11 @@ type App struct {
 	Overviewer *clustering.OverviewGenerator
 	Topics     *clustering.TopicManager
 	Ranker     *ranking.Ranker
-	Stream     *service.StreamService
-	Mutations  *service.MutationService
-	Feeds      *service.FeedService
-	Auth       *api.AuthManager
+	Stream       *service.StreamService
+	Mutations    *service.MutationService
+	Feeds        *service.FeedService
+	TopicService *service.TopicService
+	Auth         *api.AuthManager
 	Handler    http.Handler
 
 	ownsPool bool
@@ -185,6 +186,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 	stream := service.NewStreamService(pool)
 	mutations := service.NewMutationService(pool, ranker)
 	feedService := service.NewFeedService(pool, discoverer, poller, opml)
+	topicService := service.NewTopicService(pool, queue)
 
 	auth, err := api.NewAuthManager(cfg.Password, cfg.PasswordHash, cfg.SessionSecret)
 	if err != nil {
@@ -207,30 +209,32 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Stream:    stream,
 		Mutations: mutations,
 		Feeds:     feedService,
+		Topics:    topicService,
 		SPAFS:     spaFS,
 	})
 
 	application := &App{
-		Cfg:        cfg,
-		Pool:       pool,
-		Queue:      queue,
-		Poller:     poller,
-		Hydrator:   hydrator,
-		Discoverer: discoverer,
-		OPML:       opml,
-		LunaRoute:  lunarouteClient,
-		Embedder:   articleEmbedder,
-		Clusterer:  clusterer,
-		Overviewer: overviewer,
-		Topics:     topics,
-		Ranker:     ranker,
-		Stream:     stream,
-		Mutations:  mutations,
-		Feeds:      feedService,
-		Auth:       auth,
-		Handler:    handler,
-		ownsPool:   ownsPool,
-		aiReady:    cfg.LunaRouteAPIKey != "" || (o.embedder != nil && o.decider != nil && o.llm != nil),
+		Cfg:          cfg,
+		Pool:         pool,
+		Queue:        queue,
+		Poller:       poller,
+		Hydrator:     hydrator,
+		Discoverer:   discoverer,
+		OPML:         opml,
+		LunaRoute:    lunarouteClient,
+		Embedder:     articleEmbedder,
+		Clusterer:    clusterer,
+		Overviewer:   overviewer,
+		Topics:       topics,
+		Ranker:       ranker,
+		Stream:       stream,
+		Mutations:    mutations,
+		Feeds:        feedService,
+		TopicService: topicService,
+		Auth:         auth,
+		Handler:      handler,
+		ownsPool:     ownsPool,
+		aiReady:      cfg.LunaRouteAPIKey != "" || (o.embedder != nil && o.decider != nil && o.llm != nil),
 	}
 	application.registerHandlers()
 
@@ -253,6 +257,12 @@ type clusterPayload struct {
 // topicDiscoverPayload is the job payload for topic discovery.
 type topicDiscoverPayload struct {
 	LookbackDays int `json:"lookback_days"`
+}
+
+// topicBackfillPayload is the job payload for custom topic backfill.
+type topicBackfillPayload struct {
+	TopicID      int64 `json:"topic_id"`
+	LookbackDays int   `json:"lookback_days"`
 }
 
 // registerHandlers installs every background pipeline handler on the queue.
@@ -338,6 +348,23 @@ func (a *App) registerHandlers() {
 		}
 		if err := a.Queue.Enqueue(ctx, jobs.KindRankRefresh, rankRefreshDedupeKey(time.Now()), struct{}{}); err != nil {
 			return fmt.Errorf("enqueue rank refresh after topic discovery: %w", err)
+		}
+		return nil
+	})
+
+	a.registerAIHandler(jobs.KindTopicBackfill, func(ctx context.Context, payload []byte) error {
+		var p topicBackfillPayload
+		if err := decodeJobPayload(payload, &p); err != nil {
+			return err
+		}
+		if p.TopicID <= 0 {
+			return fmt.Errorf("topic backfill: missing topic_id")
+		}
+		if _, err := a.Topics.BackfillTopic(ctx, p.TopicID, p.LookbackDays); err != nil {
+			return fmt.Errorf("backfill topic %d: %w", p.TopicID, err)
+		}
+		if err := a.Queue.Enqueue(ctx, jobs.KindRankRefresh, rankRefreshDedupeKey(time.Now()), struct{}{}); err != nil {
+			return fmt.Errorf("enqueue rank refresh after topic %d backfill: %w", p.TopicID, err)
 		}
 		return nil
 	})

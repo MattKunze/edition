@@ -121,19 +121,26 @@ func TestMigrateSchemaAndVariableDimVectors(t *testing.T) {
 		t.Fatalf("current schema = %q, want a test_<hex> schema", schema)
 	}
 
-	var migrationCount int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&migrationCount); err != nil {
-		t.Fatalf("count schema_migrations: %v", err)
+	migRows, migErr := pool.Query(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
+	if migErr != nil {
+		t.Fatalf("read schema_migrations: %v", migErr)
 	}
-	if migrationCount != 1 {
-		t.Fatalf("schema_migrations has %d rows after two Migrate calls, want 1", migrationCount)
+	var versions []string
+	for migRows.Next() {
+		var version string
+		if err := migRows.Scan(&version); err != nil {
+			migRows.Close()
+			t.Fatalf("scan migration version: %v", err)
+		}
+		versions = append(versions, version)
 	}
-	var version string
-	if err := pool.QueryRow(ctx, `SELECT version FROM schema_migrations`).Scan(&version); err != nil {
-		t.Fatalf("read migration version: %v", err)
+	migRows.Close()
+	if err := migRows.Err(); err != nil {
+		t.Fatalf("iterate migration versions: %v", err)
 	}
-	if version != "001_init.sql" {
-		t.Fatalf("applied migration = %q, want 001_init.sql", version)
+	wantVersions := []string{"001_init.sql", "002_custom_topics.sql"}
+	if len(versions) != len(wantVersions) || versions[0] != wantVersions[0] || versions[1] != wantVersions[1] {
+		t.Fatalf("applied migrations = %v, want %v", versions, wantVersions)
 	}
 
 	tables := []string{

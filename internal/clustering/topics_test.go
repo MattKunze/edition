@@ -617,3 +617,162 @@ func TestAssignArticleTopicsClearsAssignmentsWhenNothingPasses(t *testing.T) {
 		t.Fatalf("article has %d assignments, want 0 when nothing passes", count)
 	}
 }
+
+func TestCustomTopicProtectedFromDiscoveryEvaluatedWithPromptAndBackfilled(t *testing.T) {
+	pool := db.NewTestPool(t)
+	ctx := context.Background()
+	feedID := topicSeedFeed(t, pool)
+
+	// Seed enough recent embedded articles for DiscoverTopics + BackfillTopic.
+	now := time.Now().UTC()
+	var matchArticleID, otherArticleID int64
+	for i := 0; i < 8; i++ {
+		title := fmt.Sprintf("Split keyboard build %d", i)
+		body := "Ergonomic split mechanical keyboard with QMK firmware."
+		if i%2 == 1 {
+			title = fmt.Sprintf("Quarterly earnings report %d", i)
+			body = "Corporate revenue and guidance for the quarter."
+		}
+		id := topicSeedArticle(t, pool, feedID, i+1, title, body, "", now.Add(-time.Duration(i+1)*time.Hour))
+		vec := make([]float32, topicTestDims)
+		vec[i%2] = 1
+		topicSeedEmbedding(t, pool, id, topicTestModel, vec)
+		if i == 0 {
+			matchArticleID = id
+		}
+		if i == 1 {
+			otherArticleID = id
+		}
+	}
+
+	// Insert a manual custom topic with no centroid and an explicit prompt.
+	var customID int64
+	const customPrompt = "Split ergonomic mechanical keyboards, QMK/ZMK firmware, and DIY keyboard builds."
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO topics (slug, name, description, source, prompt, status)
+		VALUES ('keyboards', 'Keyboards', $1, 'manual', $1, 'active')
+		RETURNING id`, customPrompt).Scan(&customID); err != nil {
+		t.Fatalf("seed custom topic: %v", err)
+	}
+
+	// DiscoverTopics tries to archive and overwrite 'keyboards', which must be ignored
+	// because source = 'manual'.
+	llm := &topicStubLLM{
+		planJSON: `{
+			"keep": [],
+			"create": [
+				{"slug": "keyboards", "name": "Hijacked", "description": "bad", "cluster_indices": [0]},
+				{"slug": "finance", "name": "Finance", "description": "earnings", "cluster_indices": [1]}
+			],
+			"archive": ["keyboards"]
+		}`,
+	}
+	mgr := NewTopicManager(pool, &topicStubDecider{}, llm, TopicConfig{
+		EmbedModel:   topicTestModel,
+		DeciderModel: "test-decider",
+		LLMModel:     "test-llm",
+	})
+	if err := mgr.DiscoverTopics(ctx, 30); err != nil {
+		t.Fatalf("DiscoverTopics: %v", err)
+	}
+
+	var name, status, source, prompt string
+	if err := pool.QueryRow(ctx,
+		`SELECT name, status, source, prompt FROM topics WHERE id = $1`, customID).
+		Scan(&name, &status, &source, &prompt); err != nil {
+		t.Fatalf("reload custom topic: %v", err)
+	}
+	if name != "Keyboards" || status != "active" || source != "manual" || prompt != customPrompt {
+		t.Fatalf("custom topic mutated by discovery: name=%q status=%q source=%q prompt=%q", name, status, source, prompt)
+	}
+
+	// AssignArticleTopics must include the manual custom topic (even without a
+	// centroid), pass its prompt to the decider, and preserve it even when auto
+	// topics already fill MaxTopicsPerArticle.
+	autoIDs := make([]int64, 3)
+	for i := 0; i < 3; i++ {
+		slug := fmt.Sprintf("auto-%d", i)
+		id := topicSeedTopic(t, pool, slug, fmt.Sprintf("Auto %d", i), "auto desc", "active")
+		vec := make([]float32, topicTestDims)
+		vec[0] = 1
+		topicSetTopicCentroid(t, pool, id, topicTestModel, vec)
+		autoIDs[i] = id
+	}
+
+	decider := &topicStubDecider{
+		scores: map[string]float64{
+			"auto-0":    0.95,
+			"auto-1":    0.94,
+			"auto-2":    0.93,
+			"keyboards": 0.80,
+		},
+	}
+	mgr = NewTopicManager(pool, decider, llm, TopicConfig{
+		EmbedModel:          topicTestModel,
+		DeciderModel:        "test-decider",
+		LLMModel:            "test-llm",
+		MaxTopicsPerArticle: 3,
+	})
+	if err := mgr.AssignArticleTopics(ctx, matchArticleID); err != nil {
+		t.Fatalf("AssignArticleTopics: %v", err)
+	}
+	if !strings.Contains(decider.lastPrompts["keyboards"], customPrompt) {
+		t.Fatalf("decider prompt for custom topic = %q, want prompt containing %q", decider.lastPrompts["keyboards"], customPrompt)
+	}
+
+	var assignedCustom bool
+	if err := pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM article_topics WHERE article_id = $1 AND topic_id = $2)`,
+		matchArticleID, customID).Scan(&assignedCustom); err != nil {
+		t.Fatalf("check custom topic assignment: %v", err)
+	}
+	if !assignedCustom {
+		t.Fatal("custom topic was crowded out by MaxTopicsPerArticle auto cap")
+	}
+
+	// Seed a stale assignment on otherArticleID and verify BackfillTopic removes
+	// non-matching rows while attaching matching articles.
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES ($1, $2, 0.9)`,
+		otherArticleID, customID); err != nil {
+		t.Fatalf("seed stale custom assignment: %v", err)
+	}
+
+	backfillDecider := &topicFuncDecider{
+		fn: func(state string, prompts map[string]string) map[string]float64 {
+			if strings.Contains(state, "Split keyboard build") {
+				return map[string]float64{"keyboards": 0.92}
+			}
+			return map[string]float64{"keyboards": 0.12}
+		},
+	}
+	backfillMgr := NewTopicManager(pool, backfillDecider, llm, TopicConfig{
+		EmbedModel:   topicTestModel,
+		DeciderModel: "test-decider",
+	})
+	matched, err := backfillMgr.BackfillTopic(ctx, customID, 14)
+	if err != nil {
+		t.Fatalf("BackfillTopic: %v", err)
+	}
+	if matched != 4 {
+		t.Fatalf("BackfillTopic matched = %d, want 4", matched)
+	}
+
+	var staleStillPresent bool
+	if err := pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM article_topics WHERE article_id = $1 AND topic_id = $2)`,
+		otherArticleID, customID).Scan(&staleStillPresent); err != nil {
+		t.Fatalf("check stale removal: %v", err)
+	}
+	if staleStillPresent {
+		t.Fatal("BackfillTopic left stale non-matching article attached")
+	}
+}
+
+type topicFuncDecider struct {
+	fn func(state string, prompts map[string]string) map[string]float64
+}
+
+func (d *topicFuncDecider) Decide(_ context.Context, _ string, state string, prompts map[string]string) (map[string]float64, error) {
+	return d.fn(state, prompts), nil
+}

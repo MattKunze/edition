@@ -80,10 +80,22 @@ export interface SidebarTopic {
   slug: string
   name: string
   description: string
+  source?: 'auto' | 'manual'
+  prompt?: string
   unread_count: number
   feedback_value: -1 | 0 | 1
   is_dimmed: boolean
   sort_score: number
+}
+
+export interface TopicRecord {
+  id: number
+  slug: string
+  name: string
+  description: string
+  source: 'auto' | 'manual'
+  prompt?: string
+  status: string
 }
 
 export interface SidebarFeed {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,9 @@ const (
 	topicDefaultDecideThreshold     = 0.65
 	topicDefaultMaxTopicsPerArticle = 3
 	topicDefaultLookbackDays        = 30
+	topicDefaultBackfillDays        = 14
+	topicBackfillArticleLimit       = 500
+	topicBackfillWorkers            = 6
 	topicDiscoveryArticleLimit      = 5000
 	topicRepresentativeTitleLimit   = 10
 	topicCandidateLimit             = 6
@@ -297,7 +301,7 @@ func (m *TopicManager) topicLoadRecentArticles(ctx context.Context, modelName st
 
 func (m *TopicManager) topicLoadActiveTopics(ctx context.Context) ([]topicExistingTopic, error) {
 	rows, err := m.pool.Query(ctx,
-		`SELECT slug, name, description FROM topics WHERE status = 'active' ORDER BY slug`)
+		`SELECT slug, name, description FROM topics WHERE status = 'active' AND source = 'auto' ORDER BY slug`)
 	if err != nil {
 		return nil, fmt.Errorf("load active topics: %w", err)
 	}
@@ -328,7 +332,8 @@ func (m *TopicManager) topicApplyPlan(ctx context.Context, modelName string, clu
 
 	if len(plan.Archive) > 0 {
 		if _, err := tx.Exec(ctx,
-			`UPDATE topics SET status = 'archived', updated_at = now() WHERE slug = ANY($1::text[])`,
+			`UPDATE topics SET status = 'archived', updated_at = now()
+			 WHERE slug = ANY($1::text[]) AND source = 'auto'`,
 			plan.Archive); err != nil {
 			return fmt.Errorf("archive topics: %w", err)
 		}
@@ -345,27 +350,29 @@ func (m *TopicManager) topicApplyPlan(ctx context.Context, modelName string, clu
 		centroid, dims := topicCentroidForClusters(clusters, entry.ClusterIndices)
 		if len(centroid) == 0 {
 			if _, err := tx.Exec(ctx,
-				`INSERT INTO topics (slug, name, description)
-				 VALUES ($1, $2, $3)
+				`INSERT INTO topics (slug, name, description, source)
+				 VALUES ($1, $2, $3, 'auto')
 				 ON CONFLICT (slug) DO UPDATE SET
 				     name = EXCLUDED.name,
 				     description = EXCLUDED.description,
-				     updated_at = now()`,
+				     updated_at = now()
+				 WHERE topics.source = 'auto'`,
 				slug, entry.Name, entry.Description); err != nil {
 				return fmt.Errorf("upsert topic %q without centroid: %w", slug, err)
 			}
 			continue
 		}
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO topics (slug, name, description, embedding_model, centroid_dims, centroid)
-			 VALUES ($1, $2, $3, $4, $5, $6::vector)
+			`INSERT INTO topics (slug, name, description, source, embedding_model, centroid_dims, centroid)
+			 VALUES ($1, $2, $3, 'auto', $4, $5, $6::vector)
 			 ON CONFLICT (slug) DO UPDATE SET
 			     name = EXCLUDED.name,
 			     description = EXCLUDED.description,
 			     embedding_model = EXCLUDED.embedding_model,
 			     centroid_dims = EXCLUDED.centroid_dims,
 			     centroid = EXCLUDED.centroid,
-			     updated_at = now()`,
+			     updated_at = now()
+			 WHERE topics.source = 'auto'`,
 			slug, entry.Name, entry.Description, modelName, dims, pgvector.NewVector(centroid).String()); err != nil {
 			return fmt.Errorf("upsert topic %q: %w", slug, err)
 		}
@@ -425,61 +432,109 @@ type topicCandidate struct {
 	Slug        string
 	Name        string
 	Description string
+	Source      string
+	Prompt      string
 	Similarity  float64
 }
 
+func (c topicCandidate) criteria() string {
+	if trimmed := strings.TrimSpace(c.Prompt); trimmed != "" {
+		return trimmed
+	}
+	return strings.TrimSpace(c.Description)
+}
+
+func (c topicCandidate) question() string {
+	if c.Source == "manual" {
+		return fmt.Sprintf("Does this article match the custom topic %q defined as: %s", c.Name, c.criteria())
+	}
+	return fmt.Sprintf("Does this article belong in topic %s (%s)?", c.Name, c.Description)
+}
+
 func (m *TopicManager) topicLoadCandidates(ctx context.Context, articleVector []float32) ([]topicCandidate, error) {
-	rows, err := m.pool.Query(ctx,
-		`SELECT id, slug, name, description, centroid::text
+	var autoCandidates []topicCandidate
+	if len(articleVector) > 0 {
+		rows, err := m.pool.Query(ctx,
+			`SELECT id, slug, name, description, centroid::text
+			 FROM topics
+			 WHERE status = 'active'
+			   AND source = 'auto'
+			   AND embedding_model = $1
+			   AND centroid_dims = $2
+			   AND centroid IS NOT NULL
+			 ORDER BY slug`,
+			m.cfg.EmbedModel, len(articleVector))
+		if err != nil {
+			return nil, fmt.Errorf("load auto topic candidates: %w", err)
+		}
+		defer rows.Close()
+
+		var allAuto []topicCandidate
+		for rows.Next() {
+			var (
+				candidate topicCandidate
+				rawVector string
+			)
+			if err := rows.Scan(&candidate.ID, &candidate.Slug, &candidate.Name, &candidate.Description, &rawVector); err != nil {
+				return nil, fmt.Errorf("scan auto topic candidate: %w", err)
+			}
+			var centroid pgvector.Vector
+			if err := centroid.Parse(rawVector); err != nil {
+				return nil, fmt.Errorf("parse centroid for topic %q: %w", candidate.Slug, err)
+			}
+			candidate.Source = "auto"
+			candidate.Similarity = topicCosine(articleVector, centroid.Slice())
+			allAuto = append(allAuto, candidate)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("iterate auto topic candidates: %w", err)
+		}
+
+		if len(allAuto) > 0 {
+			sort.Slice(allAuto, func(i, j int) bool { return topicCandidateLess(allAuto[i], allAuto[j]) })
+			limit := topicCandidateLimit
+			if limit > len(allAuto) {
+				limit = len(allAuto)
+			}
+			autoCandidates = append(autoCandidates, allAuto[:limit]...)
+			for _, candidate := range allAuto[limit:] {
+				if candidate.Similarity < topicCandidateSimilarityFloor {
+					continue
+				}
+				autoCandidates = append(autoCandidates, candidate)
+			}
+			sort.Slice(autoCandidates, func(i, j int) bool { return topicCandidateLess(autoCandidates[i], autoCandidates[j]) })
+		}
+	}
+
+	// Always include every active user-defined topic so custom prompts never get
+	// dropped by vector similarity cutoffs or missing centroids.
+	manualRows, err := m.pool.Query(ctx,
+		`SELECT id, slug, name, description, prompt
 		 FROM topics
-		 WHERE status = 'active'
-		   AND embedding_model = $1
-		   AND centroid_dims = $2
-		   AND centroid IS NOT NULL
-		 ORDER BY slug`,
-		m.cfg.EmbedModel, len(articleVector))
+		 WHERE status = 'active' AND source = 'manual'
+		 ORDER BY id`)
 	if err != nil {
-		return nil, fmt.Errorf("load topic candidates: %w", err)
+		return nil, fmt.Errorf("load manual topic candidates: %w", err)
 	}
-	defer rows.Close()
+	defer manualRows.Close()
 
-	var all []topicCandidate
-	for rows.Next() {
-		var (
-			candidate topicCandidate
-			rawVector string
-		)
-		if err := rows.Scan(&candidate.ID, &candidate.Slug, &candidate.Name, &candidate.Description, &rawVector); err != nil {
-			return nil, fmt.Errorf("scan topic candidate: %w", err)
+	var manualCandidates []topicCandidate
+	for manualRows.Next() {
+		var candidate topicCandidate
+		if err := manualRows.Scan(&candidate.ID, &candidate.Slug, &candidate.Name, &candidate.Description, &candidate.Prompt); err != nil {
+			return nil, fmt.Errorf("scan manual topic candidate: %w", err)
 		}
-		var centroid pgvector.Vector
-		if err := centroid.Parse(rawVector); err != nil {
-			return nil, fmt.Errorf("parse centroid for topic %q: %w", candidate.Slug, err)
-		}
-		candidate.Similarity = topicCosine(articleVector, centroid.Slice())
-		all = append(all, candidate)
+		candidate.Source = "manual"
+		manualCandidates = append(manualCandidates, candidate)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate topic candidates: %w", err)
-	}
-	if len(all) == 0 {
-		return nil, nil
+	if err := manualRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate manual topic candidates: %w", err)
 	}
 
-	sort.Slice(all, func(i, j int) bool { return topicCandidateLess(all[i], all[j]) })
-	limit := topicCandidateLimit
-	if limit > len(all) {
-		limit = len(all)
-	}
-	candidates := make([]topicCandidate, 0, len(all))
-	candidates = append(candidates, all[:limit]...)
-	for _, candidate := range all[limit:] {
-		if candidate.Similarity < topicCandidateSimilarityFloor {
-			continue
-		}
-		candidates = append(candidates, candidate)
-	}
-	sort.Slice(candidates, func(i, j int) bool { return topicCandidateLess(candidates[i], candidates[j]) })
+	candidates := make([]topicCandidate, 0, len(autoCandidates)+len(manualCandidates))
+	candidates = append(candidates, autoCandidates...)
+	candidates = append(candidates, manualCandidates...)
 	return candidates, nil
 }
 
@@ -498,28 +553,41 @@ type topicAssignment struct {
 }
 
 func topicSelectAssignments(candidates []topicCandidate, scores map[string]float64, threshold float64, maxTopics int) []topicAssignment {
-	var passing []topicAssignment
+	var autoPassing, manualPassing []topicAssignment
 	for _, candidate := range candidates {
 		score := scores[candidate.Slug]
 		if score < threshold {
 			continue
 		}
-		passing = append(passing, topicAssignment{
+		assignment := topicAssignment{
 			TopicID:    candidate.ID,
 			Slug:       candidate.Slug,
 			Confidence: score,
+		}
+		if candidate.Source == "manual" {
+			manualPassing = append(manualPassing, assignment)
+		} else {
+			autoPassing = append(autoPassing, assignment)
+		}
+	}
+	sortAssignments := func(list []topicAssignment) {
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].Confidence != list[j].Confidence {
+				return list[i].Confidence > list[j].Confidence
+			}
+			return list[i].Slug < list[j].Slug
 		})
 	}
-	sort.Slice(passing, func(i, j int) bool {
-		if passing[i].Confidence != passing[j].Confidence {
-			return passing[i].Confidence > passing[j].Confidence
-		}
-		return passing[i].Slug < passing[j].Slug
-	})
-	if maxTopics > 0 && len(passing) > maxTopics {
-		passing = passing[:maxTopics]
+	sortAssignments(autoPassing)
+	sortAssignments(manualPassing)
+	if maxTopics > 0 && len(autoPassing) > maxTopics {
+		autoPassing = autoPassing[:maxTopics]
 	}
-	return passing
+	combined := make([]topicAssignment, 0, len(autoPassing)+len(manualPassing))
+	combined = append(combined, autoPassing...)
+	combined = append(combined, manualPassing...)
+	sortAssignments(combined)
+	return combined
 }
 
 // topicLoadArticle returns the article text and its embedding for the
@@ -555,7 +623,7 @@ func (m *TopicManager) AssignArticleTopics(ctx context.Context, articleID int64)
 	if err != nil {
 		return err
 	}
-	if len(vector) == 0 {
+	if title == "" && len(vector) == 0 {
 		return nil
 	}
 
@@ -570,7 +638,7 @@ func (m *TopicManager) AssignArticleTopics(ctx context.Context, articleID int64)
 	state := topicAssignmentState(title, topicBestExcerpt(contentText, extractedText, topicExcerptLimit), candidates)
 	prompts := make(map[string]string, len(candidates))
 	for _, candidate := range candidates {
-		prompts[candidate.Slug] = fmt.Sprintf("Does this article belong in topic %s (%s)?", candidate.Name, candidate.Description)
+		prompts[candidate.Slug] = candidate.question()
 	}
 
 	scores, err := m.decider.Decide(ctx, m.cfg.DeciderModel, state, prompts)
@@ -580,6 +648,183 @@ func (m *TopicManager) AssignArticleTopics(ctx context.Context, articleID int64)
 
 	selected := topicSelectAssignments(candidates, scores, m.cfg.DecideThreshold, m.cfg.MaxTopicsPerArticle)
 	return m.topicReplaceAssignments(ctx, articleID, selected)
+}
+
+// BackfillTopic evaluates one active topic (typically a newly created or edited
+// custom prompt topic) against recent articles, attaching passing articles and
+// removing stale non-matching assignments for that topic.
+func (m *TopicManager) BackfillTopic(ctx context.Context, topicID int64, lookbackDays int) (int, error) {
+	if lookbackDays <= 0 {
+		lookbackDays = topicDefaultBackfillDays
+	}
+
+	var candidate topicCandidate
+	err := m.pool.QueryRow(ctx, `
+		SELECT id, slug, name, description, source, prompt
+		FROM topics
+		WHERE id = $1 AND status = 'active'`, topicID).
+		Scan(&candidate.ID, &candidate.Slug, &candidate.Name, &candidate.Description, &candidate.Source, &candidate.Prompt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("load topic %d for backfill: %w", topicID, err)
+	}
+
+	type backfillArticle struct {
+		id      int64
+		title   string
+		excerpt string
+	}
+
+	rows, err := m.pool.Query(ctx, `
+		SELECT id, title, coalesce(content_text, ''), coalesce(extracted_text, '')
+		FROM articles
+		WHERE published_at >= now() - ($1::int * interval '1 day')
+		ORDER BY published_at DESC, id DESC
+		LIMIT $2`, lookbackDays, topicBackfillArticleLimit)
+	if err != nil {
+		return 0, fmt.Errorf("load recent articles for topic %d backfill: %w", topicID, err)
+	}
+	defer rows.Close()
+
+	var articles []backfillArticle
+	for rows.Next() {
+		var (
+			id            int64
+			title         string
+			contentText   string
+			extractedText string
+		)
+		if err := rows.Scan(&id, &title, &contentText, &extractedText); err != nil {
+			return 0, fmt.Errorf("scan backfill article: %w", err)
+		}
+		articles = append(articles, backfillArticle{
+			id:      id,
+			title:   title,
+			excerpt: topicBestExcerpt(contentText, extractedText, topicExcerptLimit),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("iterate backfill articles: %w", err)
+	}
+	if len(articles) == 0 {
+		return 0, nil
+	}
+
+	type scoreResult struct {
+		articleID int64
+		score     float64
+		passed    bool
+	}
+
+	workCh := make(chan backfillArticle, len(articles))
+	for _, a := range articles {
+		workCh <- a
+	}
+	close(workCh)
+
+	results := make([]scoreResult, 0, len(articles))
+	var (
+		mu       sync.Mutex
+		firstErr error
+		wg       sync.WaitGroup
+	)
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	workerCount := topicBackfillWorkers
+	if len(articles) < workerCount {
+		workerCount = len(articles)
+	}
+	singleCandidate := []topicCandidate{candidate}
+	question := candidate.question()
+
+	for i := 0; i < workerCount; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for article := range workCh {
+				if workCtx.Err() != nil {
+					return
+				}
+				state := topicAssignmentState(article.title, article.excerpt, singleCandidate)
+				scores, decideErr := m.decider.Decide(workCtx, m.cfg.DeciderModel, state, map[string]string{
+					candidate.Slug: question,
+				})
+				if decideErr != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = fmt.Errorf("decide topic %d for article %d: %w", topicID, article.id, decideErr)
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
+				score := scores[candidate.Slug]
+				mu.Lock()
+				results = append(results, scoreResult{
+					articleID: article.id,
+					score:     score,
+					passed:    score >= m.cfg.DecideThreshold,
+				})
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return 0, firstErr
+	}
+
+	tx, err := m.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin backfill commit for topic %d: %w", topicID, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Lock the topic row FOR SHARE so a concurrent DeleteTopic (FOR UPDATE)
+	// cannot commit between this check and the article_topics inserts.
+	var lockedID int64
+	if err := tx.QueryRow(ctx,
+		`SELECT id FROM topics WHERE id = $1 AND status = 'active' FOR SHARE`,
+		topicID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("lock topic %d for backfill commit: %w", topicID, err)
+	}
+
+	var matched int
+	var dropIDs []int64
+	for _, res := range results {
+		if res.passed {
+			matched++
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO article_topics (article_id, topic_id, confidence, assigned_at)
+				VALUES ($1, $2, $3, now())
+				ON CONFLICT (article_id, topic_id) DO UPDATE SET
+					confidence = EXCLUDED.confidence,
+					assigned_at = now()`,
+				res.articleID, topicID, float32(res.score)); err != nil {
+				return 0, fmt.Errorf("upsert backfill topic %d article %d: %w", topicID, res.articleID, err)
+			}
+		} else {
+			dropIDs = append(dropIDs, res.articleID)
+		}
+	}
+	if len(dropIDs) > 0 {
+		if _, err := tx.Exec(ctx,
+			`DELETE FROM article_topics WHERE topic_id = $1 AND article_id = ANY($2::bigint[])`,
+			topicID, dropIDs); err != nil {
+			return 0, fmt.Errorf("prune non-matching articles for topic %d: %w", topicID, err)
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit backfill for topic %d: %w", topicID, err)
+	}
+	return matched, nil
 }
 
 // topicBestExcerpt prefers substantive feed text and supplements it with the
@@ -609,7 +854,11 @@ func topicAssignmentState(title, excerpt string, candidates []topicCandidate) st
 	builder.WriteString(excerpt)
 	builder.WriteString("\n\nCandidate topics:\n")
 	for _, candidate := range candidates {
-		fmt.Fprintf(&builder, "- %s: %s\n", candidate.Name, candidate.Description)
+		if candidate.Source == "manual" {
+			fmt.Fprintf(&builder, "- %s (custom topic): %s\n", candidate.Name, candidate.criteria())
+		} else {
+			fmt.Fprintf(&builder, "- %s: %s\n", candidate.Name, candidate.Description)
+		}
 	}
 	return builder.String()
 }

@@ -11,6 +11,7 @@ export interface SidebarProps {
   onSelectScope: (scope: StreamScope, scopeId?: number | null) => void
   onTopicFeedback: (topicId: number, value: -1 | 0 | 1) => void
   onAddFeed: () => void
+  onManageTopics?: () => void
 }
 
 function isActiveTopic(topic: SidebarTopic): boolean {
@@ -79,6 +80,7 @@ export function Sidebar({
   onSelectScope,
   onTopicFeedback,
   onAddFeed,
+  onManageTopics,
 }: SidebarProps) {
   const [feedsOpen, setFeedsOpen] = useState(false)
   const [feedQuery, setFeedQuery] = useState('')
@@ -158,9 +160,19 @@ export function Sidebar({
           </nav>
 
           <section className="mt-6">
-            <h2 className="px-2.5 pb-1.5 text-[13px] font-medium text-muted">
-              Topics
-            </h2>
+            <div className="flex items-center justify-between px-2.5 pb-1.5">
+              <h2 className="text-[13px] font-medium text-muted">Topics</h2>
+              {onManageTopics ? (
+                <button
+                  type="button"
+                  aria-label="Manage topics"
+                  onClick={onManageTopics}
+                  className="rounded px-1.5 py-0.5 text-[13px] font-medium text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt"
+                >
+                  + New
+                </button>
+              ) : null}
+            </div>
             <div className="space-y-0.5">
               {[...activeTopics, ...mutedTopics].map((topic) => {
                 const selected = isSelected('topic', topic.id)
@@ -180,6 +192,13 @@ export function Sidebar({
                       onClick={() => onSelectScope('topic', topic.id)}
                       className={`${rowBase} min-w-0 flex-1 ${selected ? rowSelected : rowIdle}`}
                     >
+                      {topic.source === 'manual' ? (
+                        <span
+                          aria-hidden="true"
+                          title="Custom topic"
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-cobalt"
+                        />
+                      ) : null}
                       <span className="min-w-0 flex-1 truncate">{topic.name}</span>{' '}
                       <span className="shrink-0 text-[13px] tabular-nums text-muted">
                         {topic.unread_count}

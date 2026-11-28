@@ -16,6 +16,7 @@ import type {
   StreamPage,
   StreamScope,
   StreamSort,
+  TopicRecord,
 } from './types'
 
 export class ApiError extends Error {
@@ -116,6 +117,16 @@ export interface FeedPatch {
   category_id?: number | null
   category_name?: string
   clear_category?: boolean
+}
+
+export interface TopicCreateInput {
+  name: string
+  prompt: string
+}
+
+export interface TopicPatch {
+  name?: string
+  prompt?: string
 }
 
 export const apiClient = {
@@ -272,6 +283,18 @@ export const apiClient = {
   },
 
   exportOPMLUrl: '/api/feeds/opml',
+
+  createTopic(input: TopicCreateInput): Promise<TopicRecord> {
+    return jsonRequest<TopicRecord>('/api/topics', 'POST', input)
+  },
+
+  updateTopic(id: number, patch: TopicPatch): Promise<TopicRecord> {
+    return jsonRequest<TopicRecord>(`/api/topics/${id}`, 'PATCH', patch)
+  },
+
+  deleteTopic(id: number): Promise<void> {
+    return request<void>(`/api/topics/${id}`, { method: 'DELETE' })
+  },
 
   getHealth(): Promise<HealthStatus> {
     return request<HealthStatus>('/api/health')
