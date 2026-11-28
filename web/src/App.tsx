@@ -114,6 +114,9 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false)
   const [feedManagerOpen, setFeedManagerOpen] = useState(false)
+  const [editFeedId, setEditFeedId] = useState<number | null>(null)
+  const [confirmingHeaderDelete, setConfirmingHeaderDelete] = useState(false)
+  const [deletingHeaderFeed, setDeletingHeaderFeed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const navLockRef = useRef(false)
@@ -460,6 +463,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     }
     if (feedManagerOpen) {
       setFeedManagerOpen(false)
+      setEditFeedId(null)
       return
     }
     const item = items[focus.itemIndex]
@@ -488,7 +492,20 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     }
   }
 
+  useEffect(() => {
+    if (!shortcutsOpen) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setShortcutsOpen(false)
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [shortcutsOpen])
+
   useKeyboardNav({
+    enabled: !feedManagerOpen && !shortcutsOpen && !quickSwitcherOpen,
     focus,
     itemCount: items.length,
     getSubCount: subCount,
@@ -537,6 +554,48 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   })
 
   const title = streamTitle(store)
+  const activeFeed =
+    store.scope === 'feed' && store.scopeId != null
+      ? (store.sidebar?.feeds.find((feed) => feed.id === store.scopeId) ?? null)
+      : null
+
+  useEffect(() => {
+    setConfirmingHeaderDelete(false)
+  }, [store.scope, store.scopeId])
+
+  function openFeedManager(feedId: number | null = null): void {
+    setEditFeedId(feedId)
+    setFeedManagerOpen(true)
+  }
+
+  async function deleteFeedById(id: number): Promise<void> {
+    const feedTitle =
+      store.sidebar?.feeds.find((feed) => feed.id === id)?.title ?? 'feed'
+    await apiClient.deleteFeed(id)
+    setConfirmingHeaderDelete(false)
+    await store.refreshSidebar()
+    if (store.scope === 'feed' && store.scopeId === id) {
+      selectScope('all', null)
+    }
+    store.showToast({ message: `Unsubscribed from ${feedTitle}` })
+  }
+
+  async function handleHeaderDelete(id: number): Promise<void> {
+    if (deletingHeaderFeed) return
+    setDeletingHeaderFeed(true)
+    try {
+      await deleteFeedById(id)
+    } catch (error) {
+      setConfirmingHeaderDelete(false)
+      const message =
+        error instanceof Error && error.message
+          ? error.message
+          : 'Could not unsubscribe from feed'
+      store.showToast({ message })
+    } finally {
+      setDeletingHeaderFeed(false)
+    }
+  }
 
   return (
     <div className="flex min-h-screen bg-white text-zinc-900">
@@ -550,7 +609,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         onTopicFeedback={(topicId, value) =>
           void store.setFeedback('topic', topicId, value)
         }
-        onAddFeed={() => setFeedManagerOpen(true)}
+        onAddFeed={() => openFeedManager(null)}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -603,6 +662,48 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             </button>
           </div>
           <div className="ml-auto flex min-w-0 items-center gap-2">
+            {activeFeed ? (
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Edit feed"
+                  onClick={() => openFeedManager(activeFeed.id)}
+                  className="shrink-0 rounded-md border border-zinc-200 px-2.5 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 hover:text-zinc-900"
+                >
+                  Edit
+                </button>
+                {confirmingHeaderDelete ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={deletingHeaderFeed}
+                      aria-label={`Confirm unsubscribe from ${activeFeed.title}`}
+                      onClick={() => void handleHeaderDelete(activeFeed.id)}
+                      className="shrink-0 rounded-md bg-red-600 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {deletingHeaderFeed ? 'Removing...' : 'Confirm'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingHeaderFeed}
+                      onClick={() => setConfirmingHeaderDelete(false)}
+                      className="shrink-0 rounded-md px-2 py-1.5 text-xs font-medium text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label={`Unsubscribe from ${activeFeed.title}`}
+                    onClick={() => setConfirmingHeaderDelete(true)}
+                    className="shrink-0 rounded-md px-2 py-1.5 text-xs font-medium text-zinc-500 transition-colors hover:bg-red-50 hover:text-red-600"
+                  >
+                    Unsubscribe
+                  </button>
+                )}
+              </div>
+            ) : null}
             <input
               ref={searchRef}
               type="search"
@@ -653,6 +754,16 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             <h1 className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight text-zinc-900">
               {title}
             </h1>
+            {activeFeed ? (
+              <button
+                type="button"
+                aria-label="Edit feed"
+                onClick={() => openFeedManager(activeFeed.id)}
+                className="shrink-0 rounded-md border border-zinc-200 px-2 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100"
+              >
+                Edit
+              </button>
+            ) : null}
             <div
               role="group"
               aria-label="Sort order"
@@ -771,7 +882,11 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         open={feedManagerOpen}
         feeds={store.sidebar?.feeds ?? []}
         categories={store.sidebar?.categories ?? []}
-        onClose={() => setFeedManagerOpen(false)}
+        initialEditFeedId={editFeedId}
+        onClose={() => {
+          setFeedManagerOpen(false)
+          setEditFeedId(null)
+        }}
         exportOPMLUrl={apiClient.exportOPMLUrl}
         onDiscover={apiClient.discoverFeeds}
         onCreateFeed={async (input) => {
@@ -782,10 +897,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           await apiClient.updateFeed(id, patch)
           await store.refreshSidebar()
         }}
-        onDeleteFeed={async (id) => {
-          await apiClient.deleteFeed(id)
-          await store.refreshSidebar()
-        }}
+        onDeleteFeed={deleteFeedById}
         onImportOPML={async (file) => {
           await apiClient.importOPML(file)
           await store.refreshSidebar()

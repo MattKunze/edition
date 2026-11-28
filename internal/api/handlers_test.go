@@ -748,16 +748,40 @@ func TestAPIFeedCRUDAndOPML(t *testing.T) {
 	}
 
 	resp = app.requestJSON(t, http.MethodPatch, fmt.Sprintf("/api/feeds/%d", created.ID), map[string]any{
-		"title":  "Renamed API Feed",
-		"paused": true,
+		"title":         "Renamed API Feed",
+		"url":           "https://api-feeds.example/new-feed.xml",
+		"category_name": "Engineering",
+		"paused":        true,
 	})
 	var updated model.Feed
 	decodeAPIResponse(t, resp, http.StatusOK, &updated)
 	if updated.Title != "Renamed API Feed" {
 		t.Errorf("updated title = %q, want Renamed API Feed", updated.Title)
 	}
+	if updated.URL != "https://api-feeds.example/new-feed.xml" {
+		t.Errorf("updated url = %q, want https://api-feeds.example/new-feed.xml", updated.URL)
+	}
+	if updated.CategoryID == nil || updated.CategoryName != "Engineering" {
+		t.Errorf("updated category = (%v, %q), want non-nil Engineering", updated.CategoryID, updated.CategoryName)
+	}
 	if !updated.Paused {
 		t.Error("updated paused = false, want true")
+	}
+
+	resp = app.requestJSON(t, http.MethodPatch, fmt.Sprintf("/api/feeds/%d", created.ID), map[string]any{
+		"url": "javascript:alert(1)",
+	})
+	if msg := decodeAPIError(t, resp, http.StatusBadRequest); msg == "" {
+		t.Error("invalid feed URL returned empty error")
+	}
+
+	resp = app.requestJSON(t, http.MethodPatch, fmt.Sprintf("/api/feeds/%d", created.ID), map[string]any{
+		"clear_category": true,
+	})
+	var clearedCat model.Feed
+	decodeAPIResponse(t, resp, http.StatusOK, &clearedCat)
+	if clearedCat.CategoryID != nil || clearedCat.CategoryName != "" {
+		t.Errorf("after clear_category got (%v, %q), want nil/empty", clearedCat.CategoryID, clearedCat.CategoryName)
 	}
 
 	opmlXML := `<?xml version="1.0" encoding="UTF-8"?>

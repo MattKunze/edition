@@ -145,58 +145,150 @@ func (s *FeedService) CreateFeed(ctx context.Context, url string, title string, 
 		return nil, err
 	}
 
-	if s.poller != nil {
-		// Detach from the request context so a client disconnect cannot
-		// cancel the poll, but bound the work so it cannot run forever.
-		go func() {
-			bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-			defer cancel()
-			_ = s.poller.PollFeedNow(bgCtx, feed.ID)
-		}()
-	}
+	s.triggerBackgroundPoll(ctx, feed.ID)
 	return feed, nil
 }
 
-// UpdateFeed applies only the supplied fields to feed id. clearCategory takes
-// precedence over a supplied categoryID.
-func (s *FeedService) UpdateFeed(ctx context.Context, id int64, title *string, categoryID *int64, clearCategory bool, paused *bool) (*model.Feed, error) {
+// FeedUpdate carries the optional fields to apply in UpdateFeed. Nil fields
+// stay unchanged; ClearCategory takes precedence over CategoryID and CategoryName.
+type FeedUpdate struct {
+	Title         *string
+	URL           *string
+	CategoryID    *int64
+	CategoryName  *string
+	ClearCategory bool
+	Paused        *bool
+}
+
+// UpdateFeed applies only the supplied fields to feed id. Changing the URL
+// resets HTTP cache/error state and triggers a fresh background poll when the
+// feed is active.
+func (s *FeedService) UpdateFeed(ctx context.Context, id int64, patch FeedUpdate) (*model.Feed, error) {
 	var newTitle string
-	titleSet := title != nil
+	titleSet := patch.Title != nil
 	if titleSet {
-		newTitle = strings.TrimSpace(*title)
+		newTitle = strings.TrimSpace(*patch.Title)
 		if newTitle == "" {
 			return nil, ErrInvalidInput
 		}
 	}
 
-	categorySet := clearCategory || categoryID != nil
-	var newCategoryID *int64
-	if categorySet && !clearCategory {
-		newCategoryID = categoryID
+	var newURL string
+	urlSet := patch.URL != nil
+	if urlSet {
+		newURL = strings.TrimSpace(*patch.URL)
+		if newURL == "" || feeds.SafeHTTPURL(newURL) == "" {
+			return nil, ErrInvalidInput
+		}
+	}
+
+	var newCategoryName string
+	categoryNameSet := !patch.ClearCategory && patch.CategoryName != nil
+	if categoryNameSet {
+		newCategoryName = strings.TrimSpace(*patch.CategoryName)
+		if newCategoryName == "" {
+			return nil, ErrInvalidInput
+		}
 	}
 
 	var pausedValue bool
-	pausedSet := paused != nil
+	pausedSet := patch.Paused != nil
 	if pausedSet {
-		pausedValue = *paused
+		pausedValue = *patch.Paused
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin feed update: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var currentURL string
+	if err := tx.QueryRow(ctx, `SELECT url FROM feeds WHERE id = $1 FOR UPDATE`, id).Scan(&currentURL); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("lock feed %d: %w", id, err)
+	}
+
+	urlChanged := urlSet && newURL != currentURL
+
+	categorySet := patch.ClearCategory || patch.CategoryID != nil || categoryNameSet
+	var newCategoryID *int64
+	if categorySet && !patch.ClearCategory {
+		if categoryNameSet {
+			var resolvedID int64
+			err := tx.QueryRow(ctx, `
+				SELECT id FROM categories
+				WHERE lower(name) = lower($1)
+				ORDER BY id
+				LIMIT 1`, newCategoryName).Scan(&resolvedID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = tx.QueryRow(ctx, `
+					INSERT INTO categories (name)
+					VALUES ($1)
+					ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+					RETURNING id`, newCategoryName).Scan(&resolvedID)
+			}
+			if err != nil {
+				return nil, feedWriteError("upsert category", err)
+			}
+			newCategoryID = &resolvedID
+		} else {
+			newCategoryID = patch.CategoryID
+		}
 	}
 
 	var updatedID int64
-	if err := s.pool.QueryRow(ctx, `
+	if err := tx.QueryRow(ctx, `
 		UPDATE feeds SET
 			title = CASE WHEN $2 THEN $3 ELSE title END,
-			category_id = CASE WHEN $4::boolean THEN $5::bigint ELSE category_id END,
-			paused = CASE WHEN $6 THEN $7 ELSE paused END
+			url = CASE WHEN $4 THEN $5 ELSE url END,
+			etag = CASE WHEN $4 THEN '' ELSE etag END,
+			last_modified = CASE WHEN $4 THEN '' ELSE last_modified END,
+			last_error = CASE WHEN $4 THEN '' ELSE last_error END,
+			error_count = CASE WHEN $4 THEN 0 ELSE error_count END,
+			next_poll_at = CASE WHEN $4 THEN now() ELSE next_poll_at END,
+			category_id = CASE WHEN $6::boolean THEN $7::bigint ELSE category_id END,
+			paused = CASE WHEN $8 THEN $9 ELSE paused END
 		WHERE id = $1
 		RETURNING id`,
-		id, titleSet, newTitle, categorySet, newCategoryID, pausedSet, pausedValue).Scan(&updatedID); err != nil {
+		id,
+		titleSet, newTitle,
+		urlChanged, newURL,
+		categorySet, newCategoryID,
+		pausedSet, pausedValue).Scan(&updatedID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, feedWriteError("update feed", err)
 	}
 
-	return s.feedByID(ctx, id)
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("commit feed update: %w", err)
+	}
+
+	feed, err := s.feedByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if urlChanged && !feed.Paused {
+		s.triggerBackgroundPoll(ctx, feed.ID)
+	}
+	return feed, nil
+}
+
+func (s *FeedService) triggerBackgroundPoll(ctx context.Context, feedID int64) {
+	if s.poller == nil {
+		return
+	}
+	// Detach from the request context so a client disconnect cannot cancel the
+	// poll, while bounding the work so it cannot run forever.
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		_ = s.poller.PollFeedNow(bgCtx, feedID)
+	}()
 }
 
 // DeleteFeed removes a feed and, by cascade, its articles.

@@ -609,4 +609,103 @@ describe('App', () => {
       expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' }),
     )
   })
+
+  it('TestSingleFeedHeaderAllowsQuickEditAndUnsubscribe', async () => {
+    let deletedFeedId: number | null = null
+    let patchedBody: unknown = null
+    const fetchMock = await renderLoadedApp(
+      readerRoutes({
+        'PATCH /api/feeds/1': ({ init }) => {
+          patchedBody = init?.body ? JSON.parse(String(init.body)) : null
+          return jsonResponse({
+            id: 1,
+            kind: 'rss',
+            title: 'Techmeme',
+            url: 'https://techmeme.example/new-feed',
+            category_id: 9,
+            category_name: 'News',
+            unread_count: 3,
+            error_count: 0,
+            paused: false,
+          })
+        },
+        'DELETE /api/feeds/1': () => {
+          deletedFeedId = 1
+          return { ok: true, status: 204, json: async () => undefined } as unknown as Response
+        },
+      }),
+    )
+
+    // On All Unread, single-feed Edit/Unsubscribe actions do not appear.
+    expect(screen.queryByRole('button', { name: 'Edit feed' })).not.toBeInTheDocument()
+
+    // Navigate to single feed Techmeme.
+    const sidebar = screen.getByTestId('sidebar')
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Feeds' }))
+    fireEvent.click(within(sidebar).getByTestId('feed-row-1'))
+
+    await waitFor(() =>
+      expect(screen.getAllByRole('heading', { name: 'Techmeme' }).length).toBeGreaterThan(0),
+    )
+
+    // Quick Edit opens Manage feeds directly on Techmeme in edit mode.
+    const editButtons = screen.getAllByRole('button', { name: 'Edit feed' })
+    fireEvent.click(editButtons[0])
+
+    const dialog = await screen.findByRole('dialog', { name: 'Manage feeds' })
+    const feedRow = within(dialog).getByTestId('manage-feed-1')
+    const urlInput = within(feedRow).getByLabelText('Feed URL')
+    expect(urlInput).toHaveValue('https://techmeme.example/feed')
+
+    // Reader hotkeys must stay inert while FeedManagerModal is open.
+    fetchMock.mockClear()
+    fireEvent.keyDown(document, { key: 'm' })
+    fireEvent.keyDown(document, { key: '?' })
+    expect(screen.queryByRole('dialog', { name: /shortcuts/i })).not.toBeInTheDocument()
+    expect(readMutationCalls(fetchMock)).toHaveLength(0)
+
+    fireEvent.change(urlInput, { target: { value: 'https://techmeme.example/new-feed' } })
+    fireEvent.click(within(feedRow).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() =>
+      expect(patchedBody).toEqual({ url: 'https://techmeme.example/new-feed' }),
+    )
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close feed manager' }))
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Manage feeds' })).not.toBeInTheDocument(),
+    )
+
+    // Quick Unsubscribe in feed header requires confirmation, then returns to All Unread.
+    fireEvent.click(screen.getByRole('button', { name: 'Unsubscribe from Techmeme' }))
+    expect(deletedFeedId).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm unsubscribe from Techmeme' }))
+
+    await waitFor(() => expect(deletedFeedId).toBe(1))
+    await waitFor(() =>
+      expect(screen.getAllByRole('heading', { name: 'All Unread' }).length).toBeGreaterThan(0),
+    )
+    expect(fetchMock).toHaveBeenCalled()
+  })
+
+  it('TestSingleFeedHeaderUnsubscribeFailureShowsToastAndResetsConfirm', async () => {
+    await renderLoadedApp(
+      readerRoutes({
+        'DELETE /api/feeds/1': () => jsonResponse({ error: 'Server exploded' }, 500),
+      }),
+    )
+
+    const sidebar = screen.getByTestId('sidebar')
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Feeds' }))
+    fireEvent.click(within(sidebar).getByTestId('feed-row-1'))
+    await waitFor(() =>
+      expect(screen.getAllByRole('heading', { name: 'Techmeme' }).length).toBeGreaterThan(0),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unsubscribe from Techmeme' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm unsubscribe from Techmeme' }))
+
+    expect(await screen.findByText('Server exploded')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Unsubscribe from Techmeme' })).toBeInTheDocument()
+  })
 })

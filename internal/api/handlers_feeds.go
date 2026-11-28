@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/obra/edition/internal/service"
 )
 
 // maxOPMLBodyBytes bounds raw and multipart OPML uploads.
@@ -64,7 +66,9 @@ func (h *handlers) updateFeed(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Title         *string `json:"title"`
+		URL           *string `json:"url"`
 		CategoryID    *int64  `json:"category_id"`
+		CategoryName  *string `json:"category_name"`
 		ClearCategory bool    `json:"clear_category"`
 		Paused        *bool   `json:"paused"`
 	}
@@ -72,7 +76,14 @@ func (h *handlers) updateFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	feed, err := h.feeds.UpdateFeed(r.Context(), id, body.Title, body.CategoryID, body.ClearCategory, body.Paused)
+	feed, err := h.feeds.UpdateFeed(r.Context(), id, service.FeedUpdate{
+		Title:         body.Title,
+		URL:           body.URL,
+		CategoryID:    body.CategoryID,
+		CategoryName:  body.CategoryName,
+		ClearCategory: body.ClearCategory,
+		Paused:        body.Paused,
+	})
 	if err != nil {
 		writeServiceError(w, err)
 		return

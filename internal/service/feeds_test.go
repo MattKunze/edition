@@ -137,7 +137,7 @@ func TestCreateUpdateDeleteFeedAndHealth(t *testing.T) {
 
 	newTitle := "Renamed Feed"
 	paused := true
-	updated, err := svc.UpdateFeed(ctx, feed.ID, &newTitle, nil, false, &paused)
+	updated, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{Title: &newTitle, Paused: &paused})
 	if err != nil {
 		t.Fatalf("UpdateFeed: %v", err)
 	}
@@ -289,11 +289,11 @@ func TestFeedValidationAndCategoryUpdate(t *testing.T) {
 	}
 
 	blank := "   "
-	if _, err := svc.UpdateFeed(ctx, feed.ID, &blank, nil, false, nil); !errors.Is(err, service.ErrInvalidInput) {
+	if _, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{Title: &blank}); !errors.Is(err, service.ErrInvalidInput) {
 		t.Errorf("UpdateFeed with blank title error = %v, want ErrInvalidInput", err)
 	}
 
-	cleared, err := svc.UpdateFeed(ctx, feed.ID, nil, nil, true, nil)
+	cleared, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{ClearCategory: true})
 	if err != nil {
 		t.Fatalf("UpdateFeed clearCategory: %v", err)
 	}
@@ -301,7 +301,7 @@ func TestFeedValidationAndCategoryUpdate(t *testing.T) {
 		t.Errorf("after clearCategory CategoryID = %v, CategoryName = %q, want both empty", cleared.CategoryID, cleared.CategoryName)
 	}
 
-	set, err := svc.UpdateFeed(ctx, feed.ID, nil, &categoryID, false, nil)
+	set, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{CategoryID: &categoryID})
 	if err != nil {
 		t.Fatalf("UpdateFeed set category: %v", err)
 	}
@@ -309,7 +309,7 @@ func TestFeedValidationAndCategoryUpdate(t *testing.T) {
 		t.Errorf("after setting category CategoryID = %v, CategoryName = %q, want %d Tech", set.CategoryID, set.CategoryName, categoryID)
 	}
 
-	precedence, err := svc.UpdateFeed(ctx, feed.ID, nil, &categoryID, true, nil)
+	precedence, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{CategoryID: &categoryID, ClearCategory: true})
 	if err != nil {
 		t.Fatalf("UpdateFeed clearCategory precedence: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestFeedValidationAndCategoryUpdate(t *testing.T) {
 			precedence.CategoryID, precedence.CategoryName)
 	}
 
-	noop, err := svc.UpdateFeed(ctx, feed.ID, nil, nil, false, nil)
+	noop, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{})
 	if err != nil {
 		t.Fatalf("UpdateFeed with no fields: %v", err)
 	}
@@ -327,8 +327,117 @@ func TestFeedValidationAndCategoryUpdate(t *testing.T) {
 	}
 
 	title := "Missing"
-	if _, err := svc.UpdateFeed(ctx, int64(9999999), &title, nil, false, nil); !errors.Is(err, service.ErrNotFound) {
+	if _, err := svc.UpdateFeed(ctx, int64(9999999), service.FeedUpdate{Title: &title}); !errors.Is(err, service.ErrNotFound) {
 		t.Errorf("UpdateFeed missing feed error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestUpdateFeedURLAndCategoryName(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	pool := db.NewTestPool(t)
+	poller := newRecordingPoller()
+	svc := service.NewFeedService(pool, nil, poller, nil)
+
+	feed, err := svc.CreateFeed(ctx, "https://old.example/rss.xml", "Example", nil)
+	if err != nil {
+		t.Fatalf("CreateFeed: %v", err)
+	}
+	poller.waitForCall(t, feed.ID)
+
+	other, err := svc.CreateFeed(ctx, "https://other.example/rss.xml", "Other", nil)
+	if err != nil {
+		t.Fatalf("CreateFeed other: %v", err)
+	}
+	poller.waitForCall(t, other.ID)
+
+	// Seed HTTP cache and error state to verify changing URL resets them, while
+	// submitting the unchanged URL preserves them.
+	if _, err := pool.Exec(ctx, `
+		UPDATE feeds
+		SET etag = '"v1"', last_modified = 'Mon, 01 Jan 2026 00:00:00 GMT',
+		    last_error = 'timeout', error_count = 3
+		WHERE id = $1`, feed.ID); err != nil {
+		t.Fatalf("seed feed cache state: %v", err)
+	}
+
+	sameURL := "https://old.example/rss.xml"
+	unchanged, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{URL: &sameURL})
+	if err != nil {
+		t.Fatalf("UpdateFeed unchanged URL: %v", err)
+	}
+	if unchanged.ETag != `"v1"` || unchanged.ErrorCount != 3 || unchanged.LastError != "timeout" {
+		t.Fatalf("unchanged URL wiped state: etag=%q errCount=%d lastErr=%q", unchanged.ETag, unchanged.ErrorCount, unchanged.LastError)
+	}
+
+	for _, bad := range []string{"   ", "javascript:alert(1)", "ftp://example.com/feed.xml"} {
+		badURL := bad
+		if _, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{URL: &badURL}); !errors.Is(err, service.ErrInvalidInput) {
+			t.Errorf("UpdateFeed(%q) error = %v, want ErrInvalidInput", bad, err)
+		}
+	}
+
+	dupURL := other.URL
+	if _, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{URL: &dupURL}); !errors.Is(err, service.ErrConflict) {
+		t.Errorf("UpdateFeed duplicate URL error = %v, want ErrConflict", err)
+	}
+
+	newURL := "  https://new.example/atom.xml  "
+	newCategory := "  Newsletters  "
+	updated, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{
+		URL:          &newURL,
+		CategoryName: &newCategory,
+	})
+	if err != nil {
+		t.Fatalf("UpdateFeed URL + CategoryName: %v", err)
+	}
+	if updated.URL != "https://new.example/atom.xml" {
+		t.Errorf("updated URL = %q, want https://new.example/atom.xml", updated.URL)
+	}
+	if updated.ETag != "" || updated.LastModified != "" || updated.LastError != "" || updated.ErrorCount != 0 {
+		t.Errorf("URL change did not clear cache/error state: %+v", updated)
+	}
+	if updated.CategoryID == nil || updated.CategoryName != "Newsletters" {
+		t.Errorf("updated category = (%v, %q), want non-nil Newsletters", updated.CategoryID, updated.CategoryName)
+	}
+	poller.waitForCall(t, feed.ID)
+
+	// Reusing an existing category name (even with different casing) attaches to
+	// the same category ID without creating a near-duplicate.
+	reuseName := "newsletters"
+	otherUpdated, err := svc.UpdateFeed(ctx, other.ID, service.FeedUpdate{CategoryName: &reuseName})
+	if err != nil {
+		t.Fatalf("UpdateFeed reuse CategoryName: %v", err)
+	}
+	if otherUpdated.CategoryID == nil || *otherUpdated.CategoryID != *updated.CategoryID || otherUpdated.CategoryName != "Newsletters" {
+		t.Errorf("reused category = (%v, %q), want (%v, Newsletters)", otherUpdated.CategoryID, otherUpdated.CategoryName, updated.CategoryID)
+	}
+
+	blankCat := "   "
+	if _, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{CategoryName: &blankCat}); !errors.Is(err, service.ErrInvalidInput) {
+		t.Errorf("UpdateFeed blank CategoryName error = %v, want ErrInvalidInput", err)
+	}
+
+	// Updating a missing feed must not create an orphan category row.
+	orphanCat := "NeverCreated"
+	if _, err := svc.UpdateFeed(ctx, int64(9999999), service.FeedUpdate{CategoryName: &orphanCat}); !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("UpdateFeed missing feed with CategoryName error = %v, want ErrNotFound", err)
+	}
+	var orphanCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM categories WHERE name = $1`, orphanCat).Scan(&orphanCount); err != nil {
+		t.Fatalf("count orphan categories: %v", err)
+	}
+	if orphanCount != 0 {
+		t.Errorf("orphan category count = %d, want 0", orphanCount)
+	}
+
+	cleared, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{CategoryName: &reuseName, ClearCategory: true})
+	if err != nil {
+		t.Fatalf("UpdateFeed ClearCategory precedence over CategoryName: %v", err)
+	}
+	if cleared.CategoryID != nil || cleared.CategoryName != "" {
+		t.Errorf("cleared category = (%v, %q), want nil/empty", cleared.CategoryID, cleared.CategoryName)
 	}
 }
 

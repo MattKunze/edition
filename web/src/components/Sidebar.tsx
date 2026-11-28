@@ -310,9 +310,9 @@ export function Sidebar({
           <button
             type="button"
             onClick={onAddFeed}
-            className="flex w-full items-center justify-center gap-1 rounded-md border border-dashed border-stone-300 px-3 py-2 text-sm font-medium text-stone-600 transition-colors hover:border-stone-400 hover:bg-white hover:text-stone-900"
+            className="flex w-full items-center justify-center gap-1 rounded-md border border-stone-300 bg-white px-3 py-1.5 text-sm font-medium text-stone-700 transition-colors hover:border-stone-400 hover:bg-stone-50 hover:text-stone-900"
           >
-            + Add Feed
+            Manage Feeds
           </button>
         </div>
       </aside>

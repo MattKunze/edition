@@ -281,7 +281,7 @@ describe('Sidebar', () => {
     await user.click(screen.getByRole('button', { name: /Ars Technica/ }))
     expect(props.onSelectScope).toHaveBeenCalledWith('feed', 10)
 
-    await user.click(screen.getByRole('button', { name: '+ Add Feed' }))
+    await user.click(screen.getByRole('button', { name: 'Manage Feeds' }))
     expect(props.onAddFeed).toHaveBeenCalledTimes(1)
   })
 
@@ -416,29 +416,103 @@ describe('FeedManagerModal', () => {
     expect(actions.onImportOPML).toHaveBeenCalledWith(file)
   })
 
-  it('renames, pauses, resumes, and confirms unsubscribe on feeds', async () => {
+  it('renders condensed rows, expands inline editor for name/URL/category, pauses, and confirms unsubscribe', async () => {
     const user = userEvent.setup()
     const { actions } = renderModal()
 
-    const feedBlock = screen.getByTestId('manage-feed-10')
-    const rename = within(feedBlock).getByLabelText('Rename Ars Technica')
-    await user.clear(rename)
-    await user.type(rename, 'Ars Weekly')
-    await user.click(within(feedBlock).getByRole('button', { name: 'Save name' }))
-    expect(actions.onUpdateFeed).toHaveBeenCalledWith(10, { title: 'Ars Weekly' })
+    // Condensed rows hide edit inputs until Edit is clicked.
+    expect(screen.queryByLabelText('Feed name')).not.toBeInTheDocument()
 
-    await user.click(within(feedBlock).getByRole('button', { name: 'Pause Ars Technica' }))
+    const feedRow = screen.getByTestId('manage-feed-10')
+    await user.click(within(feedRow).getByRole('button', { name: 'Edit Ars Technica' }))
+
+    const nameInput = within(feedRow).getByLabelText('Feed name')
+    const urlInput = within(feedRow).getByLabelText('Feed URL')
+    const categorySelect = within(feedRow).getByLabelText('Category')
+    expect(nameInput).toHaveValue('Ars Technica')
+    expect(urlInput).toHaveValue('https://ars.example.com/feed')
+    expect(categorySelect).toHaveValue('1')
+
+    await user.clear(nameInput)
+    await user.type(nameInput, 'Ars Weekly')
+    await user.clear(urlInput)
+    await user.type(urlInput, 'https://ars.example.com/atom.xml')
+    await user.selectOptions(categorySelect, '2')
+    await user.click(within(feedRow).getByRole('button', { name: 'Save' }))
+
+    expect(actions.onUpdateFeed).toHaveBeenCalledWith(10, {
+      title: 'Ars Weekly',
+      url: 'https://ars.example.com/atom.xml',
+      category_id: 2,
+    })
+    expect(within(feedRow).queryByLabelText('Feed name')).not.toBeInTheDocument()
+
+    // Clearing category sends clear_category: true.
+    await user.click(within(feedRow).getByRole('button', { name: 'Edit Ars Technica' }))
+    await user.selectOptions(within(feedRow).getByLabelText('Category'), '')
+    await user.click(within(feedRow).getByRole('button', { name: 'Save' }))
+    expect(actions.onUpdateFeed).toHaveBeenCalledWith(10, { clear_category: true })
+
+    // Creating a new category sends category_name.
+    const looseRow = screen.getByTestId('manage-feed-13')
+    await user.click(within(looseRow).getByRole('button', { name: 'Edit Loose Feed' }))
+    await user.selectOptions(within(looseRow).getByLabelText('Category'), '__new__')
+    await user.type(within(looseRow).getByLabelText('New category name'), 'Newsletters')
+    await user.click(within(looseRow).getByRole('button', { name: 'Save' }))
+    expect(actions.onUpdateFeed).toHaveBeenCalledWith(13, {
+      category_name: 'Newsletters',
+    })
+
+    await user.click(within(feedRow).getByRole('button', { name: 'Pause Ars Technica' }))
     expect(actions.onUpdateFeed).toHaveBeenCalledWith(10, { paused: true })
 
-    const pausedBlock = screen.getByTestId('manage-feed-12')
-    await user.click(within(pausedBlock).getByRole('button', { name: 'Resume Local Gazette' }))
+    const pausedRow = screen.getByTestId('manage-feed-12')
+    await user.click(within(pausedRow).getByRole('button', { name: 'Resume Local Gazette' }))
     expect(actions.onUpdateFeed).toHaveBeenCalledWith(12, { paused: false })
 
-    await user.click(within(feedBlock).getByRole('button', { name: 'Unsubscribe Ars Technica' }))
+    await user.click(within(feedRow).getByRole('button', { name: 'Unsubscribe Ars Technica' }))
     expect(actions.onDeleteFeed).not.toHaveBeenCalled()
     await user.click(
-      within(feedBlock).getByRole('button', { name: 'Confirm unsubscribe Ars Technica' }),
+      within(feedRow).getByRole('button', { name: 'Confirm unsubscribe Ars Technica' }),
     )
     expect(actions.onDeleteFeed).toHaveBeenCalledWith(10)
+  })
+
+  it('filters feeds by text and category and opens initialEditFeedId directly in edit mode', async () => {
+    const user = userEvent.setup()
+    renderModal({ initialEditFeedId: 11 })
+
+    const natureRow = screen.getByTestId('manage-feed-11')
+    expect(within(natureRow).getByLabelText('Feed name')).toHaveValue('Nature Daily')
+    expect(within(natureRow).getByLabelText('Feed URL')).toHaveValue(
+      'https://nature.example.com/feed',
+    )
+
+    await user.type(screen.getByLabelText('Filter feeds'), 'gazette')
+    expect(screen.getByTestId('manage-feed-12')).toBeInTheDocument()
+    expect(screen.queryByTestId('manage-feed-10')).not.toBeInTheDocument()
+
+    await user.clear(screen.getByLabelText('Filter feeds'))
+    await user.selectOptions(screen.getByLabelText('Filter by category'), '1')
+    expect(screen.getByTestId('manage-feed-10')).toBeInTheDocument()
+    expect(screen.queryByTestId('manage-feed-12')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('manage-feed-13')).not.toBeInTheDocument()
+
+    await user.selectOptions(screen.getByLabelText('Filter by category'), '__uncategorized__')
+    expect(screen.getByTestId('manage-feed-13')).toBeInTheDocument()
+    expect(screen.queryByTestId('manage-feed-10')).not.toBeInTheDocument()
+  })
+
+  it('first Escape exits inline edit and second Escape closes the modal', async () => {
+    const user = userEvent.setup()
+    const { props } = renderModal({ initialEditFeedId: 10 })
+
+    expect(screen.getByLabelText('Feed name')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByLabelText('Feed name')).not.toBeInTheDocument()
+    expect(props.onClose).not.toHaveBeenCalled()
+
+    await user.keyboard('{Escape}')
+    expect(props.onClose).toHaveBeenCalledTimes(1)
   })
 })

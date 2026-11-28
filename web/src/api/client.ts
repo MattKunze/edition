@@ -111,8 +111,11 @@ export interface FeedCreateInput {
 
 export interface FeedPatch {
   title?: string
+  url?: string
   paused?: boolean
   category_id?: number | null
+  category_name?: string
+  clear_category?: boolean
 }
 
 export const apiClient = {
