@@ -32,13 +32,22 @@ var mediaExtensions = map[string]bool{
 	".mp4":  true,
 }
 
+// MaxIndexedURLLength bounds canonical and extracted URLs well below Postgres's
+// 2712-byte B-tree and GIN index tuple limit. Oversized URLs are tracking or
+// redirect blobs rather than real article links.
+const MaxIndexedURLLength = 2048
+
 // CanonicalizeURL normalizes a URL for deduplication: it lowercases the scheme
 // and host, drops fragments and tracking parameters, trims a non-root trailing
 // slash, and removes default ports. Input that is not an absolute URL comes
-// back unchanged.
+// back unchanged unless it exceeds MaxIndexedURLLength, in which case an empty
+// string is returned.
 func CanonicalizeURL(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme == "" || u.Host == "" {
+		if len(raw) > MaxIndexedURLLength {
+			return ""
+		}
 		return raw
 	}
 
@@ -74,7 +83,11 @@ func CanonicalizeURL(raw string) string {
 		u.Path = strings.TrimRight(u.Path, "/")
 	}
 
-	return u.String()
+	out := u.String()
+	if len(out) > MaxIndexedURLLength {
+		return ""
+	}
+	return out
 }
 
 // ExtractLinkedURLs returns the external article links in an HTML fragment.
@@ -147,7 +160,11 @@ func externalLink(base *url.URL, href string) (string, bool) {
 		return "", false
 	}
 
-	return CanonicalizeURL(resolved.String()), true
+	canonical := CanonicalizeURL(resolved.String())
+	if canonical == "" || len(canonical) > MaxIndexedURLLength {
+		return "", false
+	}
+	return canonical, true
 }
 
 func isShareIntent(host, urlPath string) bool {

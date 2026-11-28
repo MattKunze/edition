@@ -2,6 +2,7 @@ package feeds
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -61,6 +62,11 @@ func TestCanonicalizeURL(t *testing.T) {
 			raw:  "https://example.com:8443/Path/",
 			want: "https://example.com:8443/Path",
 		},
+		{
+			name: "drops oversized URL exceeding Postgres index limit",
+			raw:  "https://example.com/path?blob=" + strings.Repeat("a", 2500),
+			want: "",
+		},
 	}
 
 	for _, tc := range tests {
@@ -114,6 +120,16 @@ func TestExtractLinkedURLs(t *testing.T) {
 		want := []string{"https://example.com/story"}
 
 		if got := ExtractLinkedURLs("https://www.example.com/post", body); !reflect.DeepEqual(got, want) {
+			t.Fatalf("ExtractLinkedURLs() = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("drops oversized external URLs that would exceed Postgres GIN index limit", func(t *testing.T) {
+		longURL := "https://tracker.example.org/click?payload=" + strings.Repeat("x", 2600)
+		body := `<a href="` + longURL + `">huge</a><a href="https://other.example.org/real-story">real</a>`
+		want := []string{"https://other.example.org/real-story"}
+
+		if got := ExtractLinkedURLs("https://news.example.com/post", body); !reflect.DeepEqual(got, want) {
 			t.Fatalf("ExtractLinkedURLs() = %#v, want %#v", got, want)
 		}
 	})
