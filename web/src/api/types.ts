@@ -142,6 +142,7 @@ export interface ReadStateResult {
 }
 
 export interface BulkReadResult {
+  updated?: number
   affected_article_ids?: number[]
 }
 
