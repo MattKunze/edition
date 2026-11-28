@@ -397,4 +397,121 @@ describe('useReaderStore', () => {
     expect(result.current.getCachedArticle(23)).toBeUndefined()
     expect(result.current.error).toBeNull()
   })
+
+  it('TestLogin401AndLogoutTransitions', async () => {
+    let loginStatus = 401
+    let loginBody: unknown = { error: 'invalid password' }
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+        'POST /api/auth/login': () => jsonResponse(loginBody, loginStatus),
+        'POST /api/auth/logout': () => jsonResponse({}),
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore())
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    expect(result.current.auth).toEqual({ auth_enabled: true, authenticated: false })
+
+    let accepted = true
+    await act(async () => {
+      accepted = await result.current.login('wrong')
+    })
+    expect(accepted).toBe(false)
+    expect(result.current.auth).toEqual({ auth_enabled: true, authenticated: false })
+    expect(result.current.error).toBeNull()
+
+    loginStatus = 200
+    loginBody = { auth_enabled: true, authenticated: true }
+    await act(async () => {
+      accepted = await result.current.login('right')
+    })
+    expect(accepted).toBe(true)
+    expect(result.current.auth).toEqual({ auth_enabled: true, authenticated: true })
+
+    await act(async () => {
+      await result.current.logout()
+    })
+    expect(result.current.auth).toEqual({ auth_enabled: true, authenticated: false })
+  })
+
+  it('TestLoadMoreAppendsAndAdvancesCursor', async () => {
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('cursor') === 'cursor-1'
+            ? jsonResponse({ items: [standaloneItem(30, 1)], has_more: false })
+            : jsonResponse(clone(streamPageFixture)),
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+    expect(result.current.items).toHaveLength(2)
+    expect(result.current.hasMore).toBe(true)
+
+    await act(async () => {
+      await result.current.loadMore()
+    })
+
+    expect(result.current.items.map((item) => item.id)).toEqual([100, 20, 30])
+    expect(result.current.hasMore).toBe(false)
+    const streamCalls = fetchMock.mock.calls.filter(([input]) =>
+      String(input).startsWith('/api/stream'),
+    )
+    expect(String(streamCalls[streamCalls.length - 1][0])).toContain('cursor=cursor-1')
+  })
+
+  it('TestArticleReadAndSaveAreOptimistic', async () => {
+    installFetch(
+      readerRoutes({
+        'POST /api/articles/20/read': () =>
+          jsonResponse({ is_read: true, article_id: 20 }),
+        'POST /api/articles/20/save': () =>
+          jsonResponse({ article_id: 20, is_saved: true }),
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+
+    let readPromise!: Promise<void>
+    act(() => {
+      readPromise = result.current.toggleArticleRead(20, true)
+    })
+    const optimisticRead = findItem(result.current.items, 'article', 20)
+    expect(optimisticRead.is_read).toBe(true)
+    expect(result.current.sidebar?.all_unread).toBe(1)
+    expect(result.current.sidebar?.feeds.find((feed) => feed.id === 2)?.unread_count).toBe(0)
+    expect(result.current.sidebar?.topics.find((topic) => topic.id === 9)?.unread_count).toBe(0)
+    await act(async () => {
+      await readPromise
+    })
+
+    await act(async () => {
+      await result.current.toggleSave(20, true)
+    })
+    expect(findItem(result.current.items, 'article', 20).is_saved).toBe(true)
+    expect(result.current.sidebar?.saved_count).toBe(1)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('TestMarkAllReadFailureRollsBackAndShowsBanner', async () => {
+    installFetch(
+      readerRoutes({
+        'POST /api/stream/mark-all-read': () =>
+          Promise.reject(new Error('server down')),
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+    await act(async () => {
+      await result.current.markAllRead()
+    })
+
+    expect(result.current.items.every((item) => !item.is_read)).toBe(true)
+    expect(result.current.sidebar?.all_unread).toBe(2)
+    expect(result.current.canUndoMarkAll).toBe(false)
+    expect(result.current.toast).toBeNull()
+    expect(result.current.error).toBeTruthy()
+  })
 })
