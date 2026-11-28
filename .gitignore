@@ -1,0 +1,20 @@
+# Local environment (secrets)
+.env
+
+# Built server binary
+/edition
+
+# Frontend build output and dependencies
+web/dist/
+web/node_modules/
+
+# Local database files
+*.sqlite
+*.db
+
+# Task/session state
+.superpowers/
+
+# Playwright artifacts
+e2e/test-results/
+playwright-report/

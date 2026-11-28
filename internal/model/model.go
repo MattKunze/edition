@@ -1,0 +1,270 @@
+// Package model holds Edition's canonical domain structs and the interfaces
+// that connect its independently developed subsystems. Nullable database
+// columns are represented by pointer fields; timestamps use UTC.
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"time"
+)
+
+// Category is a user-managed feed folder, usually imported from FreshRSS.
+type Category struct {
+	ID         int64     `json:"id"`
+	Name       string    `json:"name"`
+	FreshRSSID *int64    `json:"freshrss_id,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// Feed is a raw subscription: RSS, Atom, JSON Feed, or a future social source.
+type Feed struct {
+	ID              int64      `json:"id"`
+	Kind            string     `json:"kind"`
+	URL             string     `json:"url"`
+	Title           string     `json:"title"`
+	SiteURL         string     `json:"site_url,omitempty"`
+	Description     string     `json:"description,omitempty"`
+	CategoryID      *int64     `json:"category_id,omitempty"`
+	CategoryName    string     `json:"category_name,omitempty"`
+	ETag            string     `json:"etag,omitempty"`
+	LastModified    string     `json:"last_modified,omitempty"`
+	PollIntervalSec int        `json:"poll_interval_sec"`
+	NextPollAt      *time.Time `json:"next_poll_at,omitempty"`
+	LastPolledAt    *time.Time `json:"last_polled_at,omitempty"`
+	LastError       string     `json:"last_error,omitempty"`
+	ErrorCount      int        `json:"error_count"`
+	Paused          bool       `json:"paused"`
+	FreshRSSID      *int64     `json:"freshrss_id,omitempty"`
+	UnreadCount     int        `json:"unread_count"`
+}
+
+// Article is a single post from a feed, plus user state and derived fields.
+type Article struct {
+	ID               int64           `json:"id"`
+	FeedID           int64           `json:"feed_id"`
+	FeedTitle        string          `json:"feed_title,omitempty"`
+	GUID             string          `json:"guid"`
+	URL              string          `json:"url"`
+	CanonicalURL     string          `json:"canonical_url,omitempty"`
+	LinkedURLs       []string        `json:"linked_urls,omitempty"`
+	Title            string          `json:"title"`
+	Author           string          `json:"author,omitempty"`
+	ContentHTML      string          `json:"content_html,omitempty"`
+	ContentText      string          `json:"content_text,omitempty"`
+	ExtractedHTML    string          `json:"extracted_html,omitempty"`
+	ExtractedText    string          `json:"extracted_text,omitempty"`
+	ExtractionStatus string          `json:"extraction_status"`
+	SourceMeta       json.RawMessage `json:"source_meta,omitempty"`
+	PublishedAt      time.Time       `json:"published_at"`
+	FetchedAt        time.Time       `json:"fetched_at"`
+	IsRead           bool            `json:"is_read"`
+	ReadAt           *time.Time      `json:"read_at,omitempty"`
+	IsSaved          bool            `json:"is_saved"`
+	SavedAt          *time.Time      `json:"saved_at,omitempty"`
+	StateUpdatedAt   time.Time       `json:"state_updated_at"`
+	FreshRSSID       *int64          `json:"freshrss_id,omitempty"`
+	Snippet          string          `json:"snippet,omitempty"`
+	Topics           []TopicBadge    `json:"topics,omitempty"`
+	AffinityScore    float32         `json:"affinity_score"`
+	IsDimmed         bool            `json:"is_dimmed"`
+	FeedbackValue    int16           `json:"feedback_value"`
+}
+
+// TopicBadge is a compact topic label attached to an article or stream item.
+type TopicBadge struct {
+	ID         int64   `json:"id"`
+	Slug       string  `json:"slug"`
+	Name       string  `json:"name"`
+	Confidence float32 `json:"confidence"`
+}
+
+// StoryCluster is a group of articles covering the same specific news event.
+type StoryCluster struct {
+	ID                   int64      `json:"id"`
+	Headline             string     `json:"headline"`
+	OverviewMD           string     `json:"overview_md,omitempty"`
+	OverviewHTML         string     `json:"overview_html,omitempty"`
+	FirstPublishedAt     time.Time  `json:"first_published_at"`
+	LastPublishedAt      time.Time  `json:"last_published_at"`
+	ArticleCount         int        `json:"article_count"`
+	DistinctFeedCount    int        `json:"distinct_feed_count"`
+	OverviewArticleCount int        `json:"overview_article_count"`
+	OverviewUpdatedAt    *time.Time `json:"overview_updated_at,omitempty"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+}
+
+// Topic is an auto-discovered high-level feed shown in the sidebar.
+type Topic struct {
+	ID          int64     `json:"id"`
+	Slug        string    `json:"slug"`
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Status      string    `json:"status"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// Feedback is an explicit "into this" (1) or "not into this" (-1) vote.
+type Feedback struct {
+	ID         int64     `json:"id"`
+	TargetType string    `json:"target_type"`
+	TargetID   int64     `json:"target_id"`
+	Value      int16     `json:"value"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+// StreamItem is one row in a reading stream: a story cluster or a standalone
+// article. Kind is "cluster" or "article".
+type StreamItem struct {
+	Kind              string       `json:"kind"`
+	ID                int64        `json:"id"`
+	Headline          string       `json:"headline"`
+	OverviewHTML      string       `json:"overview_html,omitempty"`
+	Snippet           string       `json:"snippet,omitempty"`
+	PublishedAt       time.Time    `json:"published_at"`
+	FeedID            int64        `json:"feed_id,omitempty"`
+	FeedTitle         string       `json:"feed_title,omitempty"`
+	URL               string       `json:"url,omitempty"`
+	Author            string       `json:"author,omitempty"`
+	IsRead            bool         `json:"is_read"`
+	IsSaved           bool         `json:"is_saved"`
+	IsDimmed          bool         `json:"is_dimmed"`
+	AffinityScore     float32      `json:"affinity_score"`
+	RankScore         float64      `json:"rank_score"`
+	FeedbackValue     int16        `json:"feedback_value"`
+	DistinctFeedCount int          `json:"distinct_feed_count"`
+	ArticleCount      int          `json:"article_count"`
+	Topics            []TopicBadge `json:"topics,omitempty"`
+	Articles          []Article    `json:"articles,omitempty"`
+}
+
+// StreamQuery parameterizes a reading-stream request. Scope is "all", "topic",
+// "feed", or "saved"; Sort is "ranked" or "chrono"; Filter is "unread" or
+// "all".
+type StreamQuery struct {
+	Scope   string `json:"scope"`
+	ScopeID int64  `json:"scope_id,omitempty"`
+	Sort    string `json:"sort"`
+	Filter  string `json:"filter"`
+	Query   string `json:"query,omitempty"`
+	Cursor  string `json:"cursor,omitempty"`
+	Limit   int    `json:"limit"`
+}
+
+// StreamPage is one cursor-paginated page of a reading stream.
+type StreamPage struct {
+	Items      []StreamItem `json:"items"`
+	NextCursor string       `json:"next_cursor,omitempty"`
+	HasMore    bool         `json:"has_more"`
+}
+
+// SidebarTopic is a topic row with its unread and feedback state.
+type SidebarTopic struct {
+	ID            int64   `json:"id"`
+	Slug          string  `json:"slug"`
+	Name          string  `json:"name"`
+	Description   string  `json:"description"`
+	UnreadCount   int     `json:"unread_count"`
+	FeedbackValue int16   `json:"feedback_value"`
+	IsDimmed      bool    `json:"is_dimmed"`
+	SortScore     float64 `json:"sort_score"`
+}
+
+// SidebarFeed is a raw feed row with its unread and error state.
+type SidebarFeed struct {
+	ID           int64  `json:"id"`
+	Kind         string `json:"kind"`
+	Title        string `json:"title"`
+	URL          string `json:"url"`
+	CategoryID   *int64 `json:"category_id,omitempty"`
+	CategoryName string `json:"category_name,omitempty"`
+	UnreadCount  int    `json:"unread_count"`
+	LastError    string `json:"last_error,omitempty"`
+	ErrorCount   int    `json:"error_count"`
+	Paused       bool   `json:"paused"`
+}
+
+// SidebarData is the full sidebar payload.
+type SidebarData struct {
+	AllUnread  int            `json:"all_unread"`
+	SavedCount int            `json:"saved_count"`
+	Topics     []SidebarTopic `json:"topics"`
+	Feeds      []SidebarFeed  `json:"feeds"`
+	Categories []Category     `json:"categories"`
+}
+
+// DiscoveredFeed is a feed URL found by site auto-discovery.
+type DiscoveredFeed struct {
+	URL   string `json:"url"`
+	Title string `json:"title"`
+	Type  string `json:"type"`
+}
+
+// HealthStatus reports server, database, and pipeline health.
+type HealthStatus struct {
+	Status         string     `json:"status"`
+	DBOK           bool       `json:"db_ok"`
+	PendingJobs    int64      `json:"pending_jobs"`
+	FeedCount      int64      `json:"feed_count"`
+	ArticleCount   int64      `json:"article_count"`
+	LastClusterRun *time.Time `json:"last_cluster_run,omitempty"`
+}
+
+// Job is one durable background job from the Postgres queue.
+type Job struct {
+	ID        int64     `json:"id"`
+	Kind      string    `json:"kind"`
+	DedupeKey string    `json:"dedupe_key,omitempty"`
+	Payload   []byte    `json:"payload"`
+	Status    string    `json:"status"`
+	Attempts  int       `json:"attempts"`
+	RunAfter  time.Time `json:"run_after"`
+	LastError string    `json:"last_error,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Embedder turns texts into embedding vectors using the named model.
+type Embedder interface {
+	Embed(ctx context.Context, model string, texts []string) ([][]float32, error)
+}
+
+// Decider scores prompts against a shared state with a System One decision
+// model. The returned map is keyed by prompt name and holds probabilities.
+type Decider interface {
+	Decide(ctx context.Context, model string, state string, prompts map[string]string) (map[string]float64, error)
+}
+
+// TextGenerator asks a full LLM for structured JSON written into out.
+type TextGenerator interface {
+	GenerateJSON(ctx context.Context, model string, instructions string, input string, out any) error
+}
+
+// JobEnqueuer adds durable jobs to the Postgres queue.
+type JobEnqueuer interface {
+	Enqueue(ctx context.Context, kind string, dedupeKey string, payload any) error
+}
+
+// ScoreRecomputer recomputes ranking scores for recent articles.
+type ScoreRecomputer interface {
+	RecomputeRecent(ctx context.Context) error
+}
+
+// FeedPollerTrigger requests an immediate poll of one feed.
+type FeedPollerTrigger interface {
+	PollFeedNow(ctx context.Context, feedID int64) error
+}
+
+// FeedDiscoverer finds feed URLs for a site or feed URL.
+type FeedDiscoverer interface {
+	Discover(ctx context.Context, rawURL string) ([]DiscoveredFeed, error)
+}
+
+// OPMLCodec imports and exports feed subscriptions as OPML.
+type OPMLCodec interface {
+	ImportOPML(ctx context.Context, r io.Reader) (int, error)
+	ExportOPML(ctx context.Context, w io.Writer) error
+}

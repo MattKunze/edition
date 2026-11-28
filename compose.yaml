@@ -1,0 +1,41 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: edition
+      POSTGRES_PASSWORD: edition
+      POSTGRES_DB: edition
+    ports:
+      - "127.0.0.1:${EDITION_PG_PORT:-55432}:5432"
+    volumes:
+      - edition_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edition -d edition"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  edition:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "0.0.0.0:${EDITION_PORT:-8080}:8080"
+    environment:
+      DATABASE_URL: postgres://edition:edition@postgres:5432/edition?sslmode=disable
+      EDITION_ADDR: ":8080"
+      EDITION_PASSWORD: ${EDITION_PASSWORD:-}
+      EDITION_PASSWORD_HASH: ${EDITION_PASSWORD_HASH:-}
+      EDITION_SESSION_SECRET: ${EDITION_SESSION_SECRET:-}
+      LUNAROUTE_BASE_URL: ${LUNAROUTE_BASE_URL:-https://gw.lunaroute.com/v1}
+      LUNAROUTE_API_KEY: ${LUNAROUTE_API_KEY:-}
+      EDITION_EMBED_MODEL: ${EDITION_EMBED_MODEL:-emb-qwen3}
+      EDITION_DECIDER_MODEL: ${EDITION_DECIDER_MODEL:-pplx-decider-v1.3}
+      EDITION_LLM_MODEL: ${EDITION_LLM_MODEL:-deepseek-4.1-flash-background}
+      EDITION_ALLOW_PRIVATE_FEEDS: ${EDITION_ALLOW_PRIVATE_FEEDS:-false}
+    restart: unless-stopped
+
+volumes:
+  edition_pgdata:
