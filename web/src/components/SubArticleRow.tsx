@@ -60,14 +60,16 @@ export function SubArticleRow({
             }}
             className="flex min-w-0 flex-1 flex-col items-start text-left focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-blue-600"
           >
-            <span className="flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs text-stone-500">
+            <span className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs text-stone-500">
               <span aria-hidden="true" className="shrink-0">
                 {open ? '▾' : '▸'}
               </span>
-              <span className="max-w-[12rem] truncate font-medium text-stone-600">
+              <span className="min-w-0 truncate font-medium text-stone-600">
                 {display.feed_title || 'Source'}
               </span>
-              <span aria-hidden="true">·</span>
+              <span aria-hidden="true" className="shrink-0">
+                ·
+              </span>
               <time dateTime={display.published_at} className="shrink-0">
                 {formatAge(display.published_at)}
               </time>

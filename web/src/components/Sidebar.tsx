@@ -116,7 +116,7 @@ export function Sidebar({
       ) : null}
       <aside
         data-testid="sidebar"
-        className={`fixed inset-y-0 left-0 z-40 flex h-full w-60 shrink-0 flex-col border-r border-stone-200 bg-stone-50 text-stone-800 transition-transform md:static md:h-auto md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex h-full w-60 shrink-0 flex-col border-r border-stone-200 bg-stone-50 text-stone-800 transition-transform md:sticky md:top-0 md:h-screen md:translate-x-0 ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         }`}
       >
