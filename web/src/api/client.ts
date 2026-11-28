@@ -16,6 +16,7 @@ import type {
   StreamPage,
   StreamScope,
   StreamSort,
+  SyncSnapshot,
   TopicRecord,
 } from './types'
 
@@ -140,6 +141,18 @@ export const apiClient = {
 
   logout(): Promise<void> {
     return request<void>('/api/auth/logout', { method: 'POST' })
+  },
+
+  async getSync(opts?: { since?: string | null; limit?: number }): Promise<SyncSnapshot> {
+    const params = new URLSearchParams()
+    if (opts?.since) {
+      params.set('since', opts.since)
+    }
+    if (opts?.limit !== undefined) {
+      params.set('limit', String(opts.limit))
+    }
+    const suffix = params.toString()
+    return request<SyncSnapshot>(suffix ? `/api/sync?${suffix}` : '/api/sync')
   },
 
   async getSidebar(): Promise<SidebarData> {

@@ -242,6 +242,22 @@ func (s *MutationService) SetFeedback(ctx context.Context, targetType string, ta
 			targetType, targetID); err != nil {
 			return false, fmt.Errorf("delete %s %d feedback: %w", targetType, targetID, err)
 		}
+		// Bump target modification timestamps so incremental /api/sync deltas
+		// observe cleared votes even on already-read or older items.
+		switch targetType {
+		case "article":
+			if _, err := s.pool.Exec(ctx,
+				`UPDATE articles SET state_updated_at = now() WHERE id = $1`,
+				targetID); err != nil {
+				return false, fmt.Errorf("bump article %d state_updated_at: %w", targetID, err)
+			}
+		case "cluster":
+			if _, err := s.pool.Exec(ctx,
+				`UPDATE story_clusters SET updated_at = now() WHERE id = $1`,
+				targetID); err != nil {
+				return false, fmt.Errorf("bump cluster %d updated_at: %w", targetID, err)
+			}
+		}
 	} else {
 		if _, err := s.pool.Exec(ctx, `
 			INSERT INTO feedback (target_type, target_id, value)

@@ -302,6 +302,31 @@ describe('Sidebar', () => {
     expect(screen.getByTestId('sidebar')).toHaveClass('-translate-x-full', 'md:translate-x-0')
     expect(screen.queryByRole('button', { name: 'Close sidebar' })).not.toBeInTheDocument()
   })
+
+  it('shows synced offline story count and triggers manual sync', async () => {
+    const user = userEvent.setup()
+    const onSyncNow = vi.fn()
+    renderSidebar({
+      syncMeta: {
+        cursor: '2026-11-28T20:00:00Z',
+        lastSyncedAt: new Date().toISOString(),
+        articleCount: 412,
+        clusterCount: 18,
+      },
+      syncing: false,
+      isOffline: false,
+      pendingSyncCount: 0,
+      onSyncNow,
+    })
+
+    expect(screen.getByTestId('sidebar-sync-status')).toHaveTextContent(
+      '412 offline · just now',
+    )
+    const syncButton = screen.getByRole('button', { name: 'Sync offline library' })
+    expect(syncButton).toBeEnabled()
+    await user.click(syncButton)
+    expect(onSyncNow).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('TopicPills', () => {

@@ -166,3 +166,37 @@ export interface SaveResult {
   article_id?: number
   is_saved: boolean
 }
+
+export interface SyncCluster {
+  id: number
+  headline: string
+  overview_html?: string
+  image_url?: string
+  published_at: string
+  updated_at: string
+  is_read: boolean
+  is_saved: boolean
+  is_dimmed: boolean
+  affinity_score: number
+  feedback_value: -1 | 0 | 1
+  distinct_feed_count: number
+  article_count: number
+  topics?: TopicBadge[]
+  article_ids: number[]
+}
+
+export interface SyncSnapshot {
+  server_time: string
+  full: boolean
+  sidebar: SidebarData | null
+  clusters: SyncCluster[]
+  active_cluster_ids: number[]
+  articles: Article[]
+}
+
+export interface SyncMeta {
+  cursor: string | null
+  lastSyncedAt: string | null
+  articleCount: number
+  clusterCount: number
+}

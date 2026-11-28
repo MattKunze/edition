@@ -205,6 +205,37 @@ type SidebarData struct {
 	Categories []Category     `json:"categories"`
 }
 
+// SyncCluster is the compact cluster record synced into the browser's local
+// IndexedDB store. Member articles live once in SyncSnapshot.Articles.
+type SyncCluster struct {
+	ID                int64        `json:"id"`
+	Headline          string       `json:"headline"`
+	OverviewHTML      string       `json:"overview_html,omitempty"`
+	ImageURL          string       `json:"image_url,omitempty"`
+	PublishedAt       time.Time    `json:"published_at"`
+	UpdatedAt         time.Time    `json:"updated_at"`
+	IsRead            bool         `json:"is_read"`
+	IsSaved           bool         `json:"is_saved"`
+	IsDimmed          bool         `json:"is_dimmed"`
+	AffinityScore     float32      `json:"affinity_score"`
+	FeedbackValue     int16        `json:"feedback_value"`
+	DistinctFeedCount int          `json:"distinct_feed_count"`
+	ArticleCount      int          `json:"article_count"`
+	Topics            []TopicBadge `json:"topics,omitempty"`
+	ArticleIDs        []int64      `json:"article_ids"`
+}
+
+// SyncSnapshot is the full or incremental delta payload returned by GET /api/sync
+// to keep a PWA's local IndexedDB reading library up to date.
+type SyncSnapshot struct {
+	ServerTime       time.Time     `json:"server_time"`
+	Full             bool          `json:"full"`
+	Sidebar          *SidebarData  `json:"sidebar"`
+	Clusters         []SyncCluster `json:"clusters"`
+	ActiveClusterIDs []int64       `json:"active_cluster_ids"`
+	Articles         []Article     `json:"articles"`
+}
+
 // DiscoveredFeed is a feed URL found by site auto-discovery.
 type DiscoveredFeed struct {
 	URL   string `json:"url"`

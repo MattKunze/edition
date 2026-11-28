@@ -85,7 +85,7 @@ func serveSPAFile(w http.ResponseWriter, r *http.Request, spaFS fs.FS, name stri
 	}
 
 	switch {
-	case name == "sw.js" || name == "manifest.webmanifest" || name == "index.html":
+	case name == "sw.js" || name == "manifest.webmanifest" || name == "index.html" || name == "precache-manifest.json":
 		w.Header().Set("Cache-Control", "no-cache")
 	case strings.HasPrefix(name, "assets/"):
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")

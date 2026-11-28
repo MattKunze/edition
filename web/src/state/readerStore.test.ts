@@ -6,6 +6,7 @@ import type {
   SidebarData,
   StreamItem,
   StreamPage,
+  SyncSnapshot,
   TopicBadge,
 } from '../api/types'
 import { createMemoryOfflineStore } from '../lib/offlineStore'
@@ -649,8 +650,10 @@ describe('useReaderStore', () => {
       // Cold-reload back ONLINE -> auto-sync flushes queued mutations automatically without manual click.
       online = true
       const onlineReload = renderHook(() => useReaderStore(offlineStore))
-      await waitFor(() => expect(onlineReload.result.current.pendingSyncCount).toBe(0))
-      expect(synced).toEqual(['read:20', 'mute:100'])
+      await waitFor(() => {
+        expect(synced).toEqual(['read:20', 'mute:100'])
+        expect(onlineReload.result.current.pendingSyncCount).toBe(0)
+      })
     } finally {
       onLineSpy.mockRestore()
     }
@@ -702,6 +705,202 @@ describe('useReaderStore', () => {
         auth_enabled: true,
         authenticated: false,
       })
+    } finally {
+      onLineSpy.mockRestore()
+    }
+  })
+
+  it('TestLocalFirstBootQueriesAnyScopeSortFilterAndSearchOffline', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    let online = true
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online)
+
+    const syncSnapshot: SyncSnapshot = {
+      server_time: '2026-11-28T16:00:00Z',
+      full: true,
+      sidebar: clone(sidebarFixture),
+      clusters: [
+        {
+          id: 100,
+          headline: 'Cluster One',
+          overview_html: '<p>Cluster overview about nixie tubes</p>',
+          published_at: '2026-11-28T15:00:00Z',
+          updated_at: '2026-11-28T15:00:00Z',
+          is_read: false,
+          is_saved: false,
+          is_dimmed: false,
+          affinity_score: 0.5,
+          feedback_value: 0,
+          distinct_feed_count: 1,
+          article_count: 2,
+          topics: [nixieBadge],
+          article_ids: [10, 11],
+        },
+      ],
+      active_cluster_ids: [100],
+      articles: [
+        {
+          ...articleFixture(10, 1, 'Nixie Tube Restoration'),
+          content_html: '<p>Full local body for article 10</p>',
+          content_text: 'Full local body for article 10',
+          topics: [nixieBadge],
+        },
+        {
+          ...articleFixture(11, 1, 'Vintage Cathode Clocks'),
+          content_html: '<p>Full local body for article 11</p>',
+          topics: [nixieBadge],
+        },
+        {
+          ...articleFixture(20, 2, 'Quantum Keyboards Deep Dive'),
+          content_html: '<p>Full local body for article 20</p>',
+          content_text: 'Full local body for article 20',
+          is_saved: true,
+          topics: [otherBadge],
+        },
+      ],
+    }
+
+    installFetch(
+      readerRoutes({
+        'GET /api/sync': () => jsonResponse(clone(syncSnapshot)),
+      }),
+    )
+
+    try {
+      // 1. Boot online -> background sync populates local corpus automatically.
+      const onlineHook = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() =>
+        expect(onlineHook.result.current.syncMeta?.articleCount).toBe(3),
+      )
+      onlineHook.unmount()
+
+      // 2. Cold-boot completely OFFLINE -> every scope, feed, saved, and search works locally!
+      online = false
+      const offlineHook = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(offlineHook.result.current.auth?.authenticated).toBe(true))
+
+      // Switch to topic 7 (never visited while online)
+      act(() => {
+        offlineHook.result.current.selectScope('topic', 7)
+      })
+      await act(async () => {
+        await offlineHook.result.current.refresh()
+      })
+      expect(offlineHook.result.current.items.map((i) => `${i.kind}:${i.id}`)).toEqual([
+        'cluster:100',
+      ])
+
+      // Switch to feed 2 (never visited while online)
+      act(() => {
+        offlineHook.result.current.selectScope('feed', 2)
+      })
+      await act(async () => {
+        await offlineHook.result.current.refresh()
+      })
+      expect(offlineHook.result.current.items.map((i) => `${i.kind}:${i.id}`)).toEqual([
+        'article:20',
+      ])
+
+      // Switch to Saved (never visited while online)
+      act(() => {
+        offlineHook.result.current.selectScope('saved', null)
+      })
+      await act(async () => {
+        await offlineHook.result.current.refresh()
+      })
+      expect(offlineHook.result.current.items.map((i) => i.id)).toEqual([20])
+
+      // Full-text offline search across all stories
+      act(() => {
+        offlineHook.result.current.selectScope('all', null)
+        offlineHook.result.current.setQuery('quantum')
+      })
+      await act(async () => {
+        await offlineHook.result.current.refresh()
+      })
+      expect(offlineHook.result.current.items.map((i) => i.id)).toEqual([20])
+
+      // Full article body is immediately available from local corpus with zero network calls
+      expect(offlineHook.result.current.articles[10]?.content_html).toBe(
+        '<p>Full local body for article 10</p>',
+      )
+    } finally {
+      onLineSpy.mockRestore()
+    }
+  })
+
+  it('TestOfflineMarkAllReadQueuesMutationSupportsUndoAndSyncsOnReconnect', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    let online = true
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online)
+    let markAllCalled = 0
+
+    const syncSnapshot: SyncSnapshot = {
+      server_time: '2026-11-28T16:00:00Z',
+      full: true,
+      sidebar: clone(sidebarFixture),
+      clusters: [],
+      active_cluster_ids: [],
+      articles: [
+        articleFixture(10, 1, 'Article Ten'),
+        articleFixture(20, 2, 'Article Twenty'),
+      ],
+    }
+
+    installFetch(
+      readerRoutes({
+        'GET /api/sync': () => jsonResponse(clone(syncSnapshot)),
+        'POST /api/stream/mark-all-read': () => {
+          markAllCalled += 1
+          return jsonResponse({ affected_article_ids: [10, 20] })
+        },
+      }),
+    )
+
+    try {
+      const onlineHook = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() =>
+        expect(onlineHook.result.current.syncMeta?.articleCount).toBe(2),
+      )
+      onlineHook.unmount()
+
+      online = false
+      const offlineHook = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(offlineHook.result.current.auth?.authenticated).toBe(true))
+      await act(async () => {
+        await offlineHook.result.current.refresh()
+      })
+      expect(offlineHook.result.current.items).toHaveLength(2)
+
+      // Mark all read offline -> queues mutation, no error, supports offline undo
+      await act(async () => {
+        await offlineHook.result.current.markAllRead()
+      })
+      expect(offlineHook.result.current.error).toBeNull()
+      expect(offlineHook.result.current.items.every((i) => i.is_read)).toBe(true)
+      expect(offlineHook.result.current.pendingSyncCount).toBe(1)
+      expect(offlineHook.result.current.canUndoMarkAll).toBe(true)
+      expect(markAllCalled).toBe(0)
+
+      // Undo offline -> removes queued mutation and restores unread state
+      await act(async () => {
+        await offlineHook.result.current.undoMarkAllRead()
+      })
+      expect(offlineHook.result.current.items.every((i) => !i.is_read)).toBe(true)
+      expect(offlineHook.result.current.pendingSyncCount).toBe(0)
+
+      // Mark all read offline again and reconnect -> replays POST /api/stream/mark-all-read
+      await act(async () => {
+        await offlineHook.result.current.markAllRead()
+      })
+      expect(offlineHook.result.current.pendingSyncCount).toBe(1)
+
+      online = true
+      await act(async () => {
+        window.dispatchEvent(new Event('online'))
+      })
+      await waitFor(() => expect(offlineHook.result.current.pendingSyncCount).toBe(0))
+      expect(markAllCalled).toBe(1)
     } finally {
       onLineSpy.mockRestore()
     }

@@ -1,0 +1,487 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/obra/edition/internal/model"
+)
+
+const (
+	syncDefaultArticleLimit = 400
+	syncMaxArticleLimit     = 600
+	syncWindowDays          = 14
+	syncMaxClusters         = 250
+	syncCursorLookback      = 5 * time.Second
+)
+
+// GetSync builds either a full local-first reading snapshot (when since is nil)
+// or an incremental delta containing only clusters and articles created or
+// modified since *since.
+func (s *StreamService) GetSync(ctx context.Context, since *time.Time, limit int) (*model.SyncSnapshot, error) {
+	if limit < 1 {
+		limit = syncDefaultArticleLimit
+	} else if limit > syncMaxArticleLimit {
+		limit = syncMaxArticleLimit
+	}
+
+	// Capture server time BEFORE querying so any concurrent write happening
+	// while the snapshot runs has updated_at >= serverTime and will be picked
+	// up cleanly on the next delta sync.
+	var serverTime time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT now()`).Scan(&serverTime); err != nil {
+		return nil, fmt.Errorf("sync server time: %w", err)
+	}
+	serverTime = serverTime.UTC()
+
+	sidebar, err := s.GetSidebar(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("sync sidebar: %w", err)
+	}
+
+	activeClusterIDs, err := s.loadSyncActiveClusterIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var targetClusterIDs []int64
+	var effectiveSince time.Time
+	if since == nil {
+		targetClusterIDs = activeClusterIDs
+	} else {
+		// Look back 5s so concurrent transactions that started before serverTime
+		// (getting an earlier Postgres now()) and committed after cannot be missed.
+		effectiveSince = since.UTC().Add(-syncCursorLookback)
+		targetClusterIDs, err = s.loadSyncChangedClusterIDs(ctx, effectiveSince, activeClusterIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	clusters, clusterMemberIDs, err := s.loadSyncClusters(ctx, targetClusterIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	var articleIDs []int64
+	if since == nil {
+		articleIDs, err = s.loadFullSyncArticleIDs(ctx, limit, clusterMemberIDs)
+	} else {
+		articleIDs, err = s.loadDeltaSyncArticleIDs(ctx, effectiveSince, limit, clusterMemberIDs)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	articles, err := s.loadFullArticlesByIDs(ctx, articleIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	// Populate cluster lead images from loaded member articles without issuing
+	// extra queries.
+	articleByID := make(map[int64]model.Article, len(articles))
+	for _, a := range articles {
+		articleByID[a.ID] = a
+	}
+	for i := range clusters {
+		for _, memberID := range clusters[i].ArticleIDs {
+			if member, ok := articleByID[memberID]; ok && member.ImageURL != "" {
+				clusters[i].ImageURL = member.ImageURL
+				break
+			}
+		}
+	}
+
+	return &model.SyncSnapshot{
+		ServerTime:       serverTime,
+		Full:             since == nil,
+		Sidebar:          sidebar,
+		Clusters:         clusters,
+		ActiveClusterIDs: activeClusterIDs,
+		Articles:         articles,
+	}, nil
+}
+
+// loadSyncActiveClusterIDs returns the active cluster IDs within the sync
+// window (last 14 days OR any cluster with unread/saved members).
+func (s *StreamService) loadSyncActiveClusterIDs(ctx context.Context) ([]int64, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT sc.id
+		FROM story_clusters sc
+		WHERE sc.last_published_at >= now() - ($1::int * interval '1 day')
+		   OR EXISTS (
+				SELECT 1
+				FROM story_cluster_articles sca
+				JOIN articles a ON a.id = sca.article_id
+				WHERE sca.cluster_id = sc.id AND (NOT a.is_read OR a.is_saved)
+		   )
+		ORDER BY sc.last_published_at DESC, sc.id DESC
+		LIMIT $2`, syncWindowDays, syncMaxClusters)
+	if err != nil {
+		return nil, fmt.Errorf("sync active clusters: %w", err)
+	}
+	defer rows.Close()
+
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan active cluster id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// loadSyncChangedClusterIDs filters activeIDs down to clusters whose own row,
+// feedback, or member article state/topics changed at or after since.
+func (s *StreamService) loadSyncChangedClusterIDs(ctx context.Context, since time.Time, activeIDs []int64) ([]int64, error) {
+	if len(activeIDs) == 0 {
+		return []int64{}, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT sc.id
+		FROM story_clusters sc
+		LEFT JOIN feedback fb ON fb.target_type = 'cluster' AND fb.target_id = sc.id
+		WHERE sc.id = ANY($1::bigint[])
+		  AND (
+				sc.updated_at >= $2
+				OR COALESCE(fb.updated_at >= $2, false)
+				OR EXISTS (
+					SELECT 1
+					FROM story_cluster_articles sca
+					JOIN articles a ON a.id = sca.article_id
+					LEFT JOIN article_scores s ON s.article_id = a.id
+					LEFT JOIN feedback afb ON afb.target_type = 'article' AND afb.target_id = a.id
+					WHERE sca.cluster_id = sc.id
+					  AND (
+							sca.added_at >= $2
+							OR a.state_updated_at >= $2
+							OR a.fetched_at >= $2
+							OR COALESCE(s.updated_at >= $2, false)
+							OR COALESCE(afb.updated_at >= $2, false)
+							OR EXISTS (
+								SELECT 1 FROM article_topics at
+								WHERE at.article_id = a.id AND at.assigned_at >= $2
+							)
+					  )
+				)
+		  )
+		ORDER BY sc.last_published_at DESC, sc.id DESC`, activeIDs, since)
+	if err != nil {
+		return nil, fmt.Errorf("sync changed clusters: %w", err)
+	}
+	defer rows.Close()
+
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan changed cluster id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *StreamService) loadSyncClusters(ctx context.Context, clusterIDs []int64) ([]model.SyncCluster, []int64, error) {
+	if len(clusterIDs) == 0 {
+		return []model.SyncCluster{}, nil, nil
+	}
+
+	type rawCluster struct {
+		id              int64
+		headline        string
+		overviewHTML    string
+		lastPublishedAt time.Time
+		updatedAt       time.Time
+		feedbackValue   int16
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT sc.id, sc.headline, COALESCE(sc.overview_html, ''),
+		       sc.last_published_at, sc.updated_at, COALESCE(fb.value, 0)::int
+		FROM story_clusters sc
+		LEFT JOIN feedback fb ON fb.target_type = 'cluster' AND fb.target_id = sc.id
+		WHERE sc.id = ANY($1::bigint[])
+		ORDER BY sc.last_published_at DESC, sc.id DESC`, clusterIDs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load sync clusters: %w", err)
+	}
+	defer rows.Close()
+
+	ordered := make([]rawCluster, 0, len(clusterIDs))
+	for rows.Next() {
+		var rc rawCluster
+		var fb int
+		if err := rows.Scan(&rc.id, &rc.headline, &rc.overviewHTML, &rc.lastPublishedAt, &rc.updatedAt, &fb); err != nil {
+			return nil, nil, fmt.Errorf("scan sync cluster: %w", err)
+		}
+		rc.feedbackValue = int16(fb)
+		ordered = append(ordered, rc)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("iterate sync clusters: %w", err)
+	}
+	if len(ordered) == 0 {
+		return []model.SyncCluster{}, nil, nil
+	}
+
+	// Load lightweight member metadata for every requested cluster to compute
+	// cluster read/saved/dimmed/affinity/topics and member ordering.
+	mRows, err := s.pool.Query(ctx, `
+		SELECT sca.cluster_id, a.id, a.feed_id, a.published_at,
+		       a.is_read, a.is_saved,
+		       COALESCE(fb.value::real, s.affinity_score, 0)::float8,
+		       COALESCE(s.is_dimmed, false) OR COALESCE(fb.value = -1, false),
+		       GREATEST(length(COALESCE(a.content_text, '')), length(COALESCE(a.extracted_text, '')))::int
+		FROM story_cluster_articles sca
+		JOIN articles a ON a.id = sca.article_id
+		LEFT JOIN article_scores s ON s.article_id = a.id
+		LEFT JOIN feedback fb ON fb.target_type = 'article' AND fb.target_id = a.id
+		WHERE sca.cluster_id = ANY($1::bigint[])
+		ORDER BY sca.cluster_id, a.published_at DESC, a.id ASC`, clusterIDs)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load sync cluster members: %w", err)
+	}
+	defer mRows.Close()
+
+	membersByCluster := make(map[int64][]clusterMember, len(ordered))
+	memberIDSet := make(map[int64]struct{})
+	memberIDs := make([]int64, 0)
+	for mRows.Next() {
+		var (
+			clusterID int64
+			m         clusterMember
+			affinity  float64
+		)
+		if err := mRows.Scan(
+			&clusterID, &m.article.ID, &m.article.FeedID, &m.article.PublishedAt,
+			&m.article.IsRead, &m.article.IsSaved, &affinity, &m.article.IsDimmed, &m.richness,
+		); err != nil {
+			return nil, nil, fmt.Errorf("scan sync cluster member: %w", err)
+		}
+		m.article.AffinityScore = float32(affinity)
+		membersByCluster[clusterID] = append(membersByCluster[clusterID], m)
+		if _, seen := memberIDSet[m.article.ID]; !seen {
+			memberIDSet[m.article.ID] = struct{}{}
+			memberIDs = append(memberIDs, m.article.ID)
+		}
+	}
+	if err := mRows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("iterate sync cluster members: %w", err)
+	}
+
+	topicsByArticle, err := s.loadArticleTopics(ctx, memberIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	result := make([]model.SyncCluster, 0, len(ordered))
+	for _, rc := range ordered {
+		members := membersByCluster[rc.id]
+		if len(members) == 0 {
+			continue
+		}
+		feedIDs := make(map[int64]struct{}, len(members))
+		topicByID := make(map[int64]model.TopicBadge)
+		allRead := true
+		anySaved := false
+		anyDimmed := false
+		var affinitySum float64
+		for i := range members {
+			members[i].article.Topics = topicsByArticle[members[i].article.ID]
+			feedIDs[members[i].article.FeedID] = struct{}{}
+			affinitySum += float64(members[i].article.AffinityScore)
+			if !members[i].article.IsRead {
+				allRead = false
+			}
+			if members[i].article.IsSaved {
+				anySaved = true
+			}
+			if members[i].article.IsDimmed {
+				anyDimmed = true
+			}
+			for _, badge := range members[i].article.Topics {
+				existing, ok := topicByID[badge.ID]
+				if !ok || badge.Confidence > existing.Confidence {
+					topicByID[badge.ID] = badge
+				}
+			}
+		}
+		sortClusterMembers(members)
+		articleIDs := make([]int64, len(members))
+		for i := range members {
+			articleIDs[i] = members[i].article.ID
+		}
+		affinity := float32(affinitySum / float64(len(members)))
+		if rc.feedbackValue != 0 {
+			affinity = float32(rc.feedbackValue)
+		}
+		result = append(result, model.SyncCluster{
+			ID:                rc.id,
+			Headline:          rc.headline,
+			OverviewHTML:      rc.overviewHTML,
+			PublishedAt:       rc.lastPublishedAt,
+			UpdatedAt:         rc.updatedAt,
+			IsRead:            allRead,
+			IsSaved:           anySaved,
+			IsDimmed:          rc.feedbackValue == -1 || anyDimmed,
+			AffinityScore:     affinity,
+			FeedbackValue:     rc.feedbackValue,
+			DistinctFeedCount: len(feedIDs),
+			ArticleCount:      len(members),
+			Topics:            sortedTopicBadges(topicByID),
+			ArticleIDs:        articleIDs,
+		})
+	}
+	return result, memberIDs, nil
+}
+
+func (s *StreamService) loadFullSyncArticleIDs(ctx context.Context, limit int, clusterMemberIDs []int64) ([]int64, error) {
+	// Include: all saved articles + all cluster members + top N newest articles
+	// in the 14-day window (unread prioritized first so the local corpus covers
+	// every active story).
+	rows, err := s.pool.Query(ctx, `
+		WITH saved_ids AS (
+			SELECT id FROM articles WHERE is_saved = true
+		),
+		recent_ids AS (
+			SELECT id
+			FROM articles
+			WHERE published_at >= now() - ($1::int * interval '1 day')
+			ORDER BY is_read ASC, published_at DESC, id DESC
+			LIMIT $2
+		)
+		SELECT DISTINCT id FROM (
+			SELECT id FROM saved_ids
+			UNION ALL
+			SELECT id FROM recent_ids
+			UNION ALL
+			SELECT unnest($3::bigint[]) AS id
+		) combined`, syncWindowDays, limit, clusterMemberIDs)
+	if err != nil {
+		return nil, fmt.Errorf("sync full article ids: %w", err)
+	}
+	defer rows.Close()
+
+	ids := make([]int64, 0, limit)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan full sync article id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *StreamService) loadDeltaSyncArticleIDs(ctx context.Context, since time.Time, limit int, changedClusterMemberIDs []int64) ([]int64, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH changed_ids AS (
+			SELECT a.id
+			FROM articles a
+			LEFT JOIN article_scores s ON s.article_id = a.id
+			LEFT JOIN feedback fb ON fb.target_type = 'article' AND fb.target_id = a.id
+			WHERE a.state_updated_at >= $1
+			   OR a.fetched_at >= $1
+			   OR COALESCE(s.updated_at >= $1, false)
+			   OR COALESCE(fb.updated_at >= $1, false)
+			   OR EXISTS (
+					SELECT 1 FROM article_topics at
+					WHERE at.article_id = a.id AND at.assigned_at >= $1
+			   )
+			ORDER BY a.published_at DESC, a.id DESC
+			LIMIT $2
+		)
+		SELECT DISTINCT id FROM (
+			SELECT id FROM changed_ids
+			UNION ALL
+			SELECT unnest($3::bigint[]) AS id
+		) combined`, since, limit, changedClusterMemberIDs)
+	if err != nil {
+		return nil, fmt.Errorf("sync delta article ids: %w", err)
+	}
+	defer rows.Close()
+
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan delta sync article id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *StreamService) loadFullArticlesByIDs(ctx context.Context, ids []int64) ([]model.Article, error) {
+	if len(ids) == 0 {
+		return []model.Article{}, nil
+	}
+	rows, err := s.pool.Query(ctx,
+		articleSelectSQL+"\nWHERE a.id = ANY($1::bigint[])\nORDER BY a.published_at DESC, a.id DESC",
+		ids)
+	if err != nil {
+		return nil, fmt.Errorf("load sync articles: %w", err)
+	}
+	defer rows.Close()
+
+	articles := make([]model.Article, 0, len(ids))
+	for rows.Next() {
+		article, err := scanArticle(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan sync article: %w", err)
+		}
+		populateSyncArticleDisplay(&article)
+		articles = append(articles, article)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate sync articles: %w", err)
+	}
+
+	loadedIDs := make([]int64, len(articles))
+	for i := range articles {
+		loadedIDs[i] = articles[i].ID
+	}
+	topicsByArticle, err := s.loadArticleTopics(ctx, loadedIDs)
+	if err != nil {
+		return nil, err
+	}
+	for i := range articles {
+		articles[i].Topics = topicsByArticle[articles[i].ID]
+	}
+
+	sort.Slice(articles, func(i, j int) bool {
+		if !articles[i].PublishedAt.Equal(articles[j].PublishedAt) {
+			return articles[i].PublishedAt.After(articles[j].PublishedAt)
+		}
+		return articles[i].ID > articles[j].ID
+	})
+	return articles, nil
+}
+
+// populateSyncArticleDisplay mirrors streamArticleColumns so local offline
+// rendering displays identical snippets, linkblog previews, and thumbnails.
+func populateSyncArticleDisplay(article *model.Article) {
+	trimmedContent := strings.TrimSpace(article.ContentText)
+	trimmedExtracted := strings.TrimSpace(article.ExtractedText)
+	source := trimmedContent
+	if source == "" {
+		source = trimmedExtracted
+	}
+	if utf8.RuneCountInString(source) > 360 {
+		source = string([]rune(source)[:360])
+	}
+	article.Snippet = source
+
+	if len(trimmedContent) <= 500 && len(article.ContentHTML) <= 4096 {
+		article.PreviewHTML = article.ContentHTML
+	}
+	article.ImageURL = leadImageURL(article.URL, article.ContentHTML, article.ExtractedHTML)
+}

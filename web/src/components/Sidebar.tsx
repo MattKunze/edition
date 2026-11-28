@@ -1,6 +1,21 @@
 import { useMemo, useState } from 'react'
-import type { Category, SidebarData, SidebarFeed, SidebarTopic, StreamScope } from '../api/types'
-import { IconChevron, IconMinus, IconPlus, IconSearch } from './Icons'
+import type {
+  Category,
+  SidebarData,
+  SidebarFeed,
+  SidebarTopic,
+  StreamScope,
+  SyncMeta,
+} from '../api/types'
+import { formatAge } from '../lib/format'
+import {
+  IconChevron,
+  IconCloudOff,
+  IconMinus,
+  IconPlus,
+  IconRefresh,
+  IconSearch,
+} from './Icons'
 
 export interface SidebarProps {
   sidebar: SidebarData | null
@@ -12,6 +27,11 @@ export interface SidebarProps {
   onTopicFeedback: (topicId: number, value: -1 | 0 | 1) => void
   onAddFeed: () => void
   onManageTopics?: () => void
+  syncMeta?: SyncMeta | null
+  syncing?: boolean
+  isOffline?: boolean
+  pendingSyncCount?: number
+  onSyncNow?: () => void
 }
 
 function isActiveTopic(topic: SidebarTopic): boolean {
@@ -81,6 +101,11 @@ export function Sidebar({
   onTopicFeedback,
   onAddFeed,
   onManageTopics,
+  syncMeta = null,
+  syncing = false,
+  isOffline = false,
+  pendingSyncCount = 0,
+  onSyncNow,
 }: SidebarProps) {
   const [feedsOpen, setFeedsOpen] = useState(false)
   const [feedQuery, setFeedQuery] = useState('')
@@ -325,7 +350,62 @@ export function Sidebar({
           </section>
         </div>
 
-        <div className="border-t border-border p-3">
+        <div className="space-y-2 border-t border-border p-3">
+          {onSyncNow ? (
+            <div
+              data-testid="sidebar-sync-status"
+              className="flex items-center justify-between gap-2 px-1 text-[12px] text-muted"
+            >
+              <span className="inline-flex min-w-0 items-center gap-1.5">
+                {isOffline ? (
+                  <IconCloudOff className="h-3.5 w-3.5 shrink-0 text-subtle" />
+                ) : (
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      syncing
+                        ? 'animate-pulse bg-cobalt'
+                        : pendingSyncCount > 0
+                          ? 'bg-amber-500'
+                          : syncMeta?.lastSyncedAt
+                            ? 'bg-emerald-500'
+                            : 'bg-subtle'
+                    }`}
+                  />
+                )}
+                <span className="truncate tabular-nums">
+                  {syncing
+                    ? 'Syncing...'
+                    : isOffline
+                      ? pendingSyncCount > 0
+                        ? `Offline · ${pendingSyncCount} waiting`
+                        : syncMeta && syncMeta.articleCount > 0
+                          ? `Offline · ${syncMeta.articleCount} stories`
+                          : 'Offline'
+                      : pendingSyncCount > 0
+                        ? `${pendingSyncCount} waiting to sync`
+                        : syncMeta?.lastSyncedAt
+                          ? (() => {
+                              const age = formatAge(syncMeta.lastSyncedAt)
+                              const when = age === 'now' ? 'just now' : `${age} ago`
+                              return `${syncMeta.articleCount} offline · ${when}`
+                            })()
+                          : 'Syncing offline library...'}
+                </span>
+              </span>
+              <button
+                type="button"
+                aria-label="Sync offline library"
+                disabled={syncing || isOffline}
+                onClick={onSyncNow}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt"
+              >
+                <IconRefresh
+                  className={`h-3.5 w-3.5 ${syncing ? 'animate-spin text-cobalt' : ''}`}
+                />
+              </button>
+            </div>
+          ) : null}
           <button
             type="button"
             onClick={onAddFeed}

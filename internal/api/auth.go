@@ -102,6 +102,7 @@ func (a *AuthManager) RequireAuth(next http.Handler) http.Handler {
 // request is authenticated.
 func (a *AuthManager) StatusHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		WriteJSON(w, http.StatusOK, map[string]bool{
 			"auth_enabled":  a.Enabled(),
 			"authenticated": a.Authenticated(r),
@@ -113,6 +114,7 @@ func (a *AuthManager) StatusHandler() http.HandlerFunc {
 // cookie. When authentication is disabled it succeeds without a cookie.
 func (a *AuthManager) LoginHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if !a.Enabled() {
 			WriteJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
 			return
@@ -149,6 +151,7 @@ func (a *AuthManager) LoginHandler() http.HandlerFunc {
 // LogoutHandler clears the session cookie.
 func (a *AuthManager) LogoutHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		http.SetCookie(w, &http.Cookie{
 			Name:     SessionCookieName,
 			Value:    "",

@@ -717,6 +717,11 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         }
         onAddFeed={() => openFeedManager(null)}
         onManageTopics={() => openTopicManager(null)}
+        syncMeta={store.syncMeta}
+        syncing={store.syncing}
+        isOffline={store.isOffline}
+        pendingSyncCount={store.pendingSyncCount}
+        onSyncNow={() => void store.syncNow()}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -1010,7 +1015,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           />
         </div>
 
-        {store.isOffline || store.pendingSyncCount > 0 || store.syncing ? (
+        {store.isOffline || store.pendingSyncCount > 0 ? (
           <div
             role="status"
             data-testid="offline-status-bar"
@@ -1028,7 +1033,9 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                   : store.isOffline
                     ? store.pendingSyncCount > 0
                       ? `Offline · ${store.pendingSyncCount} ${store.pendingSyncCount === 1 ? 'change' : 'changes'} waiting to sync`
-                      : 'Offline · Reading cached stories'
+                      : store.syncMeta && store.syncMeta.articleCount > 0
+                        ? `Offline · ${store.syncMeta.articleCount} stories ready`
+                        : 'Offline · Reading cached stories'
                     : `${store.pendingSyncCount} ${store.pendingSyncCount === 1 ? 'change' : 'changes'} waiting to sync`}
               </span>
             </span>

@@ -4,6 +4,10 @@ import type {
   AuthStatus,
   SidebarData,
   StreamPage,
+  StreamScope,
+  SyncCluster,
+  SyncMeta,
+  SyncSnapshot,
 } from '../api/types'
 
 export type OfflineMutation =
@@ -36,6 +40,15 @@ export type OfflineMutation =
       value: -1 | 0 | 1
       updatedAt: number
     }
+  | {
+      key: string
+      kind: 'mark_all_read'
+      scope: StreamScope
+      scopeId: number | null
+      beforeTimestamp: string
+      articleIds: number[]
+      updatedAt: number
+    }
 
 export type OfflineMutationInput =
   | { kind: 'article_read'; articleId: number; isRead: boolean }
@@ -47,6 +60,21 @@ export type OfflineMutationInput =
       targetId: number
       value: -1 | 0 | 1
     }
+  | {
+      kind: 'mark_all_read'
+      scope: StreamScope
+      scopeId: number | null
+      beforeTimestamp: string
+      articleIds: number[]
+    }
+
+export interface LocalCorpus {
+  sidebar: SidebarData | null
+  clusters: SyncCluster[]
+  articles: Article[]
+  syncMeta: SyncMeta | null
+  outbox: OfflineMutation[]
+}
 
 export interface OfflineStore {
   saveAuth(auth: AuthStatus): Promise<void>
@@ -57,9 +85,12 @@ export interface OfflineStore {
   loadStream(key: string): Promise<StreamPage | null>
   saveArticles(articles: Article[]): Promise<void>
   loadArticle(id: number): Promise<Article | null>
+  applySyncSnapshot(snapshot: SyncSnapshot): Promise<SyncMeta>
+  loadSyncMeta(): Promise<SyncMeta | null>
+  loadCorpus(): Promise<LocalCorpus>
   enqueueMutation(input: OfflineMutationInput): Promise<OfflineMutation>
   listMutations(): Promise<OfflineMutation[]>
-  removeMutation(key: string): Promise<void>
+  removeMutation(key: string, expectedUpdatedAt?: number): Promise<void>
   clearMutations(): Promise<void>
   clearAll(): Promise<void>
 }
@@ -84,12 +115,14 @@ export function mutationKey(input: OfflineMutationInput): string {
       return `article_save:${input.articleId}`
     case 'feedback':
       return `feedback:${input.targetType}:${input.targetId}`
+    case 'mark_all_read':
+      return `mark_all_read:${input.scope}:${input.scopeId ?? 'all'}`
   }
 }
 
-const DB_NAME = 'edition-offline-v1'
-const DB_VERSION = 1
-const MAX_CACHED_ARTICLES = 300
+export const OFFLINE_DB_NAME = 'edition-offline-v2'
+export const OFFLINE_DB_VERSION = 1
+const MAX_CACHED_ARTICLES = 600
 const MAX_CACHED_STREAMS = 24
 
 interface CachedArticleRecord {
@@ -104,6 +137,41 @@ interface CachedStreamRecord {
   cachedAt: number
 }
 
+function normalizeArticle(article: Article): Article {
+  return {
+    ...article,
+    topics: Array.isArray(article.topics) ? article.topics : [],
+  }
+}
+
+function normalizeCluster(cluster: SyncCluster): SyncCluster {
+  return {
+    ...cluster,
+    topics: Array.isArray(cluster.topics) ? cluster.topics : [],
+    article_ids: Array.isArray(cluster.article_ids) ? cluster.article_ids : [],
+  }
+}
+
+function articlesToEvict(
+  all: CachedArticleRecord[],
+  protectedIDs: Set<number>,
+): number[] {
+  if (all.length <= MAX_CACHED_ARTICLES) {
+    return []
+  }
+  const evictable = all
+    .filter((rec) => !rec.article.is_saved && !protectedIDs.has(rec.id))
+    .sort((a, b) => {
+      // Evict read items before unread items, then oldest cached first.
+      if (a.article.is_read !== b.article.is_read) {
+        return a.article.is_read ? -1 : 1
+      }
+      return a.cachedAt - b.cachedAt
+    })
+  const over = all.length - MAX_CACHED_ARTICLES
+  return evictable.slice(0, over).map((rec) => rec.id)
+}
+
 /**
  * In-memory OfflineStore implementation used in unit tests and as a fallback
  * when IndexedDB is unavailable.
@@ -111,7 +179,9 @@ interface CachedStreamRecord {
 export function createMemoryOfflineStore(): OfflineStore {
   let auth: AuthStatus | null = null
   let sidebar: SidebarData | null = null
+  let syncMeta: SyncMeta | null = null
   const streams = new Map<string, CachedStreamRecord>()
+  const clusters = new Map<number, SyncCluster>()
   const articles = new Map<number, CachedArticleRecord>()
   const outbox = new Map<string, OfflineMutation>()
 
@@ -145,19 +215,77 @@ export function createMemoryOfflineStore(): OfflineStore {
     async saveArticles(list) {
       const now = Date.now()
       for (const article of list) {
-        articles.set(article.id, { id: article.id, article, cachedAt: now })
+        articles.set(article.id, {
+          id: article.id,
+          article: normalizeArticle(article),
+          cachedAt: now,
+        })
       }
-      if (articles.size > MAX_CACHED_ARTICLES) {
-        const oldest = [...articles.values()].sort(
-          (a, b) => a.cachedAt - b.cachedAt,
-        )
-        for (const rec of oldest.slice(0, articles.size - MAX_CACHED_ARTICLES)) {
-          articles.delete(rec.id)
-        }
+      const activeMemberIDs = new Set<number>()
+      for (const c of clusters.values()) {
+        for (const id of c.article_ids) activeMemberIDs.add(id)
+      }
+      for (const id of articlesToEvict([...articles.values()], activeMemberIDs)) {
+        articles.delete(id)
       }
     },
     async loadArticle(id) {
       return articles.get(id)?.article ?? null
+    },
+    async applySyncSnapshot(snapshot) {
+      if (snapshot.sidebar) {
+        sidebar = snapshot.sidebar
+      }
+      if (snapshot.full) {
+        clusters.clear()
+      }
+      const activeSet = new Set(snapshot.active_cluster_ids ?? [])
+      if (!snapshot.full && activeSet.size > 0) {
+        for (const id of clusters.keys()) {
+          if (!activeSet.has(id)) {
+            clusters.delete(id)
+          }
+        }
+      } else if (!snapshot.full && (snapshot.active_cluster_ids?.length ?? 0) === 0) {
+        clusters.clear()
+      }
+      for (const c of snapshot.clusters ?? []) {
+        clusters.set(c.id, normalizeCluster(c))
+      }
+      const now = Date.now()
+      for (const a of snapshot.articles ?? []) {
+        articles.set(a.id, {
+          id: a.id,
+          article: normalizeArticle(a),
+          cachedAt: now,
+        })
+      }
+      const protectedIDs = new Set<number>()
+      for (const c of clusters.values()) {
+        for (const id of c.article_ids) protectedIDs.add(id)
+      }
+      for (const id of articlesToEvict([...articles.values()], protectedIDs)) {
+        articles.delete(id)
+      }
+      syncMeta = {
+        cursor: snapshot.server_time,
+        lastSyncedAt: new Date(now).toISOString(),
+        articleCount: articles.size,
+        clusterCount: clusters.size,
+      }
+      return syncMeta
+    },
+    async loadSyncMeta() {
+      return syncMeta
+    },
+    async loadCorpus() {
+      return {
+        sidebar,
+        clusters: [...clusters.values()],
+        articles: [...articles.values()].map((r) => r.article),
+        syncMeta,
+        outbox: [...outbox.values()].sort((a, b) => a.updatedAt - b.updatedAt),
+      }
     },
     async enqueueMutation(input) {
       const key = mutationKey(input)
@@ -172,7 +300,13 @@ export function createMemoryOfflineStore(): OfflineStore {
     async listMutations() {
       return [...outbox.values()].sort((a, b) => a.updatedAt - b.updatedAt)
     },
-    async removeMutation(key) {
+    async removeMutation(key, expectedUpdatedAt) {
+      if (expectedUpdatedAt !== undefined) {
+        const current = outbox.get(key)
+        if (!current || current.updatedAt !== expectedUpdatedAt) {
+          return
+        }
+      }
       outbox.delete(key)
     },
     async clearMutations() {
@@ -181,7 +315,9 @@ export function createMemoryOfflineStore(): OfflineStore {
     async clearAll() {
       auth = null
       sidebar = null
+      syncMeta = null
       streams.clear()
+      clusters.clear()
       articles.clear()
       outbox.clear()
     },
@@ -206,6 +342,26 @@ function createNoopOfflineStore(): OfflineStore {
     async loadArticle() {
       return null
     },
+    async applySyncSnapshot(snapshot) {
+      return {
+        cursor: snapshot.server_time,
+        lastSyncedAt: new Date().toISOString(),
+        articleCount: snapshot.articles?.length ?? 0,
+        clusterCount: snapshot.clusters?.length ?? 0,
+      }
+    },
+    async loadSyncMeta() {
+      return null
+    },
+    async loadCorpus() {
+      return {
+        sidebar: null,
+        clusters: [],
+        articles: [],
+        syncMeta: null,
+        outbox: [],
+      }
+    },
     async enqueueMutation(input) {
       return { ...input, key: mutationKey(input), updatedAt: Date.now() }
     },
@@ -221,38 +377,40 @@ function createNoopOfflineStore(): OfflineStore {
 function requestPromise<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed'))
+    request.onerror = () =>
+      reject(request.error ?? new Error('IndexedDB request failed'))
   })
 }
 
 function txDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
-    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'))
+    tx.onerror = () =>
+      reject(tx.error ?? new Error('IndexedDB transaction failed'))
+    tx.onabort = () =>
+      reject(tx.error ?? new Error('IndexedDB transaction aborted'))
   })
 }
 
-function createIndexedDBOfflineStore(): OfflineStore {
+export function createIndexedDBOfflineStore(): OfflineStore {
   let dbPromise: Promise<IDBDatabase> | null = null
 
   function openDB(): Promise<IDBDatabase> {
     if (dbPromise) return dbPromise
     dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, DB_VERSION)
+      const req = indexedDB.open(OFFLINE_DB_NAME, OFFLINE_DB_VERSION)
       req.onupgradeneeded = () => {
         const db = req.result
-        if (!db.objectStoreNames.contains('meta')) {
-          db.createObjectStore('meta', { keyPath: 'key' })
-        }
-        if (!db.objectStoreNames.contains('streams')) {
-          db.createObjectStore('streams', { keyPath: 'key' })
-        }
-        if (!db.objectStoreNames.contains('articles')) {
-          db.createObjectStore('articles', { keyPath: 'id' })
-        }
-        if (!db.objectStoreNames.contains('outbox')) {
-          db.createObjectStore('outbox', { keyPath: 'key' })
+        for (const [name, keyPath] of [
+          ['meta', 'key'],
+          ['streams', 'key'],
+          ['clusters', 'id'],
+          ['articles', 'id'],
+          ['outbox', 'key'],
+        ] as const) {
+          if (!db.objectStoreNames.contains(name)) {
+            db.createObjectStore(name, { keyPath })
+          }
         }
       }
       req.onsuccess = () => resolve(req.result)
@@ -264,7 +422,10 @@ function createIndexedDBOfflineStore(): OfflineStore {
     return dbPromise
   }
 
-  async function safe<T>(fn: (db: IDBDatabase) => Promise<T>, fallback: T): Promise<T> {
+  async function safe<T>(
+    fn: (db: IDBDatabase) => Promise<T>,
+    fallback: T,
+  ): Promise<T> {
     try {
       const db = await openDB()
       return await fn(db)
@@ -277,7 +438,11 @@ function createIndexedDBOfflineStore(): OfflineStore {
     saveAuth(auth) {
       return safe(async (db) => {
         const tx = db.transaction('meta', 'readwrite')
-        tx.objectStore('meta').put({ key: 'auth', value: auth, updatedAt: Date.now() })
+        tx.objectStore('meta').put({
+          key: 'auth',
+          value: auth,
+          updatedAt: Date.now(),
+        })
         await txDone(tx)
       }, undefined)
     },
@@ -314,7 +479,11 @@ function createIndexedDBOfflineStore(): OfflineStore {
       return safe(async (db) => {
         const tx = db.transaction('streams', 'readwrite')
         const store = tx.objectStore('streams')
-        store.put({ key, page, cachedAt: Date.now() } satisfies CachedStreamRecord)
+        store.put({
+          key,
+          page,
+          cachedAt: Date.now(),
+        } satisfies CachedStreamRecord)
         const all = (await requestPromise(store.getAll())) as CachedStreamRecord[]
         if (all.length > MAX_CACHED_STREAMS) {
           all.sort((a, b) => a.cachedAt - b.cachedAt)
@@ -337,22 +506,27 @@ function createIndexedDBOfflineStore(): OfflineStore {
     saveArticles(list) {
       if (list.length === 0) return Promise.resolve()
       return safe(async (db) => {
-        const tx = db.transaction('articles', 'readwrite')
-        const store = tx.objectStore('articles')
+        const tx = db.transaction(['articles', 'clusters'], 'readwrite')
+        const articleStore = tx.objectStore('articles')
+        const clusterStore = tx.objectStore('clusters')
         const now = Date.now()
         for (const article of list) {
-          store.put({
+          articleStore.put({
             id: article.id,
-            article,
+            article: normalizeArticle(article),
             cachedAt: now,
           } satisfies CachedArticleRecord)
         }
-        const all = (await requestPromise(store.getAll())) as CachedArticleRecord[]
-        if (all.length > MAX_CACHED_ARTICLES) {
-          all.sort((a, b) => a.cachedAt - b.cachedAt)
-          for (const rec of all.slice(0, all.length - MAX_CACHED_ARTICLES)) {
-            store.delete(rec.id)
-          }
+        const [allArticles, allClusters] = (await Promise.all([
+          requestPromise(articleStore.getAll()),
+          requestPromise(clusterStore.getAll()),
+        ])) as [CachedArticleRecord[], SyncCluster[]]
+        const protectedIDs = new Set<number>()
+        for (const c of allClusters) {
+          for (const id of c.article_ids ?? []) protectedIDs.add(id)
+        }
+        for (const id of articlesToEvict(allArticles, protectedIDs)) {
+          articleStore.delete(id)
         }
         await txDone(tx)
       }, undefined)
@@ -365,6 +539,125 @@ function createIndexedDBOfflineStore(): OfflineStore {
         )) as CachedArticleRecord | undefined
         return row?.article ?? null
       }, null)
+    },
+    applySyncSnapshot(snapshot) {
+      const fallback: SyncMeta = {
+        cursor: snapshot.server_time,
+        lastSyncedAt: new Date().toISOString(),
+        articleCount: snapshot.articles?.length ?? 0,
+        clusterCount: snapshot.clusters?.length ?? 0,
+      }
+      return safe(async (db) => {
+        const tx = db.transaction(['meta', 'clusters', 'articles'], 'readwrite')
+        const metaStore = tx.objectStore('meta')
+        const clusterStore = tx.objectStore('clusters')
+        const articleStore = tx.objectStore('articles')
+        const now = Date.now()
+
+        if (snapshot.sidebar) {
+          metaStore.put({
+            key: 'sidebar',
+            value: snapshot.sidebar,
+            updatedAt: now,
+          })
+        }
+
+        if (snapshot.full) {
+          clusterStore.clear()
+        } else {
+          const existingClusters = (await requestPromise(
+            clusterStore.getAll(),
+          )) as SyncCluster[]
+          const activeSet = new Set(snapshot.active_cluster_ids ?? [])
+          for (const existing of existingClusters) {
+            if (!activeSet.has(existing.id)) {
+              clusterStore.delete(existing.id)
+            }
+          }
+        }
+
+        for (const cluster of snapshot.clusters ?? []) {
+          clusterStore.put(normalizeCluster(cluster))
+        }
+
+        for (const article of snapshot.articles ?? []) {
+          articleStore.put({
+            id: article.id,
+            article: normalizeArticle(article),
+            cachedAt: now,
+          } satisfies CachedArticleRecord)
+        }
+
+        const [allClusters, allArticles] = (await Promise.all([
+          requestPromise(clusterStore.getAll()),
+          requestPromise(articleStore.getAll()),
+        ])) as [SyncCluster[], CachedArticleRecord[]]
+
+        const protectedIDs = new Set<number>()
+        for (const c of allClusters) {
+          for (const id of c.article_ids ?? []) protectedIDs.add(id)
+        }
+        const evictIDs = articlesToEvict(allArticles, protectedIDs)
+        for (const id of evictIDs) {
+          articleStore.delete(id)
+        }
+
+        const nextMeta: SyncMeta = {
+          cursor: snapshot.server_time,
+          lastSyncedAt: new Date(now).toISOString(),
+          articleCount: allArticles.length - evictIDs.length,
+          clusterCount: allClusters.length,
+        }
+        metaStore.put({ key: 'sync_meta', value: nextMeta, updatedAt: now })
+        await txDone(tx)
+        return nextMeta
+      }, fallback)
+    },
+    loadSyncMeta() {
+      return safe(async (db) => {
+        const tx = db.transaction('meta', 'readonly')
+        const row = (await requestPromise(
+          tx.objectStore('meta').get('sync_meta'),
+        )) as { value?: SyncMeta } | undefined
+        return row?.value ?? null
+      }, null)
+    },
+    loadCorpus() {
+      const empty: LocalCorpus = {
+        sidebar: null,
+        clusters: [],
+        articles: [],
+        syncMeta: null,
+        outbox: [],
+      }
+      return safe(async (db) => {
+        const tx = db.transaction(
+          ['meta', 'clusters', 'articles', 'outbox'],
+          'readonly',
+        )
+        const metaStore = tx.objectStore('meta')
+        const [sidebarRow, syncMetaRow, clusters, articleRows, outbox] =
+          (await Promise.all([
+            requestPromise(metaStore.get('sidebar')),
+            requestPromise(metaStore.get('sync_meta')),
+            requestPromise(tx.objectStore('clusters').getAll()),
+            requestPromise(tx.objectStore('articles').getAll()),
+            requestPromise(tx.objectStore('outbox').getAll()),
+          ])) as [
+            { value?: SidebarData } | undefined,
+            { value?: SyncMeta } | undefined,
+            SyncCluster[],
+            CachedArticleRecord[],
+            OfflineMutation[],
+          ]
+        return {
+          sidebar: sidebarRow?.value ?? null,
+          clusters,
+          articles: articleRows.map((r) => r.article),
+          syncMeta: syncMetaRow?.value ?? null,
+          outbox: outbox.sort((a, b) => a.updatedAt - b.updatedAt),
+        }
+      }, empty)
     },
     enqueueMutation(input) {
       const record: OfflineMutation = {
@@ -388,10 +681,20 @@ function createIndexedDBOfflineStore(): OfflineStore {
         return all.sort((a, b) => a.updatedAt - b.updatedAt)
       }, [])
     },
-    removeMutation(key) {
+    removeMutation(key, expectedUpdatedAt) {
       return safe(async (db) => {
         const tx = db.transaction('outbox', 'readwrite')
-        tx.objectStore('outbox').delete(key)
+        const store = tx.objectStore('outbox')
+        if (expectedUpdatedAt !== undefined) {
+          const current = (await requestPromise(store.get(key))) as
+            | OfflineMutation
+            | undefined
+          if (!current || current.updatedAt !== expectedUpdatedAt) {
+            await txDone(tx)
+            return
+          }
+        }
+        store.delete(key)
         await txDone(tx)
       }, undefined)
     },
@@ -402,15 +705,18 @@ function createIndexedDBOfflineStore(): OfflineStore {
         await txDone(tx)
       }, undefined)
     },
-    clearAll() {
-      return safe(async (db) => {
-        const tx = db.transaction(['meta', 'streams', 'articles', 'outbox'], 'readwrite')
-        tx.objectStore('meta').clear()
-        tx.objectStore('streams').clear()
-        tx.objectStore('articles').clear()
-        tx.objectStore('outbox').clear()
-        await txDone(tx)
-      }, undefined)
+    async clearAll() {
+      const db = await openDB()
+      const tx = db.transaction(
+        ['meta', 'streams', 'clusters', 'articles', 'outbox'],
+        'readwrite',
+      )
+      tx.objectStore('meta').clear()
+      tx.objectStore('streams').clear()
+      tx.objectStore('clusters').clear()
+      tx.objectStore('articles').clear()
+      tx.objectStore('outbox').clear()
+      await txDone(tx)
     },
   }
 }

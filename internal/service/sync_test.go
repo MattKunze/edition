@@ -1,0 +1,196 @@
+package service_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/obra/edition/internal/db"
+	"github.com/obra/edition/internal/service"
+)
+
+func TestStreamServiceGetSyncFullAndIncrementalDelta(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	pool := db.NewTestPool(t)
+	streamSvc := service.NewStreamService(pool)
+
+	feedID := queryID(t, ctx, pool,
+		`INSERT INTO feeds (url, title) VALUES ('https://sync.example/rss', 'Sync Feed') RETURNING id`)
+	topicID := queryID(t, ctx, pool,
+		`INSERT INTO topics (slug, name, description, status) VALUES ('tech', 'Tech', 'Tech news', 'active') RETURNING id`)
+
+	now := time.Now().UTC()
+	// 1. Recent cluster with 2 member articles.
+	clusterID := queryID(t, ctx, pool, `
+		INSERT INTO story_clusters (headline, overview_html, first_published_at, last_published_at, article_count, distinct_feed_count, created_at, updated_at)
+		VALUES ('Cluster Story', '<p>Neutral overview.</p>', $1, $1, 2, 1, $1, $1) RETURNING id`, now.Add(-2*time.Hour))
+	a1 := queryID(t, ctx, pool, `
+		INSERT INTO articles (feed_id, guid, url, title, content_html, content_text, extracted_html, extracted_text, extraction_status, published_at, fetched_at, state_updated_at)
+		VALUES ($1, 'g1', 'https://sync.example/1', 'Member One', '<p><img src="https://sync.example/hero.jpg"/>Short</p>', 'Short', '<p>Full extracted one</p>', 'Full extracted one', 'ok', $2, $2, $2)
+		RETURNING id`, feedID, now.Add(-2*time.Hour))
+	a2 := queryID(t, ctx, pool, `
+		INSERT INTO articles (feed_id, guid, url, title, content_html, content_text, published_at, fetched_at, state_updated_at)
+		VALUES ($1, 'g2', 'https://sync.example/2', 'Member Two', '<p>Member two body</p>', 'Member two body', $2, $2, $2)
+		RETURNING id`, feedID, now.Add(-90*time.Minute))
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO story_cluster_articles (cluster_id, article_id, added_at) VALUES ($1, $2, $4), ($1, $3, $4)`,
+		clusterID, a1, a2, now.Add(-2*time.Hour)); err != nil {
+		t.Fatalf("attach cluster members: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO article_topics (article_id, topic_id, confidence, assigned_at) VALUES ($1, $2, 0.9, $3)`,
+		a1, topicID, now.Add(-2*time.Hour)); err != nil {
+		t.Fatalf("tag article: %v", err)
+	}
+
+	// 2. Old saved article (> 30 days old) MUST still be included in full sync!
+	oldSaved := queryID(t, ctx, pool, `
+		INSERT INTO articles (feed_id, guid, url, title, content_html, content_text, is_read, is_saved, saved_at, published_at, fetched_at, state_updated_at)
+		VALUES ($1, 'g-saved', 'https://sync.example/saved', 'Timeless Saved Post', '<p>Saved body</p>', 'Saved body', true, true, $2, $2, $2, $2)
+		RETURNING id`, feedID, now.Add(-60*24*time.Hour))
+
+	// 3. Recent standalone unread article.
+	standalone := queryID(t, ctx, pool, `
+		INSERT INTO articles (feed_id, guid, url, title, content_html, content_text, published_at, fetched_at, state_updated_at)
+		VALUES ($1, 'g3', 'https://sync.example/3', 'Standalone Post', '<p>Standalone short</p>', 'Standalone short', $2, $2, $2)
+		RETURNING id`, feedID, now.Add(-30*time.Minute))
+
+	// Initial full sync.
+	full, err := streamSvc.GetSync(ctx, nil, 100)
+	if err != nil {
+		t.Fatalf("GetSync full: %v", err)
+	}
+	if !full.Full {
+		t.Fatal("initial sync Full = false, want true")
+	}
+	if full.ServerTime.IsZero() {
+		t.Fatal("initial sync ServerTime is zero")
+	}
+	if full.Sidebar == nil || len(full.Sidebar.Feeds) != 1 {
+		t.Fatalf("initial sync sidebar = %+v", full.Sidebar)
+	}
+	if len(full.Clusters) != 1 || full.Clusters[0].ID != clusterID {
+		t.Fatalf("initial sync clusters = %+v, want cluster %d", full.Clusters, clusterID)
+	}
+	if len(full.Clusters[0].ArticleIDs) != 2 {
+		t.Fatalf("cluster ArticleIDs = %v, want 2 members", full.Clusters[0].ArticleIDs)
+	}
+	if full.Clusters[0].ImageURL != "https://sync.example/hero.jpg" {
+		t.Fatalf("cluster ImageURL = %q, want hero.jpg", full.Clusters[0].ImageURL)
+	}
+
+	gotIDs := make(map[int64]bool, len(full.Articles))
+	for _, a := range full.Articles {
+		gotIDs[a.ID] = true
+		if a.ID == a1 {
+			if a.ExtractedHTML != "<p>Full extracted one</p>" {
+				t.Errorf("a1 ExtractedHTML = %q", a.ExtractedHTML)
+			}
+			if len(a.Topics) != 1 || a.Topics[0].Slug != "tech" {
+				t.Errorf("a1 Topics = %+v, want tech", a.Topics)
+			}
+		}
+		if a.ID == standalone && a.PreviewHTML == "" {
+			t.Errorf("standalone PreviewHTML is empty for short post")
+		}
+	}
+	for _, wantID := range []int64{a1, a2, oldSaved, standalone} {
+		if !gotIDs[wantID] {
+			t.Errorf("full sync missing expected article %d (got %v)", wantID, gotIDs)
+		}
+	}
+
+	// Delta sync immediately after -> nothing changed.
+	deltaEmpty, err := streamSvc.GetSync(ctx, &full.ServerTime, 100)
+	if err != nil {
+		t.Fatalf("GetSync empty delta: %v", err)
+	}
+	if deltaEmpty.Full {
+		t.Fatal("delta sync Full = true, want false")
+	}
+	if len(deltaEmpty.Articles) != 0 || len(deltaEmpty.Clusters) != 0 {
+		t.Fatalf("empty delta returned articles=%d clusters=%d, want 0 and 0", len(deltaEmpty.Articles), len(deltaEmpty.Clusters))
+	}
+	if len(deltaEmpty.ActiveClusterIDs) != 1 || deltaEmpty.ActiveClusterIDs[0] != clusterID {
+		t.Fatalf("ActiveClusterIDs = %v, want [%d]", deltaEmpty.ActiveClusterIDs, clusterID)
+	}
+
+	// Mutate one article (mark standalone read) and verify delta returns ONLY that article.
+	if _, err := pool.Exec(ctx,
+		`UPDATE articles SET is_read = true, read_at = now(), state_updated_at = now() WHERE id = $1`,
+		standalone); err != nil {
+		t.Fatalf("mark standalone read: %v", err)
+	}
+	deltaChanged, err := streamSvc.GetSync(ctx, &deltaEmpty.ServerTime, 100)
+	if err != nil {
+		t.Fatalf("GetSync changed delta: %v", err)
+	}
+	if len(deltaChanged.Articles) != 1 || deltaChanged.Articles[0].ID != standalone || !deltaChanged.Articles[0].IsRead {
+		t.Fatalf("changed delta articles = %+v, want only standalone (%d) marked read", deltaChanged.Articles, standalone)
+	}
+
+	// Clearing feedback (value=0) on an already-read article and on a cluster
+	// must be picked up by incremental delta sync.
+	mutSvc := service.NewMutationService(pool, nil)
+	if _, err := mutSvc.SetFeedback(ctx, "article", standalone, -1); err != nil {
+		t.Fatalf("set standalone feedback -1: %v", err)
+	}
+	if _, err := mutSvc.SetFeedback(ctx, "cluster", clusterID, -1); err != nil {
+		t.Fatalf("set cluster feedback -1: %v", err)
+	}
+	// Advance past the 5s overlap window by shifting the cursor forward for the test.
+	afterFeedback := time.Now().UTC().Add(10 * time.Second)
+	if _, err := mutSvc.SetFeedback(ctx, "article", standalone, 0); err != nil {
+		t.Fatalf("clear standalone feedback: %v", err)
+	}
+	if _, err := mutSvc.SetFeedback(ctx, "cluster", clusterID, 0); err != nil {
+		t.Fatalf("clear cluster feedback: %v", err)
+	}
+	// Use a cursor just before the clear (simulating steady-state sync).
+	beforeClear := time.Now().UTC().Add(-1 * time.Second)
+	deltaCleared, err := streamSvc.GetSync(ctx, &beforeClear, 100)
+	if err != nil {
+		t.Fatalf("GetSync cleared feedback delta: %v", err)
+	}
+	foundStandalone := false
+	for _, a := range deltaCleared.Articles {
+		if a.ID == standalone && a.FeedbackValue == 0 {
+			foundStandalone = true
+		}
+	}
+	if !foundStandalone {
+		t.Fatalf("cleared feedback delta missing standalone %d with feedback 0: %+v", standalone, deltaCleared.Articles)
+	}
+	foundCluster := false
+	for _, c := range deltaCleared.Clusters {
+		if c.ID == clusterID && c.FeedbackValue == 0 {
+			foundCluster = true
+		}
+	}
+	if !foundCluster {
+		t.Fatalf("cleared feedback delta missing cluster %d with feedback 0: %+v", clusterID, deltaCleared.Clusters)
+	}
+
+	// Verify the 5s overlap lookback picks up a write whose timestamp is 2s before cursor.
+	lookbackCursor := afterFeedback
+	if _, err := pool.Exec(ctx,
+		`UPDATE articles SET state_updated_at = $1 WHERE id = $2`,
+		lookbackCursor.Add(-2*time.Second), a2); err != nil {
+		t.Fatalf("set lookback timestamp: %v", err)
+	}
+	deltaLookback, err := streamSvc.GetSync(ctx, &lookbackCursor, 100)
+	if err != nil {
+		t.Fatalf("GetSync lookback delta: %v", err)
+	}
+	foundA2 := false
+	for _, a := range deltaLookback.Articles {
+		if a.ID == a2 {
+			foundA2 = true
+		}
+	}
+	if !foundA2 {
+		t.Fatalf("5s lookback delta missed article %d written 2s before cursor", a2)
+	}
+}
