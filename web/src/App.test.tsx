@@ -578,4 +578,35 @@ describe('App', () => {
     const calls = streamCalls(fetchMock)
     expect(calls).toHaveLength(0)
   })
+
+  it('TestArrowLeftCollapsePreservesScrollAnchorOnSubArticle', async () => {
+    await renderLoadedApp()
+
+    fireEvent.click(screen.getByText('Cluster Fixture Headline'))
+    await waitFor(() => expect(focusedKey()).toBe('item-1'))
+
+    fireEvent.keyDown(document, { key: 'ArrowRight' })
+    await waitFor(() => expect(focusedKey()).toBe('sub-1-0'))
+    expect(
+      await screen.findByText('Member article body alpha'),
+    ).toBeInTheDocument()
+
+    const subNode = document.querySelector<HTMLElement>('[data-focus-key="sub-1-0"]')
+    expect(subNode).not.toBeNull()
+    const scrollIntoView = vi.fn()
+    Object.defineProperty(subNode!, 'scrollIntoView', {
+      configurable: true,
+      value: scrollIntoView,
+    })
+
+    fireEvent.keyDown(document, { key: 'ArrowLeft' })
+    await waitFor(() =>
+      expect(
+        screen.queryByText('Member article body alpha'),
+      ).not.toBeInTheDocument(),
+    )
+    await waitFor(() =>
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' }),
+    )
+  })
 })

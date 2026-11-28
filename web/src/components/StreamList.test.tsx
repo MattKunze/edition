@@ -559,6 +559,34 @@ describe('StreamList', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show full overview' }))
     expect(body).not.toHaveClass('line-clamp-5')
   })
+
+  it('TestSwipeHandlersAndOffsetApplyToActiveCard', () => {
+    const onPointerDown = vi.fn()
+    const noop = vi.fn()
+    const item = makeItem()
+    render(
+      <StreamList
+        {...baseProps([item], {
+          swipe: {
+            getRowHandlers: (idx) => ({
+              onPointerDown: idx === 0 ? onPointerDown : noop,
+              onPointerMove: noop,
+              onPointerUp: noop,
+              onPointerCancel: noop,
+            }),
+            activeIndex: 0,
+            offsetX: 42,
+          },
+        })}
+      />,
+    )
+
+    const card = document.querySelector<HTMLElement>('[data-focus-key="item-0"]')
+    expect(card).not.toBeNull()
+    expect(card?.style.transform).toBe('translateX(42px)')
+    fireEvent.pointerDown(card!)
+    expect(onPointerDown).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('formatAge', () => {

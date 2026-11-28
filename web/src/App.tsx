@@ -133,6 +133,10 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
 
   useEffect(() => {
     setFocus({ itemIndex: 0, subIndex: null })
+    setOpenSubArticles(new Set())
+    setOpenArticles(new Set())
+    setFoldedClusters(new Set())
+    setPeekUnfolded(new Set())
   }, [scope, scopeId, sort, filter, query])
 
   useEffect(() => {
@@ -320,6 +324,8 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
 
     if (item.is_dimmed && peekUnfolded.has(item.id)) {
       setPeekUnfolded((current) => removeFromSet(current, item.id))
+      const anchor = focus
+      window.setTimeout(() => revealFocus(anchor), 0)
       return
     }
 
@@ -329,6 +335,8 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       if (!article) return
       if (openSubArticles.has(article.id)) {
         closeSubArticle(article.id)
+        const anchor = focus
+        window.setTimeout(() => revealFocus(anchor), 0)
         return
       }
       const target: FocusTarget = { itemIndex: focus.itemIndex, subIndex: null }
@@ -346,6 +354,8 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
 
     if (openArticles.has(item.id)) {
       setOpenArticles((current) => removeFromSet(current, item.id))
+      const anchor = focus
+      window.setTimeout(() => revealFocus(anchor), 0)
     }
   }
 
