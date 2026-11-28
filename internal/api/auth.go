@@ -140,7 +140,7 @@ func (a *AuthManager) LoginHandler() http.HandlerFunc {
 			HttpOnly: true,
 			SameSite: http.SameSiteLaxMode,
 			MaxAge:   int(SessionMaxAge.Seconds()),
-			Secure:   false,
+			Secure:   secureCookie(r),
 		})
 		WriteJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
 	}
@@ -157,9 +157,17 @@ func (a *AuthManager) LogoutHandler() http.HandlerFunc {
 			Expires:  time.Unix(0, 0),
 			HttpOnly: true,
 			SameSite: http.SameSiteLaxMode,
+			Secure:   secureCookie(r),
 		})
 		WriteJSON(w, http.StatusOK, map[string]bool{"authenticated": false})
 	}
+}
+
+// secureCookie reports whether the session cookie must carry the Secure flag.
+// TLS requests are secure, and reverse proxies report HTTPS through
+// X-Forwarded-Proto.
+func secureCookie(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 // checkPassword verifies candidate against the configured credentials. A
