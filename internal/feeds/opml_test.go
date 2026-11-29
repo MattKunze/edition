@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/obra/edition/internal/db"
 )
 
@@ -59,9 +57,9 @@ type opmlTestFeedRow struct {
 }
 
 // opmlTestLoadFeeds reads every feed with its category name, keyed by URL.
-func opmlTestLoadFeeds(t *testing.T, pool *pgxpool.Pool) map[string]opmlTestFeedRow {
+func opmlTestLoadFeeds(t *testing.T, d *db.DB) map[string]opmlTestFeedRow {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `
+	rows, err := d.Query(context.Background(), `
 		SELECT f.url, f.title, COALESCE(f.site_url, ''), COALESCE(c.name, '')
 		FROM feeds f
 		LEFT JOIN categories c ON c.id = f.category_id`)
@@ -86,13 +84,13 @@ func opmlTestLoadFeeds(t *testing.T, pool *pgxpool.Pool) map[string]opmlTestFeed
 }
 
 // opmlTestRowCount returns the number of rows in a table.
-func opmlTestRowCount(t *testing.T, pool *pgxpool.Pool, table string) int {
+func opmlTestRowCount(t *testing.T, d *db.DB, table string) int {
 	t.Helper()
 	if table != "feeds" && table != "categories" {
 		t.Fatalf("opmlTestRowCount: unsupported table %q", table)
 	}
 	var count int
-	if err := pool.QueryRow(context.Background(), "SELECT count(*) FROM "+table).Scan(&count); err != nil {
+	if err := d.QueryRow(context.Background(), "SELECT count(*) FROM "+table).Scan(&count); err != nil {
 		t.Fatalf("count %s: %v", table, err)
 	}
 	return count
@@ -132,9 +130,9 @@ func opmlTestSet(values []string) map[string]bool {
 }
 
 func TestOPMLRoundTripWithCategories(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
-	svc := NewOPMLService(pool)
+	svc := NewOPMLService(d)
 
 	imported, err := svc.ImportOPML(ctx, strings.NewReader(opmlTestDocument))
 	if err != nil {
@@ -143,10 +141,10 @@ func TestOPMLRoundTripWithCategories(t *testing.T) {
 	if imported != 4 {
 		t.Fatalf("ImportOPML returned %d, want 4", imported)
 	}
-	if got := opmlTestRowCount(t, pool, "feeds"); got != 4 {
+	if got := opmlTestRowCount(t, d, "feeds"); got != 4 {
 		t.Fatalf("feeds rows = %d, want 4", got)
 	}
-	if got := opmlTestRowCount(t, pool, "categories"); got != 2 {
+	if got := opmlTestRowCount(t, d, "categories"); got != 2 {
 		t.Fatalf("categories rows = %d, want 2", got)
 	}
 
@@ -164,7 +162,7 @@ func TestOPMLRoundTripWithCategories(t *testing.T) {
 			title: "Loose Feed", siteURL: "", category: "",
 		},
 	}
-	feeds := opmlTestLoadFeeds(t, pool)
+	feeds := opmlTestLoadFeeds(t, d)
 	if len(feeds) != len(wantFeeds) {
 		t.Fatalf("loaded %d feeds, want %d", len(feeds), len(wantFeeds))
 	}
@@ -192,10 +190,10 @@ func TestOPMLRoundTripWithCategories(t *testing.T) {
 	if reimported != 0 {
 		t.Errorf("second ImportOPML returned %d, want 0", reimported)
 	}
-	if got := opmlTestRowCount(t, pool, "feeds"); got != 4 {
+	if got := opmlTestRowCount(t, d, "feeds"); got != 4 {
 		t.Errorf("feeds rows after re-import = %d, want 4", got)
 	}
-	if got := opmlTestRowCount(t, pool, "categories"); got != 2 {
+	if got := opmlTestRowCount(t, d, "categories"); got != 2 {
 		t.Errorf("categories rows after re-import = %d, want 2", got)
 	}
 

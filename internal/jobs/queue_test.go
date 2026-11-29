@@ -40,8 +40,8 @@ func mustEnqueue(t *testing.T, q *Queue, ctx context.Context, kind, dedupeKey st
 // TestEnqueueDedupePayloadAndPendingCount covers dedupe-key conflicts, NULL
 // dedupe keys, payload round-tripping, and PendingCount.
 func TestEnqueueDedupePayloadAndPendingCount(t *testing.T) {
-	pool := db.NewTestPool(t)
-	q := NewQueue(pool)
+	d := db.NewTestDB(t)
+	q := NewQueue(d)
 	ctx := testContext(t)
 
 	first := queueTestPayload{Label: "article-1", Value: 42}
@@ -61,7 +61,7 @@ func TestEnqueueDedupePayloadAndPendingCount(t *testing.T) {
 	}
 
 	var withKey int64
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE dedupe_key = 'article:1'`).Scan(&withKey); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE dedupe_key = 'article:1'`).Scan(&withKey); err != nil {
 		t.Fatalf("count rows with dedupe key: %v", err)
 	}
 	if withKey != 1 {
@@ -69,7 +69,7 @@ func TestEnqueueDedupePayloadAndPendingCount(t *testing.T) {
 	}
 
 	var nullKey int64
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE dedupe_key IS NULL`).Scan(&nullKey); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE dedupe_key IS NULL`).Scan(&nullKey); err != nil {
 		t.Fatalf("count rows with NULL dedupe key: %v", err)
 	}
 	if nullKey != 2 {
@@ -77,7 +77,7 @@ func TestEnqueueDedupePayloadAndPendingCount(t *testing.T) {
 	}
 
 	var raw string
-	if err := pool.QueryRow(ctx, `SELECT payload FROM jobs WHERE dedupe_key = 'article:1'`).Scan(&raw); err != nil {
+	if err := d.QueryRow(ctx, `SELECT payload FROM jobs WHERE dedupe_key = 'article:1'`).Scan(&raw); err != nil {
 		t.Fatalf("read payload: %v", err)
 	}
 	var got queueTestPayload
@@ -89,7 +89,7 @@ func TestEnqueueDedupePayloadAndPendingCount(t *testing.T) {
 	}
 
 	// Only pending rows count.
-	if _, err := pool.Exec(ctx, `UPDATE jobs SET status = 'done' WHERE id = (SELECT min(id) FROM jobs WHERE dedupe_key IS NULL)`); err != nil {
+	if _, err := d.Exec(ctx, `UPDATE jobs SET status = 'done' WHERE id = (SELECT min(id) FROM jobs WHERE dedupe_key IS NULL)`); err != nil {
 		t.Fatalf("mark one job done: %v", err)
 	}
 	pending, err = q.PendingCount(ctx)
@@ -104,8 +104,8 @@ func TestEnqueueDedupePayloadAndPendingCount(t *testing.T) {
 // TestRunOnceSuccessAndNoPendingJob covers the success path and the empty
 // queue path, including the handler receiving the exact stored payload.
 func TestRunOnceSuccessAndNoPendingJob(t *testing.T) {
-	pool := db.NewTestPool(t)
-	q := NewQueue(pool)
+	d := db.NewTestDB(t)
+	q := NewQueue(d)
 	ctx := testContext(t)
 
 	want := queueTestPayload{Label: "hydrate-1", Value: 7}
@@ -138,7 +138,7 @@ func TestRunOnceSuccessAndNoPendingJob(t *testing.T) {
 
 	var status string
 	var lastErrorNull bool
-	if err := pool.QueryRow(ctx, `SELECT status, last_error IS NULL FROM jobs`).Scan(&status, &lastErrorNull); err != nil {
+	if err := d.QueryRow(ctx, `SELECT status, last_error IS NULL FROM jobs`).Scan(&status, &lastErrorNull); err != nil {
 		t.Fatalf("read finished job: %v", err)
 	}
 	if status != "done" {
@@ -160,8 +160,8 @@ func TestRunOnceSuccessAndNoPendingJob(t *testing.T) {
 // TestRunOnceUnknownKindRecorded proves a job without a handler is recorded as
 // a handled failure instead of silently disappearing or being retried forever.
 func TestRunOnceUnknownKindRecorded(t *testing.T) {
-	pool := db.NewTestPool(t)
-	q := NewQueue(pool)
+	d := db.NewTestDB(t)
+	q := NewQueue(d)
 	ctx := testContext(t)
 
 	mustEnqueue(t, q, ctx, "kind_without_handler", "", queueTestPayload{Label: "orphan"})
@@ -176,7 +176,7 @@ func TestRunOnceUnknownKindRecorded(t *testing.T) {
 
 	var attempts int
 	var status, lastError string
-	if err := pool.QueryRow(ctx, `SELECT attempts, status, COALESCE(last_error, '') FROM jobs`).Scan(&attempts, &status, &lastError); err != nil {
+	if err := d.QueryRow(ctx, `SELECT attempts, status, COALESCE(last_error, '') FROM jobs`).Scan(&attempts, &status, &lastError); err != nil {
 		t.Fatalf("read failed job: %v", err)
 	}
 	if attempts != 1 {
@@ -190,11 +190,13 @@ func TestRunOnceUnknownKindRecorded(t *testing.T) {
 	}
 }
 
-// TestConcurrentSkipLockedClaims proves two workers claim distinct jobs with
-// FOR UPDATE SKIP LOCKED rather than blocking or double-running one job.
+// TestConcurrentSkipLockedClaims proves two workers claim distinct jobs rather
+// than blocking or double-running one job. SQLite serializes the claiming
+// UPDATE statements on the single write connection, so each caller must mark a
+// different row running.
 func TestConcurrentSkipLockedClaims(t *testing.T) {
-	pool := db.NewTestPool(t)
-	q := NewQueue(pool)
+	d := db.NewTestDB(t)
+	q := NewQueue(d)
 	ctx := testContext(t)
 
 	labels := []string{"concurrent-a", "concurrent-b"}
@@ -205,20 +207,25 @@ func TestConcurrentSkipLockedClaims(t *testing.T) {
 	// Map each payload label to its real database id so handlers can record
 	// exactly which queue rows ran.
 	idByLabel := make(map[string]int64, len(labels))
-	rows, err := pool.Query(ctx, `SELECT id, payload->>'label' FROM jobs`)
+	rows, err := d.Query(ctx, `SELECT id, payload FROM jobs`)
 	if err != nil {
 		t.Fatalf("query job ids: %v", err)
 	}
 	for rows.Next() {
 		var (
-			id    int64
-			label string
+			id      int64
+			payload []byte
 		)
-		if err := rows.Scan(&id, &label); err != nil {
+		if err := rows.Scan(&id, &payload); err != nil {
 			rows.Close()
 			t.Fatalf("scan job id: %v", err)
 		}
-		idByLabel[label] = id
+		var p queueTestPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			rows.Close()
+			t.Fatalf("unmarshal payload %s: %v", payload, err)
+		}
+		idByLabel[p.Label] = id
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -272,7 +279,7 @@ func TestConcurrentSkipLockedClaims(t *testing.T) {
 	}
 	close(release)
 	if !bothStarted {
-		t.Fatal("both jobs did not run concurrently; second claim waited instead of skipping the locked row")
+		t.Fatal("both jobs did not run concurrently; the second claim did not mark a distinct row running")
 	}
 
 	for range labels {
@@ -301,7 +308,7 @@ func TestConcurrentSkipLockedClaims(t *testing.T) {
 	}
 
 	var done int64
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE status = 'done'`).Scan(&done); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE status = 'done'`).Scan(&done); err != nil {
 		t.Fatalf("count done jobs: %v", err)
 	}
 	if done != int64(len(labels)) {
@@ -312,8 +319,8 @@ func TestConcurrentSkipLockedClaims(t *testing.T) {
 // TestRetryBackoffAndDeadLetter covers failure recording, exponential backoff,
 // the fifth-attempt dead letter, and that dead-lettered jobs never run again.
 func TestRetryBackoffAndDeadLetter(t *testing.T) {
-	pool := db.NewTestPool(t)
-	q := NewQueue(pool)
+	d := db.NewTestDB(t)
+	q := NewQueue(d)
 	ctx := testContext(t)
 
 	var calls atomic.Int32
@@ -324,7 +331,7 @@ func TestRetryBackoffAndDeadLetter(t *testing.T) {
 	mustEnqueue(t, q, ctx, KindEmbed, "", queueTestPayload{Label: "retry-me"})
 
 	var id int64
-	if err := pool.QueryRow(ctx, `SELECT id FROM jobs`).Scan(&id); err != nil {
+	if err := d.QueryRow(ctx, `SELECT id FROM jobs`).Scan(&id); err != nil {
 		t.Fatalf("read job id: %v", err)
 	}
 
@@ -343,8 +350,8 @@ func TestRetryBackoffAndDeadLetter(t *testing.T) {
 			lastError  string
 			runAfterUp bool
 		)
-		if err := pool.QueryRow(ctx,
-			`SELECT attempts, status, COALESCE(last_error, ''), run_after > now() FROM jobs WHERE id = $1`, id,
+		if err := d.QueryRow(ctx,
+			`SELECT attempts, status, COALESCE(last_error, ''), run_after > ? FROM jobs WHERE id = ?`, db.Now(), id,
 		).Scan(&attempts, &status, &lastError, &runAfterUp); err != nil {
 			t.Fatalf("read job after attempt %d: %v", attempt, err)
 		}
@@ -362,10 +369,11 @@ func TestRetryBackoffAndDeadLetter(t *testing.T) {
 		}
 
 		if attempt <= 2 {
-			var delay float64
-			if err := pool.QueryRow(ctx, `SELECT EXTRACT(EPOCH FROM (run_after - now())) FROM jobs WHERE id = $1`, id).Scan(&delay); err != nil {
+			var runAfter time.Time
+			if err := d.QueryRow(ctx, `SELECT run_after FROM jobs WHERE id = ?`, id).Scan(db.ScanTime(&runAfter)); err != nil {
 				t.Fatalf("read backoff delay after attempt %d: %v", attempt, err)
 			}
+			delay := time.Until(runAfter).Seconds()
 			if attempt == 1 && (delay < 0.5 || delay > 1.5) {
 				t.Fatalf("first retry delay = %.2fs, want about 1s", delay)
 			}
@@ -375,7 +383,7 @@ func TestRetryBackoffAndDeadLetter(t *testing.T) {
 		}
 
 		// Release the backoff so the next attempt is claimable immediately.
-		if _, err := pool.Exec(ctx, `UPDATE jobs SET run_after = now() WHERE id = $1`, id); err != nil {
+		if _, err := d.Exec(ctx, `UPDATE jobs SET run_after = ? WHERE id = ?`, db.Now(), id); err != nil {
 			t.Fatalf("force run_after after attempt %d: %v", attempt, err)
 		}
 	}
@@ -390,7 +398,7 @@ func TestRetryBackoffAndDeadLetter(t *testing.T) {
 
 	var attempts int
 	var status, lastError string
-	if err := pool.QueryRow(ctx, `SELECT attempts, status, COALESCE(last_error, '') FROM jobs WHERE id = $1`, id).Scan(&attempts, &status, &lastError); err != nil {
+	if err := d.QueryRow(ctx, `SELECT attempts, status, COALESCE(last_error, '') FROM jobs WHERE id = ?`, id).Scan(&attempts, &status, &lastError); err != nil {
 		t.Fatalf("read dead-lettered job: %v", err)
 	}
 	if attempts != 5 {
@@ -404,7 +412,7 @@ func TestRetryBackoffAndDeadLetter(t *testing.T) {
 	}
 
 	// A dead-lettered job must not run again even if its run_after is forced back.
-	if _, err := pool.Exec(ctx, `UPDATE jobs SET run_after = now() WHERE id = $1`, id); err != nil {
+	if _, err := d.Exec(ctx, `UPDATE jobs SET run_after = ? WHERE id = ?`, db.Now(), id); err != nil {
 		t.Fatalf("force run_after on failed job: %v", err)
 	}
 	ran, err = q.RunOnce(ctx)
@@ -422,8 +430,8 @@ func TestRetryBackoffAndDeadLetter(t *testing.T) {
 // TestRunWorkersProcessAllAndStopOnCancel covers the worker pool draining a
 // backlog exactly once each and shutting down cleanly on context cancellation.
 func TestRunWorkersProcessAllAndStopOnCancel(t *testing.T) {
-	pool := db.NewTestPool(t)
-	q := NewQueue(pool)
+	d := db.NewTestDB(t)
+	q := NewQueue(d)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -496,7 +504,7 @@ func TestRunWorkersProcessAllAndStopOnCancel(t *testing.T) {
 	}
 
 	var doneRows int64
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE status = 'done'`).Scan(&doneRows); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE status = 'done'`).Scan(&doneRows); err != nil {
 		t.Fatalf("count done jobs: %v", err)
 	}
 	if doneRows != jobCount {
@@ -507,22 +515,22 @@ func TestRunWorkersProcessAllAndStopOnCancel(t *testing.T) {
 // TestRecoverStaleRunningResetsStrandedJobs proves a job stranded in
 // 'running' by a crash returns to the queue, while finished jobs stay put.
 func TestRecoverStaleRunningResetsStrandedJobs(t *testing.T) {
-	pool := db.NewTestPool(t)
-	q := NewQueue(pool)
+	d := db.NewTestDB(t)
+	q := NewQueue(d)
 	ctx := testContext(t)
 
 	for _, label := range []string{"stranded", "done", "failed"} {
 		mustEnqueue(t, q, ctx, KindHydrate, "recover-"+label, queueTestPayload{Label: label})
 	}
-	if _, err := pool.Exec(ctx, `
-		UPDATE jobs SET status = 'running', run_after = now() + interval '1 hour'
-		WHERE dedupe_key = 'recover-stranded'`); err != nil {
+	if _, err := d.Exec(ctx, `
+		UPDATE jobs SET status = 'running', run_after = ?
+		WHERE dedupe_key = 'recover-stranded'`, db.FormatTime(time.Now().UTC().Add(time.Hour))); err != nil {
 		t.Fatalf("mark job running: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE jobs SET status = 'done' WHERE dedupe_key = 'recover-done'`); err != nil {
+	if _, err := d.Exec(ctx, `UPDATE jobs SET status = 'done' WHERE dedupe_key = 'recover-done'`); err != nil {
 		t.Fatalf("mark job done: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE jobs SET status = 'failed' WHERE dedupe_key = 'recover-failed'`); err != nil {
+	if _, err := d.Exec(ctx, `UPDATE jobs SET status = 'failed' WHERE dedupe_key = 'recover-failed'`); err != nil {
 		t.Fatalf("mark job failed: %v", err)
 	}
 
@@ -538,8 +546,8 @@ func TestRecoverStaleRunningResetsStrandedJobs(t *testing.T) {
 		status   string
 		runnable bool
 	)
-	if err := pool.QueryRow(ctx, `
-		SELECT status, run_after <= now() FROM jobs WHERE dedupe_key = 'recover-stranded'`,
+	if err := d.QueryRow(ctx, `
+		SELECT status, run_after <= ? FROM jobs WHERE dedupe_key = 'recover-stranded'`, db.Now(),
 	).Scan(&status, &runnable); err != nil {
 		t.Fatalf("read recovered job: %v", err)
 	}
@@ -551,7 +559,7 @@ func TestRecoverStaleRunningResetsStrandedJobs(t *testing.T) {
 	}
 
 	for key, want := range map[string]string{"recover-done": "done", "recover-failed": "failed"} {
-		if err := pool.QueryRow(ctx, `SELECT status FROM jobs WHERE dedupe_key = $1`, key).Scan(&status); err != nil {
+		if err := d.QueryRow(ctx, `SELECT status FROM jobs WHERE dedupe_key = ?`, key).Scan(&status); err != nil {
 			t.Fatalf("read %s job: %v", key, err)
 		}
 		if status != want {
@@ -563,8 +571,8 @@ func TestRecoverStaleRunningResetsStrandedJobs(t *testing.T) {
 // TestRunRecoversAfterTransientInfrastructureError proves one failed claim or
 // status write backs off instead of permanently stopping the queue.
 func TestRunRecoversAfterTransientInfrastructureError(t *testing.T) {
-	pool := db.NewTestPool(t)
-	q := NewQueue(pool)
+	d := db.NewTestDB(t)
+	q := NewQueue(d)
 	ctx := testContext(t)
 
 	const jobCount = 2
@@ -575,24 +583,22 @@ func TestRunRecoversAfterTransientInfrastructureError(t *testing.T) {
 		})
 	}
 
-	// Fail exactly one UPDATE on jobs, the mark-running step of the first
-	// claim, then allow every later write. A sequence survives the aborted
-	// transaction, unlike a table row.
+	// Fail exactly one UPDATE on jobs, the claim of the first job, then allow
+	// every later write. RAISE(FAIL) aborts the failing statement while keeping
+	// the trigger's own bookkeeping write, so the marker survives the failure
+	// and the trigger stops firing.
 	statements := []string{
-		`CREATE SEQUENCE fail_once_seq`,
-		`CREATE FUNCTION fail_once_jobs_update() RETURNS trigger AS $$
-		BEGIN
-			IF nextval('fail_once_seq') = 1 THEN
-				RAISE EXCEPTION 'simulated transient database failure';
-			END IF;
-			RETURN NEW;
-		END;
-		$$ LANGUAGE plpgsql`,
+		`CREATE TABLE fail_once (used INTEGER NOT NULL)`,
+		`INSERT INTO fail_once (used) VALUES (0)`,
 		`CREATE TRIGGER fail_once_jobs_update BEFORE UPDATE ON jobs
-		 FOR EACH ROW EXECUTE FUNCTION fail_once_jobs_update()`,
+		 WHEN (SELECT used FROM fail_once) = 0
+		 BEGIN
+			UPDATE fail_once SET used = 1;
+			SELECT RAISE(FAIL, 'simulated transient database failure');
+		 END`,
 	}
 	for _, statement := range statements {
-		if _, err := pool.Exec(ctx, statement); err != nil {
+		if _, err := d.Exec(ctx, statement); err != nil {
 			t.Fatalf("install transient failure trigger: %v\nSQL: %s", err, statement)
 		}
 	}
@@ -650,10 +656,49 @@ func TestRunRecoversAfterTransientInfrastructureError(t *testing.T) {
 	}
 
 	var doneRows int64
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE status = 'done'`).Scan(&doneRows); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE status = 'done'`).Scan(&doneRows); err != nil {
 		t.Fatalf("count done jobs: %v", err)
 	}
 	if doneRows != jobCount {
 		t.Errorf("done jobs = %d, want %d", doneRows, jobCount)
+	}
+}
+
+// TestRunOnceHandlerDeletingOwnJobRecordsNoFailure proves a handler that
+// removes its own job row and then fails is a handled failure, not an
+// infrastructure error. Postgres' queue treated the follow-up UPDATE matching
+// no row as a no-op, and RunOnce must do the same for a deleted SQLite row.
+func TestRunOnceHandlerDeletingOwnJobRecordsNoFailure(t *testing.T) {
+	d := db.NewTestDB(t)
+	q := NewQueue(d)
+	ctx := testContext(t)
+
+	mustEnqueue(t, q, ctx, KindHydrate, "", queueTestPayload{Label: "self-delete"})
+	var id int64
+	if err := d.QueryRow(ctx, `SELECT id FROM jobs`).Scan(&id); err != nil {
+		t.Fatalf("read job id: %v", err)
+	}
+
+	q.Register(KindHydrate, func(ctx context.Context, payload []byte) error {
+		if _, err := d.Exec(ctx, `DELETE FROM jobs WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("delete own job: %w", err)
+		}
+		return errors.New("handler failed after deleting its job")
+	})
+
+	ran, err := q.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunOnce returned an infrastructure error for a job its handler deleted: %v", err)
+	}
+	if !ran {
+		t.Fatal("RunOnce = false, want true for the claimed job")
+	}
+
+	var remaining int64
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM jobs`).Scan(&remaining); err != nil {
+		t.Fatalf("count jobs: %v", err)
+	}
+	if remaining != 0 {
+		t.Fatalf("jobs remaining = %d, want 0", remaining)
 	}
 }

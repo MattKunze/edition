@@ -8,12 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/obra/edition/internal/db"
 )
 
-func seedArticle(t *testing.T, pool *pgxpool.Pool, articleURL string, linkedURLs []string, contentText string) int64 {
+func seedArticle(t *testing.T, d *db.DB, articleURL string, linkedURLs []string, contentText string) int64 {
 	t.Helper()
 	ctx := context.Background()
 	if linkedURLs == nil {
@@ -21,19 +19,19 @@ func seedArticle(t *testing.T, pool *pgxpool.Pool, articleURL string, linkedURLs
 	}
 
 	var feedID int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (url, title) VALUES ($1, $1) RETURNING id`,
-		articleURL+"/feed",
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, ?) RETURNING id`,
+		articleURL+"/feed", articleURL+"/feed",
 	).Scan(&feedID); err != nil {
 		t.Fatalf("insert feed: %v", err)
 	}
 
 	var articleID int64
-	if err := pool.QueryRow(ctx, `
+	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO articles (feed_id, guid, url, linked_urls, title, content_text, published_at)
-		VALUES ($1, $2, $3, $4, $5, $6, now())
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`,
-		feedID, "guid:"+articleURL, articleURL, linkedURLs, "Test article", contentText,
+		feedID, "guid:"+articleURL, articleURL, db.JSONStrings(linkedURLs), "Test article", contentText, db.Now(),
 	).Scan(&articleID); err != nil {
 		t.Fatalf("insert article: %v", err)
 	}
@@ -47,15 +45,15 @@ type articleState struct {
 	contentText      string
 }
 
-func loadArticleState(t *testing.T, pool *pgxpool.Pool, articleID int64) articleState {
+func loadArticleState(t *testing.T, d *db.DB, articleID int64) articleState {
 	t.Helper()
 	var state articleState
-	err := pool.QueryRow(context.Background(), `
+	err := d.QueryRow(context.Background(), `
 		SELECT extraction_status,
 		       COALESCE(extracted_html, ''),
 		       COALESCE(extracted_text, ''),
 		       COALESCE(content_text, '')
-		FROM articles WHERE id = $1`, articleID,
+		FROM articles WHERE id = ?`, articleID,
 	).Scan(&state.extractionStatus, &state.extractedHTML, &state.extractedText, &state.contentText)
 	if err != nil {
 		t.Fatalf("query article %d: %v", articleID, err)
@@ -90,8 +88,8 @@ func readablePage(sentinel string) string {
 }
 
 func TestShouldHydrateAndTargetURL(t *testing.T) {
-	pool := db.NewTestPool(t)
-	h := NewHydrator(pool, http.DefaultClient)
+	d := db.NewTestDB(t)
+	h := NewHydrator(d, http.DefaultClient)
 
 	hydrateCases := []struct {
 		name string
@@ -132,7 +130,7 @@ func TestShouldHydrateAndTargetURL(t *testing.T) {
 }
 
 func TestHydrateArticleExtractsReadableContent(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/article" {
@@ -144,14 +142,14 @@ func TestHydrateArticleExtractsReadableContent(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	articleID := seedArticle(t, pool, srv.URL+"/article", nil, "short teaser")
-	h := NewHydrator(pool, srv.Client())
+	articleID := seedArticle(t, d, srv.URL+"/article", nil, "short teaser")
+	h := NewHydrator(d, srv.Client())
 
 	if err := h.HydrateArticle(context.Background(), articleID); err != nil {
 		t.Fatalf("HydrateArticle: %v", err)
 	}
 
-	state := loadArticleState(t, pool, articleID)
+	state := loadArticleState(t, d, articleID)
 	if state.extractionStatus != "ok" {
 		t.Errorf("extraction_status = %q, want %q", state.extractionStatus, "ok")
 	}
@@ -173,7 +171,7 @@ func TestHydrateArticleExtractsReadableContent(t *testing.T) {
 }
 
 func TestHydrateArticleLinkblogFollowsLinkedURL(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/techmeme", func(w http.ResponseWriter, r *http.Request) {
@@ -187,14 +185,14 @@ func TestHydrateArticleLinkblogFollowsLinkedURL(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	articleID := seedArticle(t, pool, srv.URL+"/techmeme", []string{srv.URL + "/story"}, "aggregator teaser")
-	h := NewHydrator(pool, srv.Client())
+	articleID := seedArticle(t, d, srv.URL+"/techmeme", []string{srv.URL + "/story"}, "aggregator teaser")
+	h := NewHydrator(d, srv.Client())
 
 	if err := h.HydrateArticle(context.Background(), articleID); err != nil {
 		t.Fatalf("HydrateArticle: %v", err)
 	}
 
-	state := loadArticleState(t, pool, articleID)
+	state := loadArticleState(t, d, articleID)
 	if state.extractionStatus != "ok" {
 		t.Errorf("extraction_status = %q, want %q", state.extractionStatus, "ok")
 	}
@@ -204,7 +202,7 @@ func TestHydrateArticleLinkblogFollowsLinkedURL(t *testing.T) {
 }
 
 func TestHydrateArticlePaywallOr403GracefulFallback(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 
 	t.Run("403 response", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -214,14 +212,14 @@ func TestHydrateArticlePaywallOr403GracefulFallback(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		articleID := seedArticle(t, pool, srv.URL+"/paywall", nil, "ORIGINAL_PROSE_SENTINEL")
-		h := NewHydrator(pool, srv.Client())
+		articleID := seedArticle(t, d, srv.URL+"/paywall", nil, "ORIGINAL_PROSE_SENTINEL")
+		h := NewHydrator(d, srv.Client())
 
 		if err := h.HydrateArticle(context.Background(), articleID); err != nil {
 			t.Fatalf("HydrateArticle returned error for 403: %v", err)
 		}
 
-		state := loadArticleState(t, pool, articleID)
+		state := loadArticleState(t, d, articleID)
 		if state.extractionStatus != "failed" {
 			t.Errorf("extraction_status = %q, want %q", state.extractionStatus, "failed")
 		}
@@ -240,14 +238,14 @@ func TestHydrateArticlePaywallOr403GracefulFallback(t *testing.T) {
 		}))
 		defer srv.Close()
 
-		articleID := seedArticle(t, pool, srv.URL+"/paper.pdf", nil, "ORIGINAL_PROSE_SENTINEL")
-		h := NewHydrator(pool, srv.Client())
+		articleID := seedArticle(t, d, srv.URL+"/paper.pdf", nil, "ORIGINAL_PROSE_SENTINEL")
+		h := NewHydrator(d, srv.Client())
 
 		if err := h.HydrateArticle(context.Background(), articleID); err != nil {
 			t.Fatalf("HydrateArticle returned error for PDF: %v", err)
 		}
 
-		state := loadArticleState(t, pool, articleID)
+		state := loadArticleState(t, d, articleID)
 		if state.extractionStatus != "failed" {
 			t.Errorf("extraction_status = %q, want %q", state.extractionStatus, "failed")
 		}
@@ -258,7 +256,7 @@ func TestHydrateArticlePaywallOr403GracefulFallback(t *testing.T) {
 }
 
 func TestHydrateArticleTransportErrorGracefulFallback(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -267,14 +265,14 @@ func TestHydrateArticleTransportErrorGracefulFallback(t *testing.T) {
 	articleURL := srv.URL + "/article"
 	srv.Close()
 
-	articleID := seedArticle(t, pool, articleURL, nil, "original body")
-	h := NewHydrator(pool, http.DefaultClient)
+	articleID := seedArticle(t, d, articleURL, nil, "original body")
+	h := NewHydrator(d, http.DefaultClient)
 
 	if err := h.HydrateArticle(context.Background(), articleID); err != nil {
 		t.Fatalf("HydrateArticle returned error for transport failure: %v", err)
 	}
 
-	state := loadArticleState(t, pool, articleID)
+	state := loadArticleState(t, d, articleID)
 	if state.extractionStatus != "failed" {
 		t.Errorf("extraction_status = %q, want %q", state.extractionStatus, "failed")
 	}
@@ -284,8 +282,8 @@ func TestHydrateArticleTransportErrorGracefulFallback(t *testing.T) {
 }
 
 func TestHydrateArticleMissingArticleReturnsError(t *testing.T) {
-	pool := db.NewTestPool(t)
-	h := NewHydrator(pool, http.DefaultClient)
+	d := db.NewTestDB(t)
+	h := NewHydrator(d, http.DefaultClient)
 
 	if err := h.HydrateArticle(context.Background(), 987654321); err == nil {
 		t.Fatal("HydrateArticle returned nil error for a missing article")

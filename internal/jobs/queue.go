@@ -1,7 +1,9 @@
-// Package jobs provides Edition's Postgres-backed durable job queue.
+// Package jobs provides Edition's SQLite-backed durable job queue.
 //
-// Jobs are claimed with FOR UPDATE SKIP LOCKED so several workers can drain
-// the queue without running the same row twice. A job whose handler fails is
+// A claim is a single UPDATE ... RETURNING statement that picks the oldest
+// runnable pending job and marks it running. Claims run on the write pool,
+// whose one connection serializes writers, so several workers can drain the
+// queue without running the same row twice. A job whose handler fails is
 // retried with exponential backoff and dead-lettered after five attempts.
 package jobs
 
@@ -14,8 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/obra/edition/internal/db"
 )
 
 // Job kinds consumed by Edition's background pipeline.
@@ -49,18 +50,18 @@ const (
 	queueErrorBackoff = time.Second
 )
 
-// Queue is a Postgres-backed job queue. It is safe for concurrent use.
+// Queue is a SQLite-backed job queue. It is safe for concurrent use.
 type Queue struct {
-	pool *pgxpool.Pool
+	db *db.DB
 
 	mu       sync.RWMutex
 	handlers map[string]func(ctx context.Context, payload []byte) error
 }
 
-// NewQueue returns a queue backed by pool.
-func NewQueue(pool *pgxpool.Pool) *Queue {
+// NewQueue returns a queue backed by d.
+func NewQueue(d *db.DB) *Queue {
 	return &Queue{
-		pool:     pool,
+		db:       d,
 		handlers: make(map[string]func(ctx context.Context, payload []byte) error),
 	}
 }
@@ -73,10 +74,11 @@ func (q *Queue) Enqueue(ctx context.Context, kind, dedupeKey string, payload any
 	if err != nil {
 		return fmt.Errorf("marshal %s job payload: %w", kind, err)
 	}
-	_, err = q.pool.Exec(ctx, `
-		INSERT INTO jobs (kind, dedupe_key, payload)
-		VALUES ($1, NULLIF($2, ''), $3::jsonb)
-		ON CONFLICT (dedupe_key) DO NOTHING`, kind, dedupeKey, string(encoded))
+	now := db.Now()
+	_, err = q.db.Exec(ctx, `
+		INSERT INTO jobs (kind, dedupe_key, payload, run_after, created_at)
+		VALUES (?, NULLIF(?, ''), ?, ?, ?)
+		ON CONFLICT (dedupe_key) DO NOTHING`, kind, dedupeKey, string(encoded), now, now)
 	if err != nil {
 		return fmt.Errorf("enqueue %s job: %w", kind, err)
 	}
@@ -106,35 +108,32 @@ type claimedJob struct {
 	payload []byte
 }
 
-// claim locks the oldest runnable pending job, marks it running, and commits
-// the claim transaction before the caller invokes the handler.
+// claim marks the oldest runnable pending job running and returns it. The
+// single UPDATE ... RETURNING statement is the whole claim: it executes on the
+// write pool, whose single connection serializes claims, so two workers can
+// never mark the same row running.
 func (q *Queue) claim(ctx context.Context) (claimedJob, bool, error) {
-	tx, err := q.pool.Begin(ctx)
-	if err != nil {
-		return claimedJob{}, false, fmt.Errorf("begin job claim: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	var job claimedJob
-	err = tx.QueryRow(ctx, `
-		SELECT id, kind, payload
-		FROM jobs
-		WHERE status = 'pending' AND run_after <= now()
-		ORDER BY id
-		FOR UPDATE SKIP LOCKED
-		LIMIT 1`).Scan(&job.id, &job.kind, &job.payload)
-	if errors.Is(err, pgx.ErrNoRows) {
+	var (
+		job     claimedJob
+		payload []byte
+	)
+	err := q.db.WriteQueryRow(ctx, `
+		UPDATE jobs
+		SET status = 'running'
+		WHERE id = (
+			SELECT id FROM jobs
+			WHERE status = 'pending' AND run_after <= ?
+			ORDER BY id
+			LIMIT 1
+		)
+		RETURNING id, kind, payload`, db.Now()).Scan(&job.id, &job.kind, &payload)
+	if errors.Is(err, db.ErrNoRows) {
 		return claimedJob{}, false, nil
 	}
 	if err != nil {
 		return claimedJob{}, false, fmt.Errorf("claim pending job: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE jobs SET status = 'running' WHERE id = $1`, job.id); err != nil {
-		return claimedJob{}, false, fmt.Errorf("mark job %d running: %w", job.id, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return claimedJob{}, false, fmt.Errorf("commit job %d claim: %w", job.id, err)
-	}
+	job.payload = payload
 	return job, true, nil
 }
 
@@ -178,33 +177,69 @@ func (q *Queue) invoke(ctx context.Context, job claimedJob) error {
 
 // markDone records a successful job run.
 func (q *Queue) markDone(ctx context.Context, id int64) error {
-	if _, err := q.pool.Exec(ctx, `UPDATE jobs SET status = 'done', last_error = NULL WHERE id = $1`, id); err != nil {
+	if _, err := q.db.Exec(ctx, `UPDATE jobs SET status = 'done', last_error = NULL WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("mark job %d done: %w", id, err)
 	}
 	return nil
 }
 
-// recordFailure records a failed attempt. The attempt count increments
-// atomically; below maxAttempts the job returns to 'pending' with exponential
-// backoff, and at maxAttempts it is dead-lettered as 'failed'.
+// recordFailure records a failed attempt. It reads, increments, and writes the
+// attempt count in one write transaction: below maxAttempts the job returns to
+// 'pending' with exponential backoff, and at maxAttempts it is dead-lettered
+// as 'failed'.
 func (q *Queue) recordFailure(ctx context.Context, id int64, cause error) error {
-	_, err := q.pool.Exec(ctx, `
-		UPDATE jobs
-		SET attempts = attempts + 1,
-			last_error = $2,
-			status = CASE WHEN attempts + 1 >= $3::int THEN 'failed' ELSE 'pending' END,
-			run_after = CASE
-				WHEN attempts + 1 >= $3::int THEN run_after
-				ELSE now() + LEAST(
-					interval '1 second' * ($4::double precision * POWER(2, attempts)),
-					interval '1 second' * $5::double precision
-				)
-			END
-		WHERE id = $1`, id, cause.Error(), maxAttempts, retryBaseDelay.Seconds(), retryMaxDelay.Seconds())
+	tx, err := q.db.Begin(ctx)
 	if err != nil {
+		return fmt.Errorf("begin record failure for job %d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var attempts int64
+	var runAfter time.Time
+	if err := tx.QueryRow(ctx, `SELECT attempts, run_after FROM jobs WHERE id = ?`, id).
+		Scan(&attempts, db.ScanTime(&runAfter)); err != nil {
+		if errors.Is(err, db.ErrNoRows) {
+			// The handler deleted its own job; there is nothing left to record.
+			// Postgres' queue treated the missing row as a no-op too.
+			return nil
+		}
+		return fmt.Errorf("read job %d attempts: %w", id, err)
+	}
+
+	nextAttempts := attempts + 1
+	nextStatus := "pending"
+	nextRunAfter := db.FormatTime(runAfter)
+	if nextAttempts >= maxAttempts {
+		nextStatus = "failed"
+	} else {
+		nextRunAfter = db.FormatTime(time.Now().UTC().Add(retryBackoff(attempts)))
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE jobs
+		SET attempts = ?, last_error = ?, status = ?, run_after = ?
+		WHERE id = ?`, nextAttempts, cause.Error(), nextStatus, nextRunAfter, id); err != nil {
 		return fmt.Errorf("record failure for job %d: %w", id, err)
 	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit failure for job %d: %w", id, err)
+	}
 	return nil
+}
+
+// retryBackoff returns the delay before re-running a job that has already
+// failed attempts times. The delay doubles from retryBaseDelay per failure and
+// stops growing at retryMaxDelay. The loop avoids shifting, so no overflow is
+// possible.
+func retryBackoff(attempts int64) time.Duration {
+	delay := retryBaseDelay
+	for i := int64(0); i < attempts && delay < retryMaxDelay; i++ {
+		delay *= 2
+	}
+	if delay > retryMaxDelay {
+		delay = retryMaxDelay
+	}
+	return delay
 }
 
 // Run drains the queue with workers concurrent goroutines. Jobs stranded in
@@ -262,7 +297,7 @@ func (q *Queue) Run(ctx context.Context, workers int) error {
 // PendingCount reports how many jobs are waiting to run.
 func (q *Queue) PendingCount(ctx context.Context) (int64, error) {
 	var count int64
-	if err := q.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE status = 'pending'`).Scan(&count); err != nil {
+	if err := q.db.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE status = 'pending'`).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count pending jobs: %w", err)
 	}
 	return count, nil
@@ -271,12 +306,16 @@ func (q *Queue) PendingCount(ctx context.Context) (int64, error) {
 // RecoverStaleRunning resets jobs stranded in 'running' by a crash or kill, so
 // a fresh queue process runs them again. It returns how many rows were reset.
 func (q *Queue) RecoverStaleRunning(ctx context.Context) (int64, error) {
-	tag, err := q.pool.Exec(ctx, `
+	res, err := q.db.Exec(ctx, `
 		UPDATE jobs
-		SET status = 'pending', run_after = now()
-		WHERE status = 'running'`)
+		SET status = 'pending', run_after = ?
+		WHERE status = 'running'`, db.Now())
 	if err != nil {
 		return 0, fmt.Errorf("recover stale running jobs: %w", err)
 	}
-	return tag.RowsAffected(), nil
+	recovered, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("recover stale running jobs: %w", err)
+	}
+	return recovered, nil
 }

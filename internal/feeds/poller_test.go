@@ -12,9 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/obra/edition/internal/db"
 )
 
@@ -69,14 +66,14 @@ type pollerTestArticle struct {
 	fetchedAt    time.Time
 }
 
-func pollerTestLoadArticles(t *testing.T, pool *pgxpool.Pool, feedID int64) []pollerTestArticle {
+func pollerTestLoadArticles(t *testing.T, d *db.DB, feedID int64) []pollerTestArticle {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `
+	rows, err := d.Query(context.Background(), `
 		SELECT id, guid, url, COALESCE(canonical_url, ''), linked_urls, title,
 		       COALESCE(content_html, ''), COALESCE(content_text, ''),
 		       published_at, fetched_at
 		FROM articles
-		WHERE feed_id = $1
+		WHERE feed_id = ?
 		ORDER BY id`, feedID)
 	if err != nil {
 		t.Fatalf("query articles for feed %d: %v", feedID, err)
@@ -88,8 +85,8 @@ func pollerTestLoadArticles(t *testing.T, pool *pgxpool.Pool, feedID int64) []po
 		var article pollerTestArticle
 		if err := rows.Scan(
 			&article.id, &article.guid, &article.url, &article.canonicalURL,
-			&article.linkedURLs, &article.title, &article.contentHTML,
-			&article.contentText, &article.publishedAt, &article.fetchedAt,
+			db.ScanStringSlice(&article.linkedURLs), &article.title, &article.contentHTML,
+			&article.contentText, db.ScanTime(&article.publishedAt), db.ScanTime(&article.fetchedAt),
 		); err != nil {
 			t.Fatalf("scan article for feed %d: %v", feedID, err)
 		}
@@ -112,11 +109,11 @@ func pollerTestFindArticle(t *testing.T, articles []pollerTestArticle, guid stri
 	return pollerTestArticle{}
 }
 
-func pollerTestCountArticles(t *testing.T, pool *pgxpool.Pool, feedID int64) int {
+func pollerTestCountArticles(t *testing.T, d *db.DB, feedID int64) int {
 	t.Helper()
 	var count int
-	if err := pool.QueryRow(context.Background(),
-		`SELECT count(*) FROM articles WHERE feed_id = $1`, feedID,
+	if err := d.QueryRow(context.Background(),
+		`SELECT count(*) FROM articles WHERE feed_id = ?`, feedID,
 	).Scan(&count); err != nil {
 		t.Fatalf("count articles for feed %d: %v", feedID, err)
 	}
@@ -129,24 +126,25 @@ type pollerTestFeedState struct {
 	lastModified    string
 	siteURL         string
 	pollIntervalSec int
-	nextPollAt      pgtype.Timestamptz
-	lastPolledAt    pgtype.Timestamptz
+	nextPollAt      *time.Time
+	lastPolledAt    *time.Time
 	lastError       string
 	errorCount      int
 }
 
-func pollerTestLoadFeed(t *testing.T, pool *pgxpool.Pool, feedID int64) pollerTestFeedState {
+func pollerTestLoadFeed(t *testing.T, d *db.DB, feedID int64) pollerTestFeedState {
 	t.Helper()
 	var state pollerTestFeedState
-	err := pool.QueryRow(context.Background(), `
+	err := d.QueryRow(context.Background(), `
 		SELECT COALESCE(etag, ''), COALESCE(last_modified, ''), COALESCE(site_url, ''),
 		       poll_interval_sec, next_poll_at, last_polled_at,
 		       COALESCE(last_error, ''), error_count
 		FROM feeds
-		WHERE id = $1`, feedID,
+		WHERE id = ?`, feedID,
 	).Scan(
 		&state.etag, &state.lastModified, &state.siteURL, &state.pollIntervalSec,
-		&state.nextPollAt, &state.lastPolledAt, &state.lastError, &state.errorCount,
+		db.ScanNullTime(&state.nextPollAt), db.ScanNullTime(&state.lastPolledAt),
+		&state.lastError, &state.errorCount,
 	)
 	if err != nil {
 		t.Fatalf("query feed %d: %v", feedID, err)
@@ -194,7 +192,7 @@ const pollerTestConditionalFeed = `<?xml version="1.0" encoding="UTF-8"?>
 `
 
 func TestPollerConditionalGETAndUpsert(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
 
 	var (
@@ -234,21 +232,21 @@ func TestPollerConditionalGETAndUpsert(t *testing.T) {
 	mu.Unlock()
 
 	var feedID int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (url, title) VALUES ($1, 'Test Feed') RETURNING id`,
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, 'Test Feed') RETURNING id`,
 		srv.URL+"/feed",
 	).Scan(&feedID); err != nil {
 		t.Fatalf("insert feed: %v", err)
 	}
 
 	enqueuer := &pollerTestEnqueuer{}
-	poller := NewPoller(pool, srv.Client(), enqueuer, 1)
+	poller := NewPoller(d, srv.Client(), enqueuer, 1)
 
 	if err := poller.PollFeedNow(ctx, feedID); err != nil {
 		t.Fatalf("first PollFeedNow: %v", err)
 	}
 
-	articles := pollerTestLoadArticles(t, pool, feedID)
+	articles := pollerTestLoadArticles(t, d, feedID)
 	if len(articles) != 2 {
 		t.Fatalf("article count after first poll = %d, want 2", len(articles))
 	}
@@ -267,7 +265,7 @@ func TestPollerConditionalGETAndUpsert(t *testing.T) {
 		}
 	}
 
-	feedState := pollerTestLoadFeed(t, pool, feedID)
+	feedState := pollerTestLoadFeed(t, d, feedID)
 	if feedState.etag != `"test-etag"` {
 		t.Errorf("feed etag = %q, want %q", feedState.etag, `"test-etag"`)
 	}
@@ -320,14 +318,14 @@ func TestPollerConditionalGETAndUpsert(t *testing.T) {
 	if gotIfModifiedSince != pollerTestLastModified {
 		t.Errorf("If-Modified-Since = %q, want %q", gotIfModifiedSince, pollerTestLastModified)
 	}
-	if got := pollerTestCountArticles(t, pool, feedID); got != 2 {
+	if got := pollerTestCountArticles(t, d, feedID); got != 2 {
 		t.Errorf("article count after 304 = %d, want 2", got)
 	}
 	if got := len(enqueuer.snapshot()); got != 2 {
 		t.Errorf("job count after 304 = %d, want 2", got)
 	}
-	feedState = pollerTestLoadFeed(t, pool, feedID)
-	if !feedState.lastPolledAt.Valid {
+	feedState = pollerTestLoadFeed(t, d, feedID)
+	if feedState.lastPolledAt == nil {
 		t.Error("last_polled_at is NULL after 304")
 	}
 }
@@ -348,7 +346,7 @@ const pollerTestUndatedFeed = `<?xml version="1.0" encoding="UTF-8"?>
 `
 
 func TestPollerMalformedDatesAndBackoff(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
 
 	mux := http.NewServeMux()
@@ -363,26 +361,26 @@ func TestPollerMalformedDatesAndBackoff(t *testing.T) {
 	defer srv.Close()
 
 	var healthyFeedID, brokenFeedID int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (url, title) VALUES ($1, 'Undated Feed') RETURNING id`,
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, 'Undated Feed') RETURNING id`,
 		srv.URL+"/ok",
 	).Scan(&healthyFeedID); err != nil {
 		t.Fatalf("insert healthy feed: %v", err)
 	}
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (url, title) VALUES ($1, 'Broken Feed') RETURNING id`,
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, 'Broken Feed') RETURNING id`,
 		srv.URL+"/broken",
 	).Scan(&brokenFeedID); err != nil {
 		t.Fatalf("insert broken feed: %v", err)
 	}
 
-	poller := NewPoller(pool, srv.Client(), &pollerTestEnqueuer{}, 1)
+	poller := NewPoller(d, srv.Client(), &pollerTestEnqueuer{}, 1)
 
 	if err := poller.PollFeedNow(ctx, healthyFeedID); err != nil {
 		t.Fatalf("PollFeedNow(healthy feed): %v", err)
 	}
 
-	articles := pollerTestLoadArticles(t, pool, healthyFeedID)
+	articles := pollerTestLoadArticles(t, d, healthyFeedID)
 	if len(articles) != 1 {
 		t.Fatalf("article count for undated feed = %d, want 1", len(articles))
 	}
@@ -400,47 +398,47 @@ func TestPollerMalformedDatesAndBackoff(t *testing.T) {
 		t.Errorf("content_html still contains script markup: %q", article.contentHTML)
 	}
 
-	beforeBrokenPolls := pollerTestLoadArticles(t, pool, healthyFeedID)
+	beforeBrokenPolls := pollerTestLoadArticles(t, d, healthyFeedID)
 
 	firstPollStart := time.Now()
 	if err := poller.PollFeedNow(ctx, brokenFeedID); err != nil {
 		t.Fatalf("PollFeedNow(broken feed) returned error instead of recording it: %v", err)
 	}
-	stateAfterFirst := pollerTestLoadFeed(t, pool, brokenFeedID)
+	stateAfterFirst := pollerTestLoadFeed(t, d, brokenFeedID)
 	if stateAfterFirst.errorCount != 1 {
 		t.Errorf("error_count after first 500 = %d, want 1", stateAfterFirst.errorCount)
 	}
 	if stateAfterFirst.lastError == "" {
 		t.Error("last_error after first 500 is empty")
 	}
-	if !stateAfterFirst.nextPollAt.Valid {
+	if stateAfterFirst.nextPollAt == nil {
 		t.Fatal("next_poll_at after first 500 is NULL")
 	}
-	if !stateAfterFirst.nextPollAt.Time.After(firstPollStart.Add(10 * time.Minute)) {
+	if !stateAfterFirst.nextPollAt.After(firstPollStart.Add(10 * time.Minute)) {
 		t.Errorf("next_poll_at after first 500 = %v, want more than 10 minutes after %v",
-			stateAfterFirst.nextPollAt.Time, firstPollStart)
+			*stateAfterFirst.nextPollAt, firstPollStart)
 	}
-	if stateAfterFirst.nextPollAt.Time.After(firstPollStart.Add(24*time.Hour + time.Minute)) {
+	if stateAfterFirst.nextPollAt.After(firstPollStart.Add(24*time.Hour + time.Minute)) {
 		t.Errorf("next_poll_at after first 500 = %v, want at most 24h+1m after %v",
-			stateAfterFirst.nextPollAt.Time, firstPollStart)
+			*stateAfterFirst.nextPollAt, firstPollStart)
 	}
 
 	if err := poller.PollFeedNow(ctx, brokenFeedID); err != nil {
 		t.Fatalf("second PollFeedNow(broken feed) returned error instead of recording it: %v", err)
 	}
-	stateAfterSecond := pollerTestLoadFeed(t, pool, brokenFeedID)
+	stateAfterSecond := pollerTestLoadFeed(t, d, brokenFeedID)
 	if stateAfterSecond.errorCount != 2 {
 		t.Errorf("error_count after second 500 = %d, want 2", stateAfterSecond.errorCount)
 	}
-	if !stateAfterSecond.nextPollAt.Valid {
+	if stateAfterSecond.nextPollAt == nil {
 		t.Fatal("next_poll_at after second 500 is NULL")
 	}
-	if !stateAfterSecond.nextPollAt.Time.After(stateAfterFirst.nextPollAt.Time) {
+	if !stateAfterSecond.nextPollAt.After(*stateAfterFirst.nextPollAt) {
 		t.Errorf("next_poll_at after second 500 = %v, want later than %v",
-			stateAfterSecond.nextPollAt.Time, stateAfterFirst.nextPollAt.Time)
+			*stateAfterSecond.nextPollAt, *stateAfterFirst.nextPollAt)
 	}
 
-	afterBrokenPolls := pollerTestLoadArticles(t, pool, healthyFeedID)
+	afterBrokenPolls := pollerTestLoadArticles(t, d, healthyFeedID)
 	if len(afterBrokenPolls) != len(beforeBrokenPolls) {
 		t.Fatalf("healthy feed article count changed from %d to %d after broken-feed polls",
 			len(beforeBrokenPolls), len(afterBrokenPolls))
@@ -456,7 +454,7 @@ func TestPollerMalformedDatesAndBackoff(t *testing.T) {
 }
 
 func TestPollerReturnsEnqueueError(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -480,19 +478,19 @@ func TestPollerReturnsEnqueueError(t *testing.T) {
 	defer srv.Close()
 
 	var feedID int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (url, title) VALUES ($1, 'Enqueue Error Feed') RETURNING id`,
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, 'Enqueue Error Feed') RETURNING id`,
 		srv.URL+"/feed",
 	).Scan(&feedID); err != nil {
 		t.Fatalf("insert feed: %v", err)
 	}
 
 	enqueueErr := errors.New("queue unavailable")
-	poller := NewPoller(pool, srv.Client(), &pollerTestFailingEnqueuer{err: enqueueErr}, 1)
+	poller := NewPoller(d, srv.Client(), &pollerTestFailingEnqueuer{err: enqueueErr}, 1)
 	if err := poller.PollFeedNow(ctx, feedID); !errors.Is(err, enqueueErr) {
 		t.Fatalf("PollFeedNow error = %v, want %v", err, enqueueErr)
 	}
-	if got := pollerTestCountArticles(t, pool, feedID); got != 1 {
+	if got := pollerTestCountArticles(t, d, feedID); got != 1 {
 		t.Errorf("article count after enqueue failure = %d, want 1", got)
 	}
 }
@@ -522,9 +520,9 @@ func TestPollerErrorBackoffDoublesAndCaps(t *testing.T) {
 }
 
 func TestPollerRunCancelledContext(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 
-	poller := NewPoller(pool, http.DefaultClient, &pollerTestEnqueuer{}, 2)
+	poller := NewPoller(d, http.DefaultClient, &pollerTestEnqueuer{}, 2)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -543,10 +541,67 @@ func TestPollerRunCancelledContext(t *testing.T) {
 	}
 }
 
+// TestPollerPollsOnlyDueFeeds proves the due-feed query skips paused feeds and
+// feeds scheduled for the future while polling feeds with no schedule or a
+// schedule in the past.
+func TestPollerPollsOnlyDueFeeds(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	requested := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requested[r.URL.Path]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>%s</title>
+    <link>http://%s</link>
+    <description>fixture</description>
+  </channel>
+</rss>
+`, r.URL.Path, r.Host)
+	}))
+	defer srv.Close()
+
+	insertFeed := func(path string, nextPollAt any, paused int) {
+		t.Helper()
+		if _, err := d.Exec(ctx,
+			`INSERT INTO feeds (url, title, next_poll_at, paused) VALUES (?, ?, ?, ?)`,
+			srv.URL+path, path, nextPollAt, paused,
+		); err != nil {
+			t.Fatalf("insert feed %s: %v", path, err)
+		}
+	}
+	insertFeed("/unscheduled", nil, 0)
+	insertFeed("/past", db.FormatTime(time.Now().Add(-time.Hour)), 0)
+	insertFeed("/future", db.FormatTime(time.Now().Add(time.Hour)), 0)
+	insertFeed("/paused", nil, 1)
+
+	poller := NewPoller(d, srv.Client(), &pollerTestEnqueuer{}, 2)
+	poller.pollDueFeeds(ctx)
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, path := range []string{"/unscheduled", "/past"} {
+		if requested[path] != 1 {
+			t.Errorf("requests to %s = %d, want 1", path, requested[path])
+		}
+	}
+	for _, path := range []string{"/future", "/paused"} {
+		if requested[path] != 0 {
+			t.Errorf("requests to %s = %d, want 0", path, requested[path])
+		}
+	}
+}
+
 // TestPollerRejectsUnsafeArticleURLs proves a feed item whose link uses a
 // script or data scheme is never stored as the article URL.
 func TestPollerRejectsUnsafeArticleURLs(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -576,19 +631,19 @@ func TestPollerRejectsUnsafeArticleURLs(t *testing.T) {
 	defer srv.Close()
 
 	var feedID int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (url, title) VALUES ($1, 'Unsafe Links') RETURNING id`,
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, 'Unsafe Links') RETURNING id`,
 		srv.URL+"/feed",
 	).Scan(&feedID); err != nil {
 		t.Fatalf("insert feed: %v", err)
 	}
 
-	poller := NewPoller(pool, srv.Client(), &pollerTestEnqueuer{}, 1)
+	poller := NewPoller(d, srv.Client(), &pollerTestEnqueuer{}, 1)
 	if err := poller.PollFeedNow(ctx, feedID); err != nil {
 		t.Fatalf("PollFeedNow: %v", err)
 	}
 
-	articles := pollerTestLoadArticles(t, pool, feedID)
+	articles := pollerTestLoadArticles(t, d, feedID)
 	if len(articles) != 2 {
 		t.Fatalf("article count = %d, want 2", len(articles))
 	}
@@ -609,7 +664,7 @@ func TestPollerRejectsUnsafeArticleURLs(t *testing.T) {
 // TestPollerPreservesCustomFeedTitle proves a successful poll only auto-titles
 // feeds that still carry their URL fallback title.
 func TestPollerPreservesCustomFeedTitle(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -633,20 +688,20 @@ func TestPollerPreservesCustomFeedTitle(t *testing.T) {
 	defer srv.Close()
 
 	var customFeedID, defaultFeedID int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (url, title) VALUES ($1, 'My Custom Feed Name') RETURNING id`,
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, 'My Custom Feed Name') RETURNING id`,
 		srv.URL+"/custom",
 	).Scan(&customFeedID); err != nil {
 		t.Fatalf("insert custom-titled feed: %v", err)
 	}
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (url, title) VALUES ($1, $1) RETURNING id`,
-		srv.URL+"/default",
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, ?) RETURNING id`,
+		srv.URL+"/default", srv.URL+"/default",
 	).Scan(&defaultFeedID); err != nil {
 		t.Fatalf("insert default-titled feed: %v", err)
 	}
 
-	poller := NewPoller(pool, srv.Client(), &pollerTestEnqueuer{}, 1)
+	poller := NewPoller(d, srv.Client(), &pollerTestEnqueuer{}, 1)
 	for _, feedID := range []int64{customFeedID, defaultFeedID} {
 		if err := poller.PollFeedNow(ctx, feedID); err != nil {
 			t.Fatalf("PollFeedNow(%d): %v", feedID, err)
@@ -654,16 +709,64 @@ func TestPollerPreservesCustomFeedTitle(t *testing.T) {
 	}
 
 	var customTitle, defaultTitle string
-	if err := pool.QueryRow(ctx, `SELECT title FROM feeds WHERE id = $1`, customFeedID).Scan(&customTitle); err != nil {
+	if err := d.QueryRow(ctx, `SELECT title FROM feeds WHERE id = ?`, customFeedID).Scan(&customTitle); err != nil {
 		t.Fatalf("read custom feed title: %v", err)
 	}
 	if customTitle != "My Custom Feed Name" {
 		t.Errorf("custom feed title = %q, want %q", customTitle, "My Custom Feed Name")
 	}
-	if err := pool.QueryRow(ctx, `SELECT title FROM feeds WHERE id = $1`, defaultFeedID).Scan(&defaultTitle); err != nil {
+	if err := d.QueryRow(ctx, `SELECT title FROM feeds WHERE id = ?`, defaultFeedID).Scan(&defaultTitle); err != nil {
 		t.Fatalf("read default feed title: %v", err)
 	}
 	if defaultTitle != "Publisher Original Name" {
 		t.Errorf("default feed title = %q, want %q", defaultTitle, "Publisher Original Name")
+	}
+}
+
+// TestPollerStoresMissingValidatorsAsNull proves a 200 response without ETag
+// or Last-Modified leaves those columns NULL, so a later conditional request
+// treats them as absent rather than as empty strings.
+func TestPollerStoresMissingValidatorsAsNull(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Validatorless Feed</title>
+    <link>http://%s</link>
+    <description>fixture</description>
+  </channel>
+</rss>
+`, r.Host)
+	}))
+	defer srv.Close()
+
+	var feedID int64
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, 'Validatorless Feed') RETURNING id`,
+		srv.URL+"/feed",
+	).Scan(&feedID); err != nil {
+		t.Fatalf("insert feed: %v", err)
+	}
+
+	poller := NewPoller(d, srv.Client(), &pollerTestEnqueuer{}, 1)
+	if err := poller.PollFeedNow(ctx, feedID); err != nil {
+		t.Fatalf("PollFeedNow: %v", err)
+	}
+
+	var etagNull, lastModifiedNull bool
+	if err := d.QueryRow(ctx,
+		`SELECT etag IS NULL, last_modified IS NULL FROM feeds WHERE id = ?`, feedID,
+	).Scan(&etagNull, &lastModifiedNull); err != nil {
+		t.Fatalf("read validator columns for feed %d: %v", feedID, err)
+	}
+	if !etagNull {
+		t.Error("feed etag = '', want NULL when the response has no ETag header")
+	}
+	if !lastModifiedNull {
+		t.Error("feed last_modified = '', want NULL when the response has no Last-Modified header")
 	}
 }

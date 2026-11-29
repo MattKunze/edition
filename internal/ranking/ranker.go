@@ -7,16 +7,13 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strconv"
-	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/obra/edition/internal/db"
 )
 
 const (
-	rankRecentWindowSQL       = "30 days"
+	rankRecentWindow          = 30 * 24 * time.Hour
 	rankSimilarityFloor       = 0.55
 	rankTopFeedbackSources    = 3
 	rankFeedbackHalfLifeDays  = 90.0
@@ -30,7 +27,7 @@ const (
 // topic votes, and embedding similarity to previously rated articles and
 // story clusters.
 type Ranker struct {
-	pool         *pgxpool.Pool
+	db           *db.DB
 	embedModel   string
 	dimThreshold float64
 }
@@ -38,8 +35,8 @@ type Ranker struct {
 // NewRanker builds a Ranker. embedModel selects which article and cluster
 // vectors participate in the embedding component; dimThreshold is the
 // affinity at or below which an article is soft-dimmed.
-func NewRanker(pool *pgxpool.Pool, embedModel string, dimThreshold float64) *Ranker {
-	return &Ranker{pool: pool, embedModel: embedModel, dimThreshold: dimThreshold}
+func NewRanker(d *db.DB, embedModel string, dimThreshold float64) *Ranker {
+	return &Ranker{db: d, embedModel: embedModel, dimThreshold: dimThreshold}
 }
 
 // ComputeRankScore implements the attention-firewall sort score. Future
@@ -160,11 +157,12 @@ func (r *Ranker) RecomputeRecent(ctx context.Context) error {
 }
 
 func (r *Ranker) loadTargets(ctx context.Context) ([]rankArticleState, error) {
-	rows, err := r.pool.Query(ctx, `
+	cutoff := db.FormatTime(time.Now().UTC().Add(-rankRecentWindow))
+	rows, err := r.db.Query(ctx, `
 		SELECT id, feed_id, published_at
 		FROM articles
 		WHERE NOT is_read
-		  AND published_at >= now() - interval '`+rankRecentWindowSQL+`'`)
+		  AND published_at >= ?`, cutoff)
 	if err != nil {
 		return nil, fmt.Errorf("rank: load targets: %w", err)
 	}
@@ -173,7 +171,7 @@ func (r *Ranker) loadTargets(ctx context.Context) ([]rankArticleState, error) {
 	var targets []rankArticleState
 	for rows.Next() {
 		var target rankArticleState
-		if err := rows.Scan(&target.id, &target.feedID, &target.publishedAt); err != nil {
+		if err := rows.Scan(&target.id, &target.feedID, db.ScanTime(&target.publishedAt)); err != nil {
 			return nil, fmt.Errorf("rank: scan target: %w", err)
 		}
 		targets = append(targets, target)
@@ -185,11 +183,11 @@ func (r *Ranker) loadTargets(ctx context.Context) ([]rankArticleState, error) {
 }
 
 func (r *Ranker) loadClusterContext(ctx context.Context, articleIDs []int64) (map[int64]int64, map[int64]int, error) {
-	rows, err := r.pool.Query(ctx, `
+	rows, err := r.db.Query(ctx, `
 		SELECT sca.article_id, sca.cluster_id, sc.distinct_feed_count
 		FROM story_cluster_articles sca
 		JOIN story_clusters sc ON sc.id = sca.cluster_id
-		WHERE sca.article_id = ANY($1::bigint[])`, articleIDs)
+		WHERE sca.article_id IN (SELECT value FROM json_each(?))`, db.JSONInt64s(articleIDs))
 	if err != nil {
 		return nil, nil, fmt.Errorf("rank: load cluster membership: %w", err)
 	}
@@ -229,10 +227,11 @@ func (r *Ranker) loadVotes(ctx context.Context, targetType string, targetIDs []i
 	if len(targetIDs) == 0 {
 		return votes, nil
 	}
-	rows, err := r.pool.Query(ctx, `
+	rows, err := r.db.Query(ctx, `
 		SELECT target_id, value
 		FROM feedback
-		WHERE target_type = $1 AND target_id = ANY($2::bigint[])`, targetType, targetIDs)
+		WHERE target_type = ? AND target_id IN (SELECT value FROM json_each(?))`,
+		targetType, db.JSONInt64s(targetIDs))
 	if err != nil {
 		return nil, fmt.Errorf("rank: load %s feedback: %w", targetType, err)
 	}
@@ -253,16 +252,16 @@ func (r *Ranker) loadVotes(ctx context.Context, targetType string, targetIDs []i
 }
 
 func (r *Ranker) loadTopicScores(ctx context.Context, articleIDs []int64) (map[int64]float64, error) {
-	rows, err := r.pool.Query(ctx, `
+	rows, err := r.db.Query(ctx, `
 		SELECT at.article_id,
 		       COALESCE(
-		           SUM(f.value::float8 * at.confidence::float8) /
-		           NULLIF(SUM(at.confidence::float8), 0),
+		           SUM(CAST(f.value AS REAL) * CAST(at.confidence AS REAL)) /
+		           NULLIF(SUM(CAST(at.confidence AS REAL)), 0),
 		           0)
 		FROM article_topics at
 		JOIN feedback f ON f.target_type = 'topic' AND f.target_id = at.topic_id
-		WHERE at.article_id = ANY($1::bigint[])
-		GROUP BY at.article_id`, articleIDs)
+		WHERE at.article_id IN (SELECT value FROM json_each(?))
+		GROUP BY at.article_id`, db.JSONInt64s(articleIDs))
 	if err != nil {
 		return nil, fmt.Errorf("rank: load topic scores: %w", err)
 	}
@@ -284,10 +283,11 @@ func (r *Ranker) loadTopicScores(ctx context.Context, articleIDs []int64) (map[i
 }
 
 func (r *Ranker) loadArticleEmbeddings(ctx context.Context, articleIDs []int64) (map[int64][]float32, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT article_id, embedding::text
+	rows, err := r.db.Query(ctx, `
+		SELECT article_id, embedding
 		FROM article_embeddings
-		WHERE model = $1 AND article_id = ANY($2::bigint[])`, r.embedModel, articleIDs)
+		WHERE model = ? AND article_id IN (SELECT value FROM json_each(?))`,
+		r.embedModel, db.JSONInt64s(articleIDs))
 	if err != nil {
 		return nil, fmt.Errorf("rank: load article embeddings: %w", err)
 	}
@@ -296,13 +296,13 @@ func (r *Ranker) loadArticleEmbeddings(ctx context.Context, articleIDs []int64) 
 	vectors := make(map[int64][]float32, len(articleIDs))
 	for rows.Next() {
 		var articleID int64
-		var encoded string
-		if err := rows.Scan(&articleID, &encoded); err != nil {
+		var blob []byte
+		if err := rows.Scan(&articleID, &blob); err != nil {
 			return nil, fmt.Errorf("rank: scan article embedding: %w", err)
 		}
-		vector, err := rankParseVector(encoded)
+		vector, err := db.DecodeVector(blob)
 		if err != nil {
-			return nil, fmt.Errorf("rank: parse article embedding %d: %w", articleID, err)
+			return nil, fmt.Errorf("rank: decode article embedding %d: %w", articleID, err)
 		}
 		vectors[articleID] = vector
 	}
@@ -315,26 +315,26 @@ func (r *Ranker) loadArticleEmbeddings(ctx context.Context, articleIDs []int64) 
 func (r *Ranker) loadFeedbackSources(ctx context.Context) ([]rankFeedbackSource, error) {
 	sources := make([]rankFeedbackSource, 0)
 
-	rows, err := r.pool.Query(ctx, `
-		SELECT f.value, f.created_at, ae.embedding::text
+	rows, err := r.db.Query(ctx, `
+		SELECT f.value, f.created_at, ae.embedding
 		FROM feedback f
 		JOIN article_embeddings ae
-		  ON ae.article_id = f.target_id AND ae.model = $1
+		  ON ae.article_id = f.target_id AND ae.model = ?
 		WHERE f.target_type = 'article'`, r.embedModel)
 	if err != nil {
 		return nil, fmt.Errorf("rank: load article feedback vectors: %w", err)
 	}
 	for rows.Next() {
 		var source rankFeedbackSource
-		var encoded string
-		if err := rows.Scan(&source.value, &source.createdAt, &encoded); err != nil {
+		var blob []byte
+		if err := rows.Scan(&source.value, db.ScanTime(&source.createdAt), &blob); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("rank: scan article feedback vector: %w", err)
 		}
-		source.vector, err = rankParseVector(encoded)
+		source.vector, err = db.DecodeVector(blob)
 		if err != nil {
 			rows.Close()
-			return nil, fmt.Errorf("rank: parse article feedback vector: %w", err)
+			return nil, fmt.Errorf("rank: decode article feedback vector: %w", err)
 		}
 		sources = append(sources, source)
 	}
@@ -344,12 +344,12 @@ func (r *Ranker) loadFeedbackSources(ctx context.Context) ([]rankFeedbackSource,
 	}
 	rows.Close()
 
-	rows, err = r.pool.Query(ctx, `
-		SELECT f.value, f.created_at, sc.centroid::text
+	rows, err = r.db.Query(ctx, `
+		SELECT f.value, f.created_at, sc.centroid
 		FROM feedback f
 		JOIN story_clusters sc ON sc.id = f.target_id
 		WHERE f.target_type = 'cluster'
-		  AND sc.embedding_model = $1
+		  AND sc.embedding_model = ?
 		  AND sc.centroid IS NOT NULL`, r.embedModel)
 	if err != nil {
 		return nil, fmt.Errorf("rank: load cluster feedback vectors: %w", err)
@@ -358,13 +358,13 @@ func (r *Ranker) loadFeedbackSources(ctx context.Context) ([]rankFeedbackSource,
 
 	for rows.Next() {
 		var source rankFeedbackSource
-		var encoded string
-		if err := rows.Scan(&source.value, &source.createdAt, &encoded); err != nil {
+		var blob []byte
+		if err := rows.Scan(&source.value, db.ScanTime(&source.createdAt), &blob); err != nil {
 			return nil, fmt.Errorf("rank: scan cluster feedback vector: %w", err)
 		}
-		source.vector, err = rankParseVector(encoded)
+		source.vector, err = db.DecodeVector(blob)
 		if err != nil {
-			return nil, fmt.Errorf("rank: parse cluster feedback vector: %w", err)
+			return nil, fmt.Errorf("rank: decode cluster feedback vector: %w", err)
 		}
 		sources = append(sources, source)
 	}
@@ -375,26 +375,32 @@ func (r *Ranker) loadFeedbackSources(ctx context.Context) ([]rankFeedbackSource,
 }
 
 func (r *Ranker) upsertScores(ctx context.Context, rows []rankScoreRow) error {
-	batch := &pgx.Batch{}
-	for _, row := range rows {
-		batch.Queue(`
-			INSERT INTO article_scores (article_id, affinity_score, is_dimmed, updated_at)
-			VALUES ($1, $2, $3, now())
-			ON CONFLICT (article_id) DO UPDATE
-			SET affinity_score = EXCLUDED.affinity_score,
-			    is_dimmed = EXCLUDED.is_dimmed,
-			    updated_at = EXCLUDED.updated_at`,
-			row.articleID, row.affinity, row.dimmed)
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("rank: begin article_scores transaction: %w", err)
 	}
-	results := r.pool.SendBatch(ctx, batch)
-	for range rows {
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(ctx, `
+		INSERT INTO article_scores (article_id, affinity_score, is_dimmed, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT (article_id) DO UPDATE
+		SET affinity_score = excluded.affinity_score,
+		    is_dimmed = excluded.is_dimmed,
+		    updated_at = excluded.updated_at`)
+	if err != nil {
+		return fmt.Errorf("rank: prepare article_scores upsert: %w", err)
+	}
+	defer func() { _ = stmt.Close() }()
+
+	updatedAt := db.FormatTime(time.Now().UTC())
+	for _, row := range rows {
+		if _, err := stmt.ExecContext(ctx, row.articleID, row.affinity, row.dimmed, updatedAt); err != nil {
 			return fmt.Errorf("rank: upsert article_scores: %w", err)
 		}
 	}
-	if err := results.Close(); err != nil {
-		return fmt.Errorf("rank: close article_scores batch: %w", err)
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("rank: commit article_scores: %w", err)
 	}
 	return nil
 }
@@ -409,7 +415,7 @@ func rankEmbedScore(target []float32, sources []rankFeedbackSource, now time.Tim
 		if len(source.vector) != len(target) {
 			continue
 		}
-		sim := rankCosineSimilarity(target, source.vector)
+		sim := db.CosineSimilarity(target, source.vector)
 		if sim < rankSimilarityFloor {
 			continue
 		}
@@ -457,38 +463,4 @@ func rankClamp(value float64) float64 {
 		return -1
 	}
 	return value
-}
-
-func rankCosineSimilarity(a, b []float32) float64 {
-	var dot, normA, normB float64
-	for i := range a {
-		av := float64(a[i])
-		bv := float64(b[i])
-		dot += av * bv
-		normA += av * av
-		normB += bv * bv
-	}
-	if normA == 0 || normB == 0 {
-		return 0
-	}
-	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
-}
-
-func rankParseVector(encoded string) ([]float32, error) {
-	encoded = strings.TrimSpace(encoded)
-	encoded = strings.TrimPrefix(encoded, "[")
-	encoded = strings.TrimSuffix(encoded, "]")
-	if encoded == "" {
-		return nil, nil
-	}
-	parts := strings.Split(encoded, ",")
-	vector := make([]float32, len(parts))
-	for i, part := range parts {
-		value, err := strconv.ParseFloat(strings.TrimSpace(part), 32)
-		if err != nil {
-			return nil, fmt.Errorf("parse component %d: %w", i, err)
-		}
-		vector[i] = float32(value)
-	}
-	return vector, nil
 }

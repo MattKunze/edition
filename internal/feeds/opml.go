@@ -7,19 +7,18 @@ import (
 	"io"
 	"strings"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 )
 
 // OPMLService imports and exports feed subscriptions in OPML 2.0 format.
 type OPMLService struct {
-	pool *pgxpool.Pool
+	db *db.DB
 }
 
-// NewOPMLService returns an OPMLService backed by pool.
-func NewOPMLService(pool *pgxpool.Pool) *OPMLService {
-	return &OPMLService{pool: pool}
+// NewOPMLService returns an OPMLService backed by d.
+func NewOPMLService(d *db.DB) *OPMLService {
+	return &OPMLService{db: d}
 }
 
 var _ model.OPMLCodec = (*OPMLService)(nil)
@@ -90,23 +89,23 @@ func (s *OPMLService) ImportOPML(ctx context.Context, r io.Reader) (int, error) 
 	}
 	walk(doc.Body.Outlines, "")
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin OPML import: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback() }()
 
 	categoryIDs := make(map[string]int64, len(categories))
 	for _, name := range categories {
 		if _, err := tx.Exec(ctx,
-			`INSERT INTO categories (name) VALUES ($1) ON CONFLICT (name) DO NOTHING`,
+			`INSERT INTO categories (name) VALUES (?) ON CONFLICT (name) DO NOTHING`,
 			name,
 		); err != nil {
 			return 0, fmt.Errorf("upsert category %q: %w", name, err)
 		}
 		var id int64
 		if err := tx.QueryRow(ctx,
-			`SELECT id FROM categories WHERE name = $1`, name,
+			`SELECT id FROM categories WHERE name = ?`, name,
 		).Scan(&id); err != nil {
 			return 0, fmt.Errorf("look up category %q: %w", name, err)
 		}
@@ -115,24 +114,27 @@ func (s *OPMLService) ImportOPML(ctx context.Context, r io.Reader) (int, error) 
 
 	inserted := 0
 	for _, entry := range entries {
-		var categoryID *int64
+		var categoryID any
 		if entry.category != "" {
-			id := categoryIDs[entry.category]
-			categoryID = &id
+			categoryID = categoryIDs[entry.category]
 		}
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO feeds (kind, url, title, site_url, category_id)
-			VALUES ('rss', $1, $2, NULLIF($3, ''), $4)
+			VALUES ('rss', ?, ?, NULLIF(?, ''), ?)
 			ON CONFLICT (url) DO NOTHING`,
 			entry.url, entry.title, entry.siteURL, categoryID,
 		)
 		if err != nil {
 			return 0, fmt.Errorf("insert feed %q: %w", entry.url, err)
 		}
-		inserted += int(tag.RowsAffected())
+		affected, err := tag.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("count inserted feed %q: %w", entry.url, err)
+		}
+		inserted += int(affected)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit OPML import: %w", err)
 	}
 	return inserted, nil
@@ -140,7 +142,7 @@ func (s *OPMLService) ImportOPML(ctx context.Context, r io.Reader) (int, error) 
 
 // ExportOPML writes every feed as an OPML 2.0 document, grouped by category.
 func (s *OPMLService) ExportOPML(ctx context.Context, w io.Writer) error {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		SELECT f.url, f.title, COALESCE(f.site_url, ''), COALESCE(c.name, '')
 		FROM feeds f
 		LEFT JOIN categories c ON c.id = f.category_id

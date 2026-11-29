@@ -14,11 +14,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mmcdole/gofeed"
 
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 )
 
@@ -37,23 +35,23 @@ const (
 // Poller fetches due feeds, stores new articles, and enqueues the hydration or
 // embedding jobs that follow an insert.
 type Poller struct {
-	pool     *pgxpool.Pool
+	db       *db.DB
 	client   *http.Client
 	enqueuer model.JobEnqueuer
 	workers  int
 }
 
-// NewPoller builds a Poller that stores state in pool and fetches feeds with
+// NewPoller builds a Poller that stores state in d and fetches feeds with
 // httpClient. A nil httpClient uses http.DefaultClient, a nil enqueuer skips
 // job enqueueing, and workers <= 0 is treated as 1.
-func NewPoller(pool *pgxpool.Pool, httpClient *http.Client, enqueuer model.JobEnqueuer, workers int) *Poller {
+func NewPoller(d *db.DB, httpClient *http.Client, enqueuer model.JobEnqueuer, workers int) *Poller {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
 	if workers <= 0 {
 		workers = 1
 	}
-	return &Poller{pool: pool, client: httpClient, enqueuer: enqueuer, workers: workers}
+	return &Poller{db: d, client: httpClient, enqueuer: enqueuer, workers: workers}
 }
 
 var _ model.FeedPollerTrigger = (*Poller)(nil)
@@ -61,8 +59,8 @@ var _ model.FeedPollerTrigger = (*Poller)(nil)
 // pollFeed is the feed state one poll needs before making a request.
 type pollFeed struct {
 	url             string
-	etag            pgtype.Text
-	lastModified    pgtype.Text
+	etag            string
+	lastModified    string
 	pollIntervalSec int
 	errorCount      int
 }
@@ -71,10 +69,10 @@ type pollFeed struct {
 // failures are recorded in the feeds row; only database errors are returned.
 func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 	var feed pollFeed
-	err := p.pool.QueryRow(ctx, `
-		SELECT url, etag, last_modified, poll_interval_sec, error_count
+	err := p.db.QueryRow(ctx, `
+		SELECT url, COALESCE(etag, ''), COALESCE(last_modified, ''), poll_interval_sec, error_count
 		FROM feeds
-		WHERE id = $1`, feedID,
+		WHERE id = ?`, feedID,
 	).Scan(&feed.url, &feed.etag, &feed.lastModified, &feed.pollIntervalSec, &feed.errorCount)
 	if err != nil {
 		return fmt.Errorf("load feed %d: %w", feedID, err)
@@ -88,11 +86,11 @@ func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 		return p.recordPollFailure(ctx, feedID, feed.errorCount, pollerShortError(err))
 	}
 	request.Header.Set("User-Agent", pollUserAgent)
-	if feed.etag.Valid && feed.etag.String != "" {
-		request.Header.Set("If-None-Match", feed.etag.String)
+	if feed.etag != "" {
+		request.Header.Set("If-None-Match", feed.etag)
 	}
-	if feed.lastModified.Valid && feed.lastModified.String != "" {
-		request.Header.Set("If-Modified-Since", feed.lastModified.String)
+	if feed.lastModified != "" {
+		request.Header.Set("If-Modified-Since", feed.lastModified)
 	}
 
 	response, err := p.client.Do(request)
@@ -104,13 +102,15 @@ func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 
 	switch response.StatusCode {
 	case http.StatusNotModified:
-		_, err := p.pool.Exec(ctx, `
+		now := time.Now().UTC()
+		nextPollAt := now.Add(time.Duration(feed.pollIntervalSec) * time.Second)
+		_, err := p.db.Exec(ctx, `
 			UPDATE feeds
-			SET last_polled_at = now(),
-			    next_poll_at = now() + poll_interval_sec::double precision * interval '1 second',
+			SET last_polled_at = ?,
+			    next_poll_at = ?,
 			    error_count = 0,
 			    last_error = NULL
-			WHERE id = $1`, feedID)
+			WHERE id = ?`, db.FormatTime(now), db.FormatTime(nextPollAt), feedID)
 		if err != nil {
 			return fmt.Errorf("record not-modified feed %d: %w", feedID, err)
 		}
@@ -144,31 +144,35 @@ func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 		}
 	}
 
+	now := time.Now().UTC()
 	newInterval := pollerNextInterval(feed.pollIntervalSec, len(newArticles) > 0)
-	_, err = p.pool.Exec(ctx, `
+	_, err = p.db.Exec(ctx, `
 		UPDATE feeds
-		SET etag = $2,
-		    last_modified = $3,
+		SET etag = NULLIF(?, ''),
+		    last_modified = NULLIF(?, ''),
 		    title = CASE
-		        WHEN $4 <> ''
+		        WHEN ? <> ''
 		         AND COALESCE(NULLIF(TRIM(title), ''), url) = url
-		        THEN $4
+		        THEN ?
 		        ELSE title
 		    END,
-		    site_url = CASE WHEN $5 <> '' THEN $5 ELSE site_url END,
-		    poll_interval_sec = $6,
-		    next_poll_at = now() + $7::double precision * interval '1 second',
-		    last_polled_at = now(),
+		    site_url = CASE WHEN ? <> '' THEN ? ELSE site_url END,
+		    poll_interval_sec = ?,
+		    next_poll_at = ?,
+		    last_polled_at = ?,
 		    error_count = 0,
 		    last_error = NULL
-		WHERE id = $1`,
-		feedID,
+		WHERE id = ?`,
 		response.Header.Get("ETag"),
 		response.Header.Get("Last-Modified"),
 		parsed.Title,
+		parsed.Title,
+		parsed.Link,
 		parsed.Link,
 		newInterval,
-		float64(newInterval),
+		db.FormatTime(now.Add(time.Duration(newInterval)*time.Second)),
+		db.FormatTime(now),
+		feedID,
 	)
 	if err != nil {
 		return fmt.Errorf("update feed %d: %w", feedID, err)
@@ -215,10 +219,10 @@ func (p *Poller) Run(ctx context.Context) error {
 // pollDueFeeds polls every unpaused feed that is due now and waits for the
 // round to finish before returning.
 func (p *Poller) pollDueFeeds(ctx context.Context) {
-	rows, err := p.pool.Query(ctx, `
+	rows, err := p.db.Query(ctx, `
 		SELECT id FROM feeds
-		WHERE paused = false AND (next_poll_at IS NULL OR next_poll_at <= now())
-		ORDER BY id`)
+		WHERE paused = 0 AND (next_poll_at IS NULL OR next_poll_at <= ?)
+		ORDER BY id`, db.Now())
 	if err != nil {
 		pollerLogError(ctx, "select due feeds", err)
 		return
@@ -305,29 +309,37 @@ func (p *Poller) insertArticle(ctx context.Context, feedID int64, feedURL string
 		publishedAt = item.UpdatedParsed
 	}
 
-	author := pgtype.Text{}
+	var author any
 	if name := pollerAuthorName(item); name != "" {
-		author = pgtype.Text{String: name, Valid: true}
+		author = name
+	}
+
+	now := time.Now().UTC()
+	publishedAtValue := db.FormatNullTime(publishedAt)
+	if publishedAtValue == nil {
+		publishedAtValue = db.FormatTime(now)
 	}
 
 	var articleID int64
-	err := p.pool.QueryRow(ctx, `
-		INSERT INTO articles (feed_id, guid, url, canonical_url, linked_urls, title, author, content_html, content_text, published_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10, now()))
+	err := p.db.WriteQueryRow(ctx, `
+		INSERT INTO articles (feed_id, guid, url, canonical_url, linked_urls, title, author, content_html, content_text, published_at, fetched_at, state_updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (feed_id, guid) DO NOTHING
 		RETURNING id`,
 		feedID,
 		guid,
 		articleURL,
 		CanonicalizeURL(articleURL),
-		ExtractLinkedURLs(articleURL, contentHTML),
+		db.JSONStrings(ExtractLinkedURLs(articleURL, contentHTML)),
 		title,
 		author,
 		contentHTML,
 		contentText,
-		publishedAt,
+		publishedAtValue,
+		db.FormatTime(now),
+		db.FormatTime(now),
 	).Scan(&articleID)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, db.ErrNoRows) {
 		return pollNewArticle{}, false, nil
 	}
 	if err != nil {
@@ -340,13 +352,18 @@ func (p *Poller) insertArticle(ctx context.Context, feedID int64, feedURL string
 // poll after an exponential backoff capped at 24 hours.
 func (p *Poller) recordPollFailure(ctx context.Context, feedID int64, errorCount int, message string) error {
 	backoffSeconds := pollerErrorBackoffSeconds(errorCount + 1)
-	_, err := p.pool.Exec(ctx, `
+	now := time.Now().UTC()
+	_, err := p.db.Exec(ctx, `
 		UPDATE feeds
-		SET last_polled_at = now(),
+		SET last_polled_at = ?,
 		    error_count = error_count + 1,
-		    last_error = $2,
-		    next_poll_at = now() + $3::double precision * interval '1 second'
-		WHERE id = $1`, feedID, message, backoffSeconds)
+		    last_error = ?,
+		    next_poll_at = ?
+		WHERE id = ?`,
+		db.FormatTime(now),
+		message,
+		db.FormatTime(now.Add(time.Duration(backoffSeconds)*time.Second)),
+		feedID)
 	if err != nil {
 		return fmt.Errorf("record feed %d poll failure: %w", feedID, err)
 	}

@@ -3,6 +3,8 @@ package feeds
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -10,8 +12,8 @@ import (
 	"time"
 
 	"codeberg.org/readeck/go-readability/v2"
-	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/obra/edition/internal/db"
 )
 
 const (
@@ -24,17 +26,17 @@ const (
 // Hydrator fetches the readable article behind a feed entry and stores the
 // extracted HTML and text alongside it.
 type Hydrator struct {
-	pool   *pgxpool.Pool
+	db     *db.DB
 	client *http.Client
 }
 
-// NewHydrator builds a Hydrator that uses pool for article storage and
+// NewHydrator builds a Hydrator that uses d for article storage and
 // httpClient for fetches. A nil httpClient uses http.DefaultClient.
-func NewHydrator(pool *pgxpool.Pool, httpClient *http.Client) *Hydrator {
+func NewHydrator(d *db.DB, httpClient *http.Client) *Hydrator {
 	if httpClient == nil {
 		httpClient = http.DefaultClient
 	}
-	return &Hydrator{pool: pool, client: httpClient}
+	return &Hydrator{db: d, client: httpClient}
 }
 
 // ShouldHydrateText reports whether feed content is too short to read on its
@@ -67,28 +69,31 @@ func (h *Hydrator) TargetURL(articleURL string, linkedURLs []string) string {
 func (h *Hydrator) HydrateArticle(ctx context.Context, articleID int64) error {
 	var articleURL string
 	var linkedURLs []string
-	var contentText pgtype.Text
-	err := h.pool.QueryRow(ctx,
-		`SELECT url, linked_urls, content_text FROM articles WHERE id = $1`,
+	var contentText string
+	err := h.db.QueryRow(ctx,
+		`SELECT url, linked_urls, COALESCE(content_text, '') FROM articles WHERE id = ?`,
 		articleID,
-	).Scan(&articleURL, &linkedURLs, &contentText)
+	).Scan(&articleURL, db.ScanStringSlice(&linkedURLs), &contentText)
 	if err != nil {
+		if errors.Is(err, db.ErrNoRows) {
+			return fmt.Errorf("article %d not found: %w", articleID, err)
+		}
 		return err
 	}
 
 	target := h.TargetURL(articleURL, linkedURLs)
 	cleanHTML, plainText, ok := h.fetchReadable(ctx, target)
 	if !ok {
-		_, err = h.pool.Exec(ctx,
-			`UPDATE articles SET extraction_status = 'failed' WHERE id = $1`,
+		_, err = h.db.Exec(ctx,
+			`UPDATE articles SET extraction_status = 'failed' WHERE id = ?`,
 			articleID)
 		return err
 	}
 
-	_, err = h.pool.Exec(ctx, `
+	_, err = h.db.Exec(ctx, `
 		UPDATE articles
-		SET extracted_html = $1, extracted_text = $2, extraction_status = 'ok'
-		WHERE id = $3`,
+		SET extracted_html = ?, extracted_text = ?, extraction_status = 'ok'
+		WHERE id = ?`,
 		cleanHTML, plainText, articleID)
 	return err
 }
