@@ -1686,6 +1686,10 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         onChange={updateSettings}
         onReset={resetSettings}
         onClose={() => setSettingsOpen(false)}
+        isOffline={store.isOffline}
+        onLoadPrompts={apiClient.getPrompts}
+        onSavePrompt={apiClient.updatePrompt}
+        onResetPrompt={apiClient.resetPrompt}
       />
 
       <MobileTabBar

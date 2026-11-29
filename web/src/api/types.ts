@@ -287,3 +287,18 @@ export interface SyncMeta {
   articleCount: number
   clusterCount: number
 }
+
+export interface PromptSetting {
+  key: string
+  title: string
+  description: string
+  output_contract: string
+  default_prompt: string
+  prompt: string
+  is_custom: boolean
+  updated_at?: string
+}
+
+export interface PromptSettingsResponse {
+  prompts: PromptSetting[]
+}

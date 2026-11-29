@@ -37,16 +37,10 @@ const (
 	editionOverviewRunes       = 400
 )
 
-const editionTopicInstructions = `You write one topic brief for a personal news reader's dated Front Page edition.
-Return only a JSON object with "summary_md" and "cited_article_ids" fields.
-- summary_md: one or two concise Markdown paragraphs about what is interesting, relevant, or unusual within this topic. Tell the actual story with concrete facts, useful context, and why it matters. Cite sources inline as [Source Name](https://example.com/story) when referencing specific details.
-- cited_article_ids: the numeric article IDs whose sources you cite inline. Copy IDs exactly from the "Article ID" values in the input. Never invent, guess, or reuse an ID outside this topic's input, and only include articles you actually cite.
-Write in a clean, direct, neutral journalistic voice. No filler, no hype, no meta-commentary about coverage, and no emdashes.`
-
-const editionBlurbInstructions = `You write the top-level Front Page blurb for a personal news reader's dated edition.
-Return only a JSON object with a "summary_md" field.
-- summary_md: two to four crisp Markdown sentences highlighting the biggest developments and cross-cutting themes across the topic briefs. Link a source inline as [Source Name](https://example.com/story) only when it helps the reader.
-Write in a clean, direct, neutral journalistic voice. No filler, no hype, no meta-commentary about coverage, and no emdashes.`
+var (
+	editionTopicInstructions = defaultPromptInstructions(model.PromptEditionTopicBrief)
+	editionBlurbInstructions = defaultPromptInstructions(model.PromptEditionBlurb)
+)
 
 const editionActiveTopicExistsSQL = `EXISTS (
 	SELECT 1
@@ -64,6 +58,7 @@ type EditionGenerator struct {
 	modelName    string
 	timezone     string
 	sanitizeHTML func(string) string
+	prompts      model.PromptResolver
 }
 
 // NewEditionGenerator returns a generator. A nil sanitizer installs the same
@@ -85,6 +80,13 @@ func NewEditionGenerator(d *db.DB, llm model.TextGenerator, modelName, timezone 
 		timezone:     timezone,
 		sanitizeHTML: sanitizeHTML,
 	}
+}
+
+// WithPromptResolver attaches a resolver for user-edited prompt overrides.
+// When it is nil the built-in default instructions are used.
+func (g *EditionGenerator) WithPromptResolver(prompts model.PromptResolver) *EditionGenerator {
+	g.prompts = prompts
+	return g
 }
 
 type editionTopicBriefOutput struct {
@@ -564,6 +566,15 @@ func (g *EditionGenerator) generateTopicBriefs(
 	widenedByTopic map[int64]bool,
 	periodStart, periodEnd time.Time,
 ) ([]model.EditionTopicBrief, int, error) {
+	instructions := editionTopicInstructions
+	if g.prompts != nil {
+		resolved, err := g.prompts.ResolvePrompt(ctx, model.PromptEditionTopicBrief)
+		if err != nil {
+			return nil, 0, fmt.Errorf("resolve edition topic prompt: %w", err)
+		}
+		instructions = resolved
+	}
+
 	slots := make([]*model.EditionTopicBrief, len(topics))
 	sourceIDs := make(map[int64]struct{})
 
@@ -605,7 +616,7 @@ func (g *EditionGenerator) generateTopicBriefs(
 				}
 				callCtx, callCancel := context.WithTimeout(ctx, editionTopicTimeout)
 				out = editionTopicBriefOutput{}
-				callErr = g.llm.GenerateJSON(callCtx, g.modelName, editionTopicInstructions, input, &out)
+				callErr = g.llm.GenerateJSON(callCtx, g.modelName, instructions, input, &out)
 				callCancel()
 				if callErr == nil && strings.TrimSpace(out.SummaryMD) != "" {
 					break
@@ -701,6 +712,15 @@ func editionRankScore(affinity float32, publishedAt time.Time, distinctFeedCount
 }
 
 func (g *EditionGenerator) generateBlurb(ctx context.Context, briefs []model.EditionTopicBrief, periodStart, periodEnd time.Time) (string, string, error) {
+	instructions := editionBlurbInstructions
+	if g.prompts != nil {
+		resolved, err := g.prompts.ResolvePrompt(ctx, model.PromptEditionBlurb)
+		if err != nil {
+			return "", "", fmt.Errorf("resolve edition blurb prompt: %w", err)
+		}
+		instructions = resolved
+	}
+
 	var input strings.Builder
 	fmt.Fprintf(&input, "Edition window: %s to %s\n",
 		periodStart.UTC().Format(time.RFC3339), periodEnd.UTC().Format(time.RFC3339))
@@ -711,7 +731,7 @@ func (g *EditionGenerator) generateBlurb(ctx context.Context, briefs []model.Edi
 	var out editionBlurbOutput
 	blurbCtx, blurbCancel := context.WithTimeout(ctx, editionBlurbTimeout)
 	defer blurbCancel()
-	if err := g.llm.GenerateJSON(blurbCtx, g.modelName, editionBlurbInstructions, input.String(), &out); err != nil {
+	if err := g.llm.GenerateJSON(blurbCtx, g.modelName, instructions, input.String(), &out); err != nil {
 		return "", "", fmt.Errorf("generate edition blurb: %w", err)
 	}
 	summaryMD := strings.TrimSpace(out.SummaryMD)

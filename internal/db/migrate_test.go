@@ -218,7 +218,10 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate versions: %v", err)
 	}
-	wantVersions := []string{"001_init.sql", "002_custom_topics.sql", "003_editions_and_coverage.sql"}
+	wantVersions := []string{
+		"001_init.sql", "002_custom_topics.sql", "003_editions_and_coverage.sql",
+		"004_prompt_settings.sql",
+	}
 	if len(versions) != len(wantVersions) {
 		t.Fatalf("applied migrations = %v, want %v", versions, wantVersions)
 	}
@@ -234,6 +237,7 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 		"story_clusters", "story_cluster_articles",
 		"topics", "article_topics", "feedback", "article_scores", "jobs",
 		"editions", "edition_topic_briefs", "previous_coverage_cache",
+		"prompt_overrides",
 		"schema_migrations",
 	}
 	for _, table := range tables {
@@ -524,6 +528,7 @@ func TestSchemaColumnInventory(t *testing.T) {
 			"created_at",
 		},
 		"previous_coverage_cache": {"target_type", "target_id", "embedding_model", "items_json", "generated_at"},
+		"prompt_overrides":        {"key", "prompt", "updated_at"},
 	}
 
 	for table, wantColumns := range want {

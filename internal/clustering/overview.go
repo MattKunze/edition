@@ -15,14 +15,17 @@ import (
 
 const storyOverviewExcerptRunes = 1500
 
-const storyOverviewInstructions = `You write clear, neutral journalistic summaries that tell the actual story synthesized from multiple sources.
-Return only a JSON object with "headline" and "overview_md" fields.
-- headline: a concise, factual, neutral headline of at most 90 characters.
-- overview_md: two to four concise Markdown paragraphs that tell the story directly: what happened, concrete facts and technical or practical details, useful context, and why it matters.
-Synthesize the strongest factual reporting across all sources into one cohesive narrative, linking sources naturally inline when citing specific details, for example [The Verge](https://example.com/story).
-Focus on the story itself, not meta-commentary about how outlets covered it. Do not describe article length, outlet format ("is an aggregator"), or headline framing.
-Only mention a difference in perspective briefly (one sentence or short closing note) when sources genuinely disagree on a material fact, claim, or substantive viewpoint.
-Write in a clean, direct, neutral journalistic voice. No filler, no hype, and no emdashes.`
+// defaultPromptInstructions returns the registry default for key. The key is
+// a package constant, so an unknown key is a programming error.
+func defaultPromptInstructions(key string) string {
+	prompt, ok := model.DefaultPrompt(key)
+	if !ok {
+		panic("clustering: unknown prompt key " + key)
+	}
+	return prompt
+}
+
+var storyOverviewInstructions = defaultPromptInstructions(model.PromptStoryOverview)
 
 // OverviewGenerator renders neutral multi-source overviews for story clusters.
 type OverviewGenerator struct {
@@ -30,6 +33,7 @@ type OverviewGenerator struct {
 	llm          model.TextGenerator
 	modelName    string
 	sanitizeHTML func(string) string
+	prompts      model.PromptResolver
 }
 
 // NewOverviewGenerator returns a generator. A nil sanitizer installs the
@@ -46,6 +50,13 @@ func NewOverviewGenerator(d *db.DB, llm model.TextGenerator, modelName string, s
 		modelName:    modelName,
 		sanitizeHTML: sanitizeHTML,
 	}
+}
+
+// WithPromptResolver attaches a resolver for user-edited prompt overrides.
+// When it is nil the built-in default instructions are used.
+func (g *OverviewGenerator) WithPromptResolver(prompts model.PromptResolver) *OverviewGenerator {
+	g.prompts = prompts
+	return g
 }
 
 type storyOverviewOutput struct {
@@ -112,8 +123,17 @@ func (g *OverviewGenerator) GenerateOverview(ctx context.Context, clusterID int6
 		return fmt.Errorf("read members of cluster %d: %w", clusterID, err)
 	}
 
+	instructions := storyOverviewInstructions
+	if g.prompts != nil {
+		resolved, err := g.prompts.ResolvePrompt(ctx, model.PromptStoryOverview)
+		if err != nil {
+			return fmt.Errorf("resolve overview prompt for cluster %d: %w", clusterID, err)
+		}
+		instructions = resolved
+	}
+
 	var out storyOverviewOutput
-	if err := g.llm.GenerateJSON(ctx, g.modelName, storyOverviewInstructions, input.String(), &out); err != nil {
+	if err := g.llm.GenerateJSON(ctx, g.modelName, instructions, input.String(), &out); err != nil {
 		return fmt.Errorf("generate overview for cluster %d: %w", clusterID, err)
 	}
 

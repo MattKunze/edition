@@ -54,6 +54,7 @@ type TopicManager struct {
 	decider  model.Decider
 	llm      model.TextGenerator
 	cfg      TopicConfig
+	prompts  model.PromptResolver
 }
 
 // NewTopicManager builds a TopicManager, applying default thresholds for
@@ -75,13 +76,14 @@ func (m *TopicManager) WithEmbedder(embedder model.Embedder) *TopicManager {
 	return m
 }
 
-const topicDiscoverInstructions = `You maintain the sidebar topic feeds for a personal RSS reader.
-You are given raw clusters of recent articles (each with an index, size, article ids, and up to ten recent titles) and the current active topics.
-Return a single JSON object with three arrays: "keep", "create", and "archive".
-- "keep" lists existing active topics that still describe a recurring theme in the clusters. Keep existing slugs stable. For each keep entry set "slug", "name", "description", and "cluster_indices" referencing the numeric indexes of the clusters that belong to the topic.
-- "create" lists only genuinely new recurring themes that no existing active topic covers. Use the same fields as keep entries.
-- "archive" lists the slugs of existing topics that no longer match any significant cluster.
-Every cluster index must be copied exactly from the "index" field in the input. Do not repeat a slug between keep and create. Prefer keeping stable existing topics over renaming or replacing them. Only create a topic when a cluster clearly represents a distinct recurring theme, not when it is a one-off story.`
+// WithPromptResolver attaches a resolver for user-edited prompt overrides.
+// When it is nil the built-in default instructions are used.
+func (m *TopicManager) WithPromptResolver(prompts model.PromptResolver) *TopicManager {
+	m.prompts = prompts
+	return m
+}
+
+var topicDiscoverInstructions = defaultPromptInstructions(model.PromptTopicDiscover)
 
 // topicLoadedArticle is one recent article embedding used for discovery.
 type topicLoadedArticle struct {
@@ -266,8 +268,17 @@ func (m *TopicManager) DiscoverTopics(ctx context.Context, lookbackDays int) err
 		return fmt.Errorf("encode topic discovery input: %w", err)
 	}
 
+	instructions := topicDiscoverInstructions
+	if m.prompts != nil {
+		resolved, err := m.prompts.ResolvePrompt(ctx, model.PromptTopicDiscover)
+		if err != nil {
+			return fmt.Errorf("resolve topic discovery prompt: %w", err)
+		}
+		instructions = resolved
+	}
+
 	var plan topicPlan
-	if err := m.llm.GenerateJSON(ctx, m.cfg.LLMModel, topicDiscoverInstructions, string(inputJSON), &plan); err != nil {
+	if err := m.llm.GenerateJSON(ctx, m.cfg.LLMModel, instructions, string(inputJSON), &plan); err != nil {
 		return fmt.Errorf("generate topic plan: %w", err)
 	}
 	return m.topicApplyPlan(ctx, modelName, survivors, plan)

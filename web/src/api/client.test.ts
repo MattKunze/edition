@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiClient, ApiError } from './client'
-import type { SidebarFeed, StreamItem } from './types'
+import type { PromptSetting, SidebarFeed, StreamItem } from './types'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -31,6 +31,16 @@ const feed: SidebarFeed = {
   unread_count: 0,
   error_count: 0,
   paused: false,
+}
+
+const promptSetting: PromptSetting = {
+  key: 'story_overview',
+  title: 'Story cluster overview',
+  description: 'Guides the overview for multi-source story clusters.',
+  output_contract: 'Return JSON with "headline" and "overview_md".',
+  default_prompt: 'Summarize the cluster.',
+  prompt: 'Summarize the cluster.',
+  is_custom: false,
 }
 
 const streamItem: StreamItem = {
@@ -306,5 +316,55 @@ describe('apiClient', () => {
     )
     expect(String(coverageCalls[0][0])).toContain('refresh=1')
     expect(String(coverageCalls[1][0])).not.toContain('refresh=1')
+  })
+
+  it('loads prompt settings from the settings endpoint', async () => {
+    const fetchMock = installFetch(() => jsonResponse({ prompts: [promptSetting] }))
+
+    await expect(apiClient.getPrompts()).resolves.toEqual([promptSetting])
+
+    expect(String(fetchMock.mock.calls[0][0])).toBe('/api/settings/prompts')
+    expect(fetchMock.mock.calls[0][1]?.method).toBeUndefined()
+    expect(fetchMock.mock.calls[0][1]?.credentials).toBe('same-origin')
+  })
+
+  it('treats a missing prompts array as empty', async () => {
+    installFetch(() => jsonResponse({ prompts: null }))
+
+    await expect(apiClient.getPrompts()).resolves.toEqual([])
+  })
+
+  it('updates and resets prompts by URL-encoded key', async () => {
+    const fetchMock = installFetch((_url, init) => {
+      if ((init?.method ?? 'GET').toUpperCase() === 'PUT') {
+        const body = JSON.parse(String(init?.body)) as { prompt: string }
+        return jsonResponse({ ...promptSetting, prompt: body.prompt, is_custom: true })
+      }
+      return jsonResponse({ ...promptSetting, is_custom: false })
+    })
+    const key = 'freshrss/topic brief'
+
+    await expect(apiClient.updatePrompt(key, 'New prompt')).resolves.toMatchObject({
+      prompt: 'New prompt',
+      is_custom: true,
+    })
+    await expect(apiClient.resetPrompt(key)).resolves.toMatchObject({
+      prompt: promptSetting.default_prompt,
+      is_custom: false,
+    })
+
+    const encodedPath = `/api/settings/prompts/${encodeURIComponent(key)}`
+    expect(encodedPath).toBe('/api/settings/prompts/freshrss%2Ftopic%20brief')
+
+    const [putCall, deleteCall] = fetchMock.mock.calls
+    expect(String(putCall[0])).toBe(encodedPath)
+    expect(putCall[1]?.method).toBe('PUT')
+    expect(putCall[1]?.credentials).toBe('same-origin')
+    expect(new Headers(putCall[1]?.headers).get('content-type')).toBe('application/json')
+    expect(JSON.parse(String(putCall[1]?.body))).toEqual({ prompt: 'New prompt' })
+
+    expect(String(deleteCall[0])).toBe(encodedPath)
+    expect(deleteCall[1]?.method).toBe('DELETE')
+    expect(deleteCall[1]?.body).toBeUndefined()
   })
 })

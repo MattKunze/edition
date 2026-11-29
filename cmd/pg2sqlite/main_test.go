@@ -267,6 +267,7 @@ var derivedSQLiteTables = map[string]bool{
 	"article_links":           true, // rebuilt from articles.linked_urls
 	"article_embedding_stats": true, // rebuilt from article_embeddings
 	"schema_migrations":       true, // migration bookkeeping
+	"prompt_overrides":        true, // SQLite-only settings; Postgres has no source rows
 }
 
 // sqliteUserTables lists the real user tables in the canonical SQLite schema,

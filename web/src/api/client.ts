@@ -12,6 +12,8 @@ import type {
   MarkAllReadRequest,
   MarkAllReadResponse,
   PreviousCoverage,
+  PromptSetting,
+  PromptSettingsResponse,
   ReadStateResult,
   SaveResult,
   SidebarData,
@@ -387,5 +389,25 @@ export const apiClient = {
 
   getHealth(): Promise<HealthStatus> {
     return request<HealthStatus>('/api/health')
+  },
+
+  async getPrompts(): Promise<PromptSetting[]> {
+    const data = await request<PromptSettingsResponse>('/api/settings/prompts')
+    return arrayOrEmpty(data.prompts)
+  },
+
+  updatePrompt(key: string, prompt: string): Promise<PromptSetting> {
+    return jsonRequest<PromptSetting>(
+      `/api/settings/prompts/${encodeURIComponent(key)}`,
+      'PUT',
+      { prompt },
+    )
+  },
+
+  resetPrompt(key: string): Promise<PromptSetting> {
+    return request<PromptSetting>(
+      `/api/settings/prompts/${encodeURIComponent(key)}`,
+      { method: 'DELETE' },
+    )
   },
 }

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/obra/edition/internal/db"
+	"github.com/obra/edition/internal/model"
 )
 
 type storyFakeGenerator struct {
@@ -19,6 +21,26 @@ type storyFakeGenerator struct {
 	headline     string
 	overviewMD   string
 	err          error
+}
+
+// storyPromptResolver is a hand-written model.PromptResolver fake shared by
+// the clustering prompt tests.
+type storyPromptResolver struct {
+	prompts map[string]string
+	err     error
+	calls   []string
+}
+
+func (r *storyPromptResolver) ResolvePrompt(_ context.Context, key string) (string, error) {
+	r.calls = append(r.calls, key)
+	if r.err != nil {
+		return "", r.err
+	}
+	prompt, ok := r.prompts[key]
+	if !ok {
+		return "", fmt.Errorf("unexpected prompt key %q", key)
+	}
+	return prompt, nil
 }
 
 func (g *storyFakeGenerator) GenerateJSON(_ context.Context, modelName, instructions, input string, out any) error {
@@ -290,5 +312,61 @@ func TestStoryOverviewPromptTellsStoryAndUsesHydratedExcerpt(t *testing.T) {
 	got := storyPreferredExcerpt("Short linkblog blurb.", "Full hydrated technical reporting with concrete details.", 500)
 	if !strings.Contains(got, "Full hydrated technical reporting") {
 		t.Fatalf("storyPreferredExcerpt = %q, want hydrated text supplemented for short blurb", got)
+	}
+}
+
+func storyTestSeedSingleCluster(t *testing.T, pool *db.DB) int64 {
+	t.Helper()
+	published := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	feedID := storyTestFeed(t, pool, "Alpha News", "https://alpha.example/rss")
+	articleID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      feedID,
+		Title:       "Alpha article",
+		URL:         "https://alpha.example/article",
+		ContentText: "Alpha content.",
+		PublishedAt: published,
+	})
+	clusterID := storyTestInsertCluster(t, pool, "Seed headline", 1, published, published)
+	storyTestAttachClusterArticle(t, pool, clusterID, articleID, 1.0)
+	return clusterID
+}
+
+func TestOverviewGeneratorUsesResolvedPrompt(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+	clusterID := storyTestSeedSingleCluster(t, pool)
+
+	const custom = "CUSTOM OVERVIEW INSTRUCTIONS: answer in exactly nine words."
+	resolver := &storyPromptResolver{prompts: map[string]string{
+		model.PromptStoryOverview: custom,
+	}}
+	generator := &storyFakeGenerator{headline: "Resolved headline", overviewMD: "Resolved body."}
+	overviewer := NewOverviewGenerator(pool, generator, "test-llm", nil).WithPromptResolver(resolver)
+
+	if err := overviewer.GenerateOverview(ctx, clusterID); err != nil {
+		t.Fatalf("GenerateOverview: %v", err)
+	}
+	if generator.instructions != custom {
+		t.Fatalf("instructions = %q, want the resolved custom prompt", generator.instructions)
+	}
+	if len(resolver.calls) != 1 || resolver.calls[0] != model.PromptStoryOverview {
+		t.Fatalf("resolver calls = %v, want [%s]", resolver.calls, model.PromptStoryOverview)
+	}
+}
+
+func TestOverviewGeneratorResolverErrorFails(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+	clusterID := storyTestSeedSingleCluster(t, pool)
+
+	resolver := &storyPromptResolver{err: errors.New("database unavailable")}
+	generator := &storyFakeGenerator{headline: "Headline", overviewMD: "Body"}
+	overviewer := NewOverviewGenerator(pool, generator, "test-llm", nil).WithPromptResolver(resolver)
+
+	if err := overviewer.GenerateOverview(ctx, clusterID); err == nil {
+		t.Fatal("GenerateOverview succeeded with a failing prompt resolver, want an error")
+	}
+	if generator.calls != 0 {
+		t.Fatalf("generator calls = %d, want 0 after a resolver error", generator.calls)
 	}
 }

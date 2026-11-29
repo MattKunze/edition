@@ -394,6 +394,47 @@ func TestDiscoverTopicsPreservesExistingSlugsAndArchivesDead(t *testing.T) {
 	}
 }
 
+func TestDiscoverTopicsUsesResolvedPrompt(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+	feedID := topicSeedFeed(t, pool)
+
+	base := time.Now().Add(-time.Hour)
+	index := 0
+	for g := 0; g < 3; g++ {
+		for i := 0; i < 8; i++ {
+			index++
+			title := fmt.Sprintf("group %d article %d", g, i)
+			articleID := topicSeedArticle(t, pool, feedID, index, title,
+				"content for "+title, "", base.Add(-time.Duration(index)*time.Minute))
+			topicSeedEmbedding(t, pool, articleID, topicTestModel, topicGroupVector(topicTestDims, g, int64(g*100+i)))
+		}
+	}
+
+	const custom = "CUSTOM TOPIC DISCOVERY INSTRUCTIONS."
+	resolver := &storyPromptResolver{prompts: map[string]string{
+		model.PromptTopicDiscover: custom,
+	}}
+	llm := &topicStubLLM{planJSON: `{"keep":[],"create":[],"archive":[]}`}
+	mgr := NewTopicManager(pool, &topicStubDecider{scores: map[string]float64{}}, llm, TopicConfig{
+		EmbedModel: topicTestModel,
+		LLMModel:   "test-llm",
+	}).WithPromptResolver(resolver)
+
+	if err := mgr.DiscoverTopics(ctx, 30); err != nil {
+		t.Fatalf("DiscoverTopics: %v", err)
+	}
+	if llm.calls != 1 {
+		t.Fatalf("llm calls = %d, want 1", llm.calls)
+	}
+	if llm.lastInstructions != custom {
+		t.Fatalf("instructions = %q, want the resolved custom prompt", llm.lastInstructions)
+	}
+	if len(resolver.calls) != 1 || resolver.calls[0] != model.PromptTopicDiscover {
+		t.Fatalf("resolver calls = %v, want [%s]", resolver.calls, model.PromptTopicDiscover)
+	}
+}
+
 func TestDiscoverTopicsWithoutEmbeddingsIsNoOp(t *testing.T) {
 	pool := db.NewTestDB(t)
 	llm := &topicStubLLM{planJSON: `{"keep":[],"create":[],"archive":[]}`}

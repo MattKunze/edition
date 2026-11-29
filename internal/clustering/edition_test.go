@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/obra/edition/internal/db"
+	"github.com/obra/edition/internal/model"
 )
 
 type editionTopicReply struct {
@@ -21,19 +22,27 @@ type editionTopicReply struct {
 // editionFakeGenerator answers the per-topic brief call and the top-level
 // blurb call, keyed by the topic name found in each prompt input.
 type editionFakeGenerator struct {
-	mu             sync.Mutex
-	calls          int
-	inputs         []string
-	topicSummaries map[string]editionTopicReply
-	defaultReply   editionTopicReply
-	blurb          string
-	err            error
+	mu                sync.Mutex
+	calls             int
+	inputs            []string
+	topicInstructions []string
+	blurbInstructions []string
+	topicSummaries    map[string]editionTopicReply
+	defaultReply      editionTopicReply
+	blurb             string
+	err               error
 }
 
 func (g *editionFakeGenerator) GenerateJSON(_ context.Context, modelName, instructions, input string, out any) error {
 	g.mu.Lock()
 	g.calls++
 	g.inputs = append(g.inputs, input)
+	switch out.(type) {
+	case *editionTopicBriefOutput:
+		g.topicInstructions = append(g.topicInstructions, instructions)
+	case *editionBlurbOutput:
+		g.blurbInstructions = append(g.blurbInstructions, instructions)
+	}
 	g.mu.Unlock()
 	if g.err != nil {
 		return g.err
@@ -387,6 +396,74 @@ func TestEditionGeneratorSkipsWhenNoRecentArticles(t *testing.T) {
 	}
 	if !hasNew {
 		t.Fatal("HasNewArticlesSinceLatest = false with an article after period_end, want true")
+	}
+}
+
+func TestEditionGeneratorUsesResolvedPrompts(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
+	feedID := storyTestFeed(t, pool, "Alpha News", "https://alpha.example/rss")
+
+	for i, name := range []string{"Artificial Intelligence", "Mechanical Keyboards"} {
+		topicID := editionTestTopic(t, pool, fmt.Sprintf("topic-%d", i), name, "desc "+name, "auto", "")
+		articleID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+			FeedID:      feedID,
+			Title:       name + " story",
+			URL:         fmt.Sprintf("https://alpha.example/story-%d", i),
+			ContentText: "Body for " + name,
+			PublishedAt: now.Add(-time.Duration(i+1) * time.Hour),
+		})
+		editionTestTagArticle(t, pool, articleID, topicID)
+	}
+
+	const topicPrompt = "CUSTOM TOPIC BRIEF INSTRUCTIONS."
+	const blurbPrompt = "CUSTOM BLURB INSTRUCTIONS."
+	resolver := &storyPromptResolver{prompts: map[string]string{
+		model.PromptEditionTopicBrief: topicPrompt,
+		model.PromptEditionBlurb:      blurbPrompt,
+	}}
+	fake := &editionFakeGenerator{
+		defaultReply: editionTopicReply{summaryMD: "A brief."},
+		blurb:        "A blurb.",
+	}
+	generator := NewEditionGenerator(pool, fake, "test-llm", "UTC", nil).
+		WithPromptResolver(resolver)
+	if _, err := generator.GenerateEdition(ctx, now); err != nil {
+		t.Fatalf("GenerateEdition: %v", err)
+	}
+
+	fake.mu.Lock()
+	topicInstructions := append([]string(nil), fake.topicInstructions...)
+	blurbInstructions := append([]string(nil), fake.blurbInstructions...)
+	fake.mu.Unlock()
+	if len(topicInstructions) != 2 {
+		t.Fatalf("topic brief calls = %d, want 2", len(topicInstructions))
+	}
+	for i, instructions := range topicInstructions {
+		if instructions != topicPrompt {
+			t.Fatalf("topic brief %d instructions = %q, want the resolved custom prompt", i, instructions)
+		}
+	}
+	if len(blurbInstructions) != 1 || blurbInstructions[0] != blurbPrompt {
+		t.Fatalf("blurb instructions = %v, want [%q]", blurbInstructions, blurbPrompt)
+	}
+
+	// The topic prompt is resolved once for the edition, not once per worker.
+	var topicResolves, blurbResolves int
+	for _, key := range resolver.calls {
+		switch key {
+		case model.PromptEditionTopicBrief:
+			topicResolves++
+		case model.PromptEditionBlurb:
+			blurbResolves++
+		}
+	}
+	if topicResolves != 1 {
+		t.Fatalf("topic prompt resolves = %d, want 1", topicResolves)
+	}
+	if blurbResolves != 1 {
+		t.Fatalf("blurb prompt resolves = %d, want 1", blurbResolves)
 	}
 }
 

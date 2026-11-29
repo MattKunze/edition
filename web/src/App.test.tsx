@@ -5,6 +5,7 @@ import type {
   AuthStatus,
   Edition,
   EditionSummary,
+  PromptSetting,
   SidebarData,
   StreamItem,
   StreamPage,
@@ -284,6 +285,16 @@ const editionFixture: Edition = {
       created_at: '2026-11-29T08:00:00Z',
     },
   ],
+}
+
+const promptFixture: PromptSetting = {
+  key: 'story_overview',
+  title: 'Story cluster overview',
+  description: 'Shapes the overview for multi-source story clusters.',
+  output_contract: 'Return JSON with "headline" and "overview_md".',
+  default_prompt: 'Summarize the cluster.',
+  prompt: 'Summarize the cluster.',
+  is_custom: false,
 }
 
 function readerRoutes(overrides: Routes = {}): Routes {
@@ -1594,5 +1605,59 @@ describe('App', () => {
     expect(
       document.querySelector('.edition-reader-shell'),
     ).not.toHaveAttribute('data-duo-gutter')
+  })
+
+  it('TestSettingsPromptEditsAreSavedThroughTheAPI', async () => {
+    const fetchMock = await renderFrontPageApp(
+      readerRoutes({
+        'GET /api/settings/prompts': () =>
+          jsonResponse({ prompts: [clone(promptFixture)] }),
+        'PUT /api/settings/prompts/story_overview': ({ init }) => {
+          const body = JSON.parse(String(init?.body)) as { prompt: string }
+          return jsonResponse({
+            ...clone(promptFixture),
+            prompt: body.prompt,
+            is_custom: true,
+            updated_at: '2026-11-29T22:00:00Z',
+          })
+        },
+      }),
+    )
+
+    const sidebar = screen.getByTestId('sidebar')
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Settings' }))
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Reading & UX settings',
+    })
+
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Prompts' }))
+    const field = await within(dialog).findByRole('textbox', {
+      name: 'Story cluster overview',
+    })
+    expect(field).toHaveValue(promptFixture.prompt)
+
+    fireEvent.change(field, {
+      target: { value: 'Give every cluster a calm, factual overview.' },
+    })
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'Save prompt' }),
+    )
+
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(
+        ([input, init]) =>
+          String(input) === '/api/settings/prompts/story_overview' &&
+          (init?.method ?? 'GET').toUpperCase() === 'PUT',
+      )
+      expect(call).toBeDefined()
+      expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+        prompt: 'Give every cluster a calm, factual overview.',
+      })
+    })
+
+    expect(await within(dialog).findByText('Customized')).toBeInTheDocument()
+    expect(
+      within(dialog).getByRole('textbox', { name: 'Story cluster overview' }),
+    ).toHaveValue('Give every cluster a calm, factual overview.')
   })
 })

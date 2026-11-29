@@ -84,6 +84,7 @@ type App struct {
 	TopicService     *service.TopicService
 	Editions         *service.EditionService
 	Coverage         *service.CoverageService
+	PromptService    *service.PromptService
 	Auth             *api.AuthManager
 	Handler          http.Handler
 
@@ -184,6 +185,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 	hydrator := feeds.NewHydrator(d, httpClient)
 	discoverer := feeds.NewDiscoverer(httpClient)
 	opml := feeds.NewOPMLService(d)
+	promptService := service.NewPromptService(d)
 
 	articleEmbedder := clustering.NewArticleEmbedder(d, embedder, queue, cfg.EmbedModel)
 	clusterer := clustering.NewStoryClusterer(d, decider, queue, clustering.StoryConfig{
@@ -196,14 +198,16 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		clean, _ := feeds.SanitizeHTML(raw)
 		return clean
 	}
-	overviewer := clustering.NewOverviewGenerator(d, llm, cfg.LLMModel, sanitizeHTML)
-	editionGenerator := clustering.NewEditionGenerator(d, llm, cfg.LLMModel, cfg.Timezone, sanitizeHTML)
+	overviewer := clustering.NewOverviewGenerator(d, llm, cfg.LLMModel, sanitizeHTML).
+		WithPromptResolver(promptService)
+	editionGenerator := clustering.NewEditionGenerator(d, llm, cfg.LLMModel, cfg.Timezone, sanitizeHTML).
+		WithPromptResolver(promptService)
 	topics := clustering.NewTopicManager(d, decider, llm, clustering.TopicConfig{
 		EmbedModel:      cfg.EmbedModel,
 		DeciderModel:    cfg.DeciderModel,
 		LLMModel:        cfg.LLMModel,
 		DecideThreshold: cfg.TopicDecideThreshold,
-	}).WithEmbedder(embedder)
+	}).WithEmbedder(embedder).WithPromptResolver(promptService)
 	ranker := ranking.NewRanker(d, cfg.EmbedModel, cfg.DimThreshold)
 
 	aiReady := cfg.LunaRouteAPIKey != "" || (o.embedder != nil && o.decider != nil && o.llm != nil)
@@ -251,6 +255,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Topics:    topicService,
 		Editions:  editionService,
 		Coverage:  coverageService,
+		Prompts:   promptService,
 		SPAFS:     spaFS,
 	})
 
@@ -275,6 +280,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		TopicService:     topicService,
 		Editions:         editionService,
 		Coverage:         coverageService,
+		PromptService:    promptService,
 		Auth:             auth,
 		Handler:          handler,
 		ownsDB:           ownsDB,
