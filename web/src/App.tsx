@@ -78,7 +78,7 @@ function toggleInSet(
 }
 
 export default function App(): JSX.Element {
-  const store = useReaderStore()
+  const store = useReaderStore(undefined, { initialScope: 'all' })
 
   if (!store.auth) {
     return (

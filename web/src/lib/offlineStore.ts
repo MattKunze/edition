@@ -2,6 +2,8 @@ import type { StreamQuery } from '../api/client'
 import type {
   Article,
   AuthStatus,
+  Edition,
+  PreviousCoverage,
   SidebarData,
   StreamPage,
   StreamScope,
@@ -85,6 +87,10 @@ export interface OfflineStore {
   loadStream(key: string): Promise<StreamPage | null>
   saveArticles(articles: Article[]): Promise<void>
   loadArticle(id: number): Promise<Article | null>
+  saveLatestEdition(edition: Edition | null): Promise<void>
+  loadLatestEdition(): Promise<Edition | null>
+  savePreviousCoverage(key: string, coverage: PreviousCoverage): Promise<void>
+  loadPreviousCoverage(key: string): Promise<PreviousCoverage | null>
   applySyncSnapshot(snapshot: SyncSnapshot): Promise<SyncMeta>
   loadSyncMeta(): Promise<SyncMeta | null>
   loadCorpus(): Promise<LocalCorpus>
@@ -124,6 +130,7 @@ export const OFFLINE_DB_NAME = 'edition-offline-v2'
 export const OFFLINE_DB_VERSION = 1
 const MAX_CACHED_ARTICLES = 600
 const MAX_CACHED_STREAMS = 24
+export const MAX_CACHED_PREVIOUS_COVERAGE = 50
 
 interface CachedArticleRecord {
   id: number
@@ -134,6 +141,11 @@ interface CachedArticleRecord {
 interface CachedStreamRecord {
   key: string
   page: StreamPage
+  cachedAt: number
+}
+
+interface CachedCoverageRecord {
+  coverage: PreviousCoverage
   cachedAt: number
 }
 
@@ -180,9 +192,11 @@ export function createMemoryOfflineStore(): OfflineStore {
   let auth: AuthStatus | null = null
   let sidebar: SidebarData | null = null
   let syncMeta: SyncMeta | null = null
+  let latestEdition: Edition | null = null
   const streams = new Map<string, CachedStreamRecord>()
   const clusters = new Map<number, SyncCluster>()
   const articles = new Map<number, CachedArticleRecord>()
+  const previousCoverage = new Map<string, CachedCoverageRecord>()
   const outbox = new Map<string, OfflineMutation>()
 
   return {
@@ -232,9 +246,35 @@ export function createMemoryOfflineStore(): OfflineStore {
     async loadArticle(id) {
       return articles.get(id)?.article ?? null
     },
+    async saveLatestEdition(edition) {
+      latestEdition = edition
+    },
+    async loadLatestEdition() {
+      return latestEdition
+    },
+    async savePreviousCoverage(key, coverage) {
+      previousCoverage.set(key, { coverage, cachedAt: Date.now() })
+      if (previousCoverage.size > MAX_CACHED_PREVIOUS_COVERAGE) {
+        const oldest = [...previousCoverage.entries()].sort(
+          (a, b) => a[1].cachedAt - b[1].cachedAt,
+        )
+        for (const [staleKey] of oldest.slice(
+          0,
+          previousCoverage.size - MAX_CACHED_PREVIOUS_COVERAGE,
+        )) {
+          previousCoverage.delete(staleKey)
+        }
+      }
+    },
+    async loadPreviousCoverage(key) {
+      return previousCoverage.get(key)?.coverage ?? null
+    },
     async applySyncSnapshot(snapshot) {
       if (snapshot.sidebar) {
         sidebar = snapshot.sidebar
+      }
+      if (snapshot.latest_edition) {
+        latestEdition = snapshot.latest_edition
       }
       if (snapshot.full) {
         clusters.clear()
@@ -316,9 +356,11 @@ export function createMemoryOfflineStore(): OfflineStore {
       auth = null
       sidebar = null
       syncMeta = null
+      latestEdition = null
       streams.clear()
       clusters.clear()
       articles.clear()
+      previousCoverage.clear()
       outbox.clear()
     },
   }
@@ -340,6 +382,14 @@ function createNoopOfflineStore(): OfflineStore {
     },
     async saveArticles() {},
     async loadArticle() {
+      return null
+    },
+    async saveLatestEdition() {},
+    async loadLatestEdition() {
+      return null
+    },
+    async savePreviousCoverage() {},
+    async loadPreviousCoverage() {
       return null
     },
     async applySyncSnapshot(snapshot) {
@@ -540,6 +590,60 @@ export function createIndexedDBOfflineStore(): OfflineStore {
         return row?.article ?? null
       }, null)
     },
+    saveLatestEdition(edition) {
+      return safe(async (db) => {
+        const tx = db.transaction('meta', 'readwrite')
+        tx.objectStore('meta').put({
+          key: 'latest_edition',
+          value: edition,
+          updatedAt: Date.now(),
+        })
+        await txDone(tx)
+      }, undefined)
+    },
+    loadLatestEdition() {
+      return safe(async (db) => {
+        const tx = db.transaction('meta', 'readonly')
+        const row = (await requestPromise(
+          tx.objectStore('meta').get('latest_edition'),
+        )) as { value?: Edition | null } | undefined
+        return row?.value ?? null
+      }, null)
+    },
+    savePreviousCoverage(key, coverage) {
+      return safe(async (db) => {
+        const tx = db.transaction('meta', 'readwrite')
+        const store = tx.objectStore('meta')
+        const row = (await requestPromise(store.get('previous_coverage'))) as
+          | { value?: Record<string, CachedCoverageRecord> }
+          | undefined
+        const entries: Record<string, CachedCoverageRecord> = {
+          ...(row?.value ?? {}),
+          [key]: { coverage, cachedAt: Date.now() },
+        }
+        const keys = Object.keys(entries)
+        if (keys.length > MAX_CACHED_PREVIOUS_COVERAGE) {
+          keys.sort((a, b) => entries[a].cachedAt - entries[b].cachedAt)
+          for (const staleKey of keys.slice(
+            0,
+            keys.length - MAX_CACHED_PREVIOUS_COVERAGE,
+          )) {
+            delete entries[staleKey]
+          }
+        }
+        store.put({ key: 'previous_coverage', value: entries, updatedAt: Date.now() })
+        await txDone(tx)
+      }, undefined)
+    },
+    loadPreviousCoverage(key) {
+      return safe(async (db) => {
+        const tx = db.transaction('meta', 'readonly')
+        const row = (await requestPromise(
+          tx.objectStore('meta').get('previous_coverage'),
+        )) as { value?: Record<string, CachedCoverageRecord> } | undefined
+        return row?.value?.[key]?.coverage ?? null
+      }, null)
+    },
     applySyncSnapshot(snapshot) {
       const fallback: SyncMeta = {
         cursor: snapshot.server_time,
@@ -558,6 +662,13 @@ export function createIndexedDBOfflineStore(): OfflineStore {
           metaStore.put({
             key: 'sidebar',
             value: snapshot.sidebar,
+            updatedAt: now,
+          })
+        }
+        if (snapshot.latest_edition) {
+          metaStore.put({
+            key: 'latest_edition',
+            value: snapshot.latest_edition,
             updatedAt: now,
           })
         }

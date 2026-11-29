@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   Article,
   AuthStatus,
+  Edition,
+  LatestEditionResponse,
+  PreviousCoverage,
   SidebarData,
   StreamItem,
   StreamPage,
@@ -185,11 +188,50 @@ function standaloneItem(id: number, feedId: number): StreamItem {
   }
 }
 
+function makeEdition(id: number, overrides: Partial<Edition> = {}): Edition {
+  return {
+    id,
+    cadence: 'edition',
+    title: `Edition ${id}`,
+    period_start: '2026-11-28T00:00:00Z',
+    period_end: '2026-11-29T00:00:00Z',
+    source_article_count: 12,
+    created_at: '2026-11-29T00:05:00Z',
+    summary_md: 'Morning summary',
+    summary_html: '<p>Morning summary</p>',
+    topic_briefs: [],
+    ...overrides,
+  }
+}
+
+const previousCoverageFixture: PreviousCoverage = {
+  items: [
+    {
+      kind: 'cluster',
+      id: 55,
+      article_id: 550,
+      headline: 'Earlier Coverage',
+      feed_title: 'History Feed',
+      source_count: 2,
+      url: 'https://example.com/earlier',
+      snippet: 'Earlier snippet',
+      published_at: '2026-11-01T09:00:00Z',
+      is_read: false,
+      confidence: 0.88,
+    },
+  ],
+  cached: true,
+  embedded_coverage_pct: 42,
+}
+
 function readerRoutes(overrides: Routes = {}): Routes {
   return {
     'GET /api/auth/status': () => jsonResponse(clone(authFixture)),
     'GET /api/sidebar': () => jsonResponse(clone(sidebarFixture)),
     'GET /api/stream': () => jsonResponse(clone(streamPageFixture)),
+    'GET /api/editions/latest': () =>
+      jsonResponse({ edition: null, generating: false, ai_enabled: true }),
+    'GET /api/editions': () => jsonResponse([]),
     ...overrides,
   }
 }
@@ -197,6 +239,9 @@ function readerRoutes(overrides: Routes = {}): Routes {
 async function renderLoadedStore() {
   const hook = renderHook(() => useReaderStore())
   await waitFor(() => expect(hook.result.current.authLoading).toBe(false))
+  act(() => {
+    hook.result.current.selectScope('all', null)
+  })
   await act(async () => {
     await hook.result.current.refresh()
   })
@@ -316,6 +361,200 @@ describe('useReaderStore', () => {
     expect(url.searchParams.get('sort')).toBe('chrono')
     expect(url.searchParams.get('filter')).toBe('all')
     expect(url.searchParams.get('q')).toBe('nixie')
+  })
+
+  it('TestDefaultScopeIsFrontPageAndTopicFeedScopesDefaultToAllFilter', async () => {
+    const fetchMock = installFetch(readerRoutes())
+    const { result } = renderHook(() => useReaderStore())
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+
+    expect(result.current.scope).toBe('frontpage')
+    expect(result.current.filter).toBe('all')
+
+    act(() => {
+      result.current.selectScope('topic', 7)
+    })
+    expect(result.current.scope).toBe('topic')
+    expect(result.current.scopeId).toBe(7)
+    expect(result.current.filter).toBe('all')
+
+    act(() => {
+      result.current.selectScope('feed', 1)
+    })
+    expect(result.current.scope).toBe('feed')
+    expect(result.current.filter).toBe('all')
+
+    act(() => {
+      result.current.selectScope('saved', null)
+    })
+    expect(result.current.filter).toBe('all')
+
+    act(() => {
+      result.current.setFilter('unread')
+    })
+    expect(result.current.filter).toBe('unread')
+
+    act(() => {
+      result.current.selectScope('all', null)
+    })
+    expect(result.current.scope).toBe('all')
+    expect(result.current.filter).toBe('unread')
+
+    fetchMock.mockClear()
+    act(() => {
+      result.current.selectScope('frontpage', null)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(fetchMock.mock.calls).not.toHaveLength(0)
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input).startsWith('/api/stream')),
+    ).toBe(false)
+  })
+
+  it('TestEditionRefreshPollsUntilCompleteAndHydratesOffline', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    const editionOne = makeEdition(1)
+    const editionTwo = makeEdition(2, { title: 'Edition 2' })
+    const latestResponses: LatestEditionResponse[] = [
+      { edition: clone(editionOne), generating: false, ai_enabled: true },
+      { edition: clone(editionOne), generating: true, ai_enabled: true },
+      { edition: clone(editionOne), generating: true, ai_enabled: true },
+      { edition: clone(editionTwo), generating: false, ai_enabled: true },
+    ]
+    let latestCalls = 0
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/editions/latest': () =>
+          jsonResponse(
+            clone(
+              latestResponses[
+                Math.min(latestCalls++, latestResponses.length - 1)
+              ],
+            ),
+          ),
+        'POST /api/editions/refresh': () =>
+          jsonResponse({ status: 'queued' }, 202),
+      }),
+    )
+
+    const { result, unmount } = renderHook(() => useReaderStore(offlineStore))
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    await waitFor(() => expect(result.current.edition?.id).toBe(1))
+    expect(latestCalls).toBe(1)
+
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        await result.current.refreshEdition()
+      })
+      expect(result.current.editionGenerating).toBe(true)
+      expect(result.current.aiEnabled).toBe(true)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000)
+      })
+      expect(result.current.editionGenerating).toBe(true)
+      expect(latestCalls).toBe(2)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000)
+      })
+      expect(result.current.editionGenerating).toBe(true)
+      expect(latestCalls).toBe(3)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000)
+      })
+      expect(result.current.editionGenerating).toBe(false)
+      expect(result.current.edition?.id).toBe(2)
+      expect((await offlineStore.loadLatestEdition())?.id).toBe(2)
+    } finally {
+      unmount()
+      vi.useRealTimers()
+    }
+
+    const onLineSpy = vi
+      .spyOn(navigator, 'onLine', 'get')
+      .mockImplementation(() => false)
+    try {
+      const latestCallsBefore = fetchMock.mock.calls.filter(
+        ([input]) => String(input) === '/api/editions/latest',
+      ).length
+      const offlineHook = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() =>
+        expect(offlineHook.result.current.edition?.id).toBe(2),
+      )
+      expect(offlineHook.result.current.editionGenerating).toBe(false)
+      const latestCallsAfter = fetchMock.mock.calls.filter(
+        ([input]) => String(input) === '/api/editions/latest',
+      ).length
+      expect(latestCallsAfter).toBe(latestCallsBefore)
+      offlineHook.unmount()
+    } finally {
+      onLineSpy.mockRestore()
+    }
+  })
+
+  it('TestLoadPreviousCoverageCachesPerTargetAndServesOfflineColdBoot', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    let online = true
+    const onLineSpy = vi
+      .spyOn(navigator, 'onLine', 'get')
+      .mockImplementation(() => online)
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/clusters/100/previous-coverage': ({ url }) =>
+          jsonResponse({
+            ...clone(previousCoverageFixture),
+            cached: url.searchParams.get('refresh') !== '1',
+          }),
+      }),
+    )
+
+    try {
+      const { result, unmount } = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(result.current.authLoading).toBe(false))
+
+      await act(async () => {
+        await result.current.loadPreviousCoverage('cluster', 100)
+      })
+      expect(
+        result.current.previousCoverageByKey['cluster:100']?.items[0]?.headline,
+      ).toBe('Earlier Coverage')
+      expect(result.current.loadingCoverageKeys['cluster:100']).toBeUndefined()
+      expect(result.current.coverageErrorsByKey['cluster:100']).toBeUndefined()
+      expect(
+        (await offlineStore.loadPreviousCoverage('cluster:100'))?.items[0]?.headline,
+      ).toBe('Earlier Coverage')
+
+      await act(async () => {
+        await result.current.loadPreviousCoverage('cluster', 100, true)
+      })
+      const coverageCalls = fetchMock.mock.calls.filter(([input]) =>
+        String(input).startsWith('/api/clusters/100/previous-coverage'),
+      )
+      expect(coverageCalls).toHaveLength(2)
+      expect(String(coverageCalls[1][0])).toContain('refresh=1')
+      unmount()
+
+      online = false
+      const offlineHook = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() =>
+        expect(offlineHook.result.current.authLoading).toBe(false),
+      )
+      await act(async () => {
+        await offlineHook.result.current.loadPreviousCoverage('cluster', 100)
+      })
+      expect(
+        offlineHook.result.current.previousCoverageByKey['cluster:100']
+          ?.items[0]?.headline,
+      ).toBe('Earlier Coverage')
+      offlineHook.unmount()
+    } finally {
+      onLineSpy.mockRestore()
+    }
   })
 
   it('TestMarkAllReadUndo', async () => {
@@ -546,6 +785,9 @@ describe('useReaderStore', () => {
       // 1. Prime cache while online.
       const { result, unmount } = renderHook(() => useReaderStore(offlineStore))
       await waitFor(() => expect(result.current.authLoading).toBe(false))
+      act(() => {
+        result.current.selectScope('all', null)
+      })
       await act(async () => {
         await result.current.refresh()
         await result.current.prefetchArticles(0, 2)
@@ -557,6 +799,9 @@ describe('useReaderStore', () => {
       online = false
       const offlineHook = renderHook(() => useReaderStore(offlineStore))
       await waitFor(() => expect(offlineHook.result.current.auth?.authenticated).toBe(true))
+      act(() => {
+        offlineHook.result.current.selectScope('all', null)
+      })
       await act(async () => {
         await offlineHook.result.current.refresh()
         await offlineHook.result.current.loadArticle(20)
@@ -618,6 +863,9 @@ describe('useReaderStore', () => {
       // Prime cache online, then unmount.
       const initial = renderHook(() => useReaderStore(offlineStore))
       await waitFor(() => expect(initial.result.current.authLoading).toBe(false))
+      act(() => {
+        initial.result.current.selectScope('all', null)
+      })
       await act(async () => {
         await initial.result.current.refresh()
       })
@@ -627,6 +875,9 @@ describe('useReaderStore', () => {
       online = false
       const offlineSession = renderHook(() => useReaderStore(offlineStore))
       await waitFor(() => expect(offlineSession.result.current.auth?.authenticated).toBe(true))
+      act(() => {
+        offlineSession.result.current.selectScope('all', null)
+      })
       await act(async () => {
         await offlineSession.result.current.refresh()
       })
@@ -639,6 +890,9 @@ describe('useReaderStore', () => {
       // Cold-reload STILL offline -> queued edits remain visible on cached stream.
       const offlineReload = renderHook(() => useReaderStore(offlineStore))
       await waitFor(() => expect(offlineReload.result.current.auth?.authenticated).toBe(true))
+      act(() => {
+        offlineReload.result.current.selectScope('all', null)
+      })
       await act(async () => {
         await offlineReload.result.current.refresh()
       })
@@ -677,6 +931,9 @@ describe('useReaderStore', () => {
       // Queue an offline change, come online, hit 401 -> outbox stays intact & user prompted to sign in.
       const hook = renderHook(() => useReaderStore(offlineStore))
       await waitFor(() => expect(hook.result.current.authLoading).toBe(false))
+      act(() => {
+        hook.result.current.selectScope('all', null)
+      })
       await act(async () => {
         await hook.result.current.refresh()
       })
@@ -867,6 +1124,9 @@ describe('useReaderStore', () => {
       online = false
       const offlineHook = renderHook(() => useReaderStore(offlineStore))
       await waitFor(() => expect(offlineHook.result.current.auth?.authenticated).toBe(true))
+      act(() => {
+        offlineHook.result.current.selectScope('all', null)
+      })
       await act(async () => {
         await offlineHook.result.current.refresh()
       })

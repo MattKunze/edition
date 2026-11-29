@@ -304,6 +304,14 @@ async function applySnapshotInSW(db, snapshot) {
     metaStore.put({ key: 'sidebar', value: snapshot.sidebar, updatedAt: now })
   }
 
+  if (snapshot.latest_edition) {
+    metaStore.put({
+      key: 'latest_edition',
+      value: snapshot.latest_edition,
+      updatedAt: now,
+    })
+  }
+
   if (snapshot.full) {
     clusterStore.clear()
   } else {

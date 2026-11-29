@@ -4,9 +4,13 @@ import type {
   BulkReadResult,
   Category,
   DiscoveredFeed,
+  Edition,
+  EditionSummary,
   FeedbackResponse,
   HealthStatus,
+  LatestEditionResponse,
   MarkAllReadResponse,
+  PreviousCoverage,
   ReadStateResult,
   SaveResult,
   SidebarData,
@@ -74,6 +78,23 @@ function normalizeStreamItem(item: StreamItem): StreamItem {
     ...item,
     articles: arrayOrEmpty(item.articles),
     topics: arrayOrEmpty(item.topics),
+  }
+}
+
+function normalizeEdition(edition: Edition): Edition {
+  return {
+    ...edition,
+    topic_briefs: arrayOrEmpty(edition.topic_briefs).map((brief) => ({
+      ...brief,
+      cited_article_ids: arrayOrEmpty(brief.cited_article_ids),
+    })),
+  }
+}
+
+function normalizeCoverage(coverage: PreviousCoverage): PreviousCoverage {
+  return {
+    ...coverage,
+    items: arrayOrEmpty(coverage.items),
   }
 }
 
@@ -156,6 +177,29 @@ export const apiClient = {
     return request<SyncSnapshot>(suffix ? `/api/sync?${suffix}` : '/api/sync')
   },
 
+  async getLatestEdition(): Promise<LatestEditionResponse> {
+    const data = await request<LatestEditionResponse>('/api/editions/latest')
+    return {
+      edition: data.edition ? normalizeEdition(data.edition) : null,
+      generating: Boolean(data.generating),
+      ai_enabled: Boolean(data.ai_enabled),
+    }
+  },
+
+  async listEditions(): Promise<EditionSummary[]> {
+    return arrayOrEmpty(await request<EditionSummary[]>('/api/editions'))
+  },
+
+  async getEdition(id: number): Promise<Edition> {
+    return normalizeEdition(await request<Edition>(`/api/editions/${id}`))
+  },
+
+  refreshEdition(): Promise<{ status: string }> {
+    return request<{ status: string }>('/api/editions/refresh', {
+      method: 'POST',
+    })
+  },
+
   async getSidebar(): Promise<SidebarData> {
     const data = await request<SidebarData>('/api/sidebar')
     return {
@@ -197,6 +241,28 @@ export const apiClient = {
 
   getArticle(id: number): Promise<Article> {
     return request<Article>(`/api/articles/${id}`)
+  },
+
+  async getClusterPreviousCoverage(
+    id: number,
+    refresh = false,
+  ): Promise<PreviousCoverage> {
+    return normalizeCoverage(
+      await request<PreviousCoverage>(
+        `/api/clusters/${id}/previous-coverage${refresh ? '?refresh=1' : ''}`,
+      ),
+    )
+  },
+
+  async getArticlePreviousCoverage(
+    id: number,
+    refresh = false,
+  ): Promise<PreviousCoverage> {
+    return normalizeCoverage(
+      await request<PreviousCoverage>(
+        `/api/articles/${id}/previous-coverage${refresh ? '?refresh=1' : ''}`,
+      ),
+    )
   },
 
   setArticleRead(id: number, isRead: boolean): Promise<ReadStateResult> {

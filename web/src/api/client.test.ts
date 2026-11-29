@@ -214,4 +214,97 @@ describe('apiClient', () => {
     expect(init?.body).toBeInstanceOf(FormData)
     expect((init?.body as FormData).get('file')).toBe(file)
   })
+
+  it('loads editions and previous coverage with refresh flags', async () => {
+    const topicBrief = {
+      id: 3,
+      edition_id: 7,
+      topic_name: 'Nixie',
+      topic_slug: 'nixie',
+      topic_source: 'auto',
+      sort_order: 0,
+      summary_md: 'Nixie summary',
+      summary_html: '<p>Nixie summary</p>',
+      cited_article_ids: [10, 11],
+      story_count: 2,
+      unread_count: 1,
+      is_dimmed: false,
+      feedback_value: 0,
+      created_at: '2026-11-29T00:05:00Z',
+    }
+    const edition = {
+      id: 7,
+      cadence: 'edition',
+      title: 'Morning Edition',
+      period_start: '2026-11-28T00:00:00Z',
+      period_end: '2026-11-29T00:00:00Z',
+      source_article_count: 12,
+      created_at: '2026-11-29T00:05:00Z',
+      summary_md: 'Summary',
+      summary_html: '<p>Summary</p>',
+      topic_briefs: [topicBrief],
+    }
+    const coverageItem = {
+      kind: 'cluster',
+      id: 55,
+      article_id: 550,
+      headline: 'Earlier Coverage',
+      feed_title: 'History Feed',
+      source_count: 2,
+      url: 'https://example.com/earlier',
+      snippet: 'Earlier snippet',
+      published_at: '2026-11-01T09:00:00Z',
+      is_read: false,
+      confidence: 0.88,
+    }
+
+    const fetchMock = installFetch((url) => {
+      switch (url.pathname) {
+        case '/api/editions/latest':
+          return jsonResponse({ edition, generating: true, ai_enabled: true })
+        case '/api/editions':
+          return jsonResponse([edition])
+        case '/api/editions/7':
+          return jsonResponse(edition)
+        case '/api/editions/refresh':
+          return jsonResponse({ status: 'queued' }, 202)
+        case '/api/clusters/100/previous-coverage':
+          return jsonResponse({
+            items: [coverageItem],
+            cached: true,
+            embedded_coverage_pct: 42,
+          })
+        case '/api/articles/20/previous-coverage':
+          return jsonResponse({
+            items: [{ ...coverageItem, kind: 'article', id: 20 }],
+            cached: false,
+            embedded_coverage_pct: 78,
+          })
+        default:
+          throw new Error(`No mock route for ${url.pathname}`)
+      }
+    })
+
+    const latest = await apiClient.getLatestEdition()
+    expect(latest.generating).toBe(true)
+    expect(latest.ai_enabled).toBe(true)
+    expect(latest.edition?.topic_briefs[0].cited_article_ids).toEqual([10, 11])
+
+    await expect(apiClient.listEditions()).resolves.toHaveLength(1)
+    expect((await apiClient.getEdition(7)).title).toBe('Morning Edition')
+    await expect(apiClient.refreshEdition()).resolves.toEqual({ status: 'queued' })
+
+    const clusterCoverage = await apiClient.getClusterPreviousCoverage(100, true)
+    expect(clusterCoverage.items[0].headline).toBe('Earlier Coverage')
+    expect(clusterCoverage.embedded_coverage_pct).toBe(42)
+    expect((await apiClient.getArticlePreviousCoverage(20)).items[0].kind).toBe(
+      'article',
+    )
+
+    const coverageCalls = fetchMock.mock.calls.filter(([input]) =>
+      String(input).includes('previous-coverage'),
+    )
+    expect(String(coverageCalls[0][0])).toContain('refresh=1')
+    expect(String(coverageCalls[1][0])).not.toContain('refresh=1')
+  })
 })

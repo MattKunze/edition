@@ -63,7 +63,7 @@ export interface StreamItem {
   articles: Article[]
 }
 
-export type StreamScope = 'all' | 'topic' | 'feed' | 'saved'
+export type StreamScope = 'frontpage' | 'all' | 'topic' | 'feed' | 'saved'
 
 export type StreamSort = 'ranked' | 'chrono'
 
@@ -136,6 +136,68 @@ export interface SidebarData {
   categories: Category[]
 }
 
+export interface EditionTopicBrief {
+  id: number
+  edition_id: number
+  topic_id?: number | null
+  topic_name: string
+  topic_slug: string
+  topic_source: string
+  sort_order: number
+  summary_md: string
+  summary_html: string
+  cited_article_ids: number[]
+  story_count: number
+  unread_count: number
+  is_dimmed: boolean
+  feedback_value: -1 | 0 | 1
+  created_at: string
+}
+
+export interface EditionSummary {
+  id: number
+  cadence: string
+  title: string
+  period_start: string
+  period_end: string
+  source_article_count: number
+  created_at: string
+}
+
+export interface Edition extends EditionSummary {
+  summary_md: string
+  summary_html: string
+  topic_briefs: EditionTopicBrief[]
+}
+
+export interface LatestEditionResponse {
+  edition: Edition | null
+  generating: boolean
+  ai_enabled: boolean
+}
+
+export type CoverageKind = 'cluster' | 'article'
+
+export interface PreviousCoverageItem {
+  kind: CoverageKind
+  id: number
+  article_id: number
+  headline: string
+  feed_title: string
+  source_count: number
+  url: string
+  snippet: string
+  published_at: string
+  is_read: boolean
+  confidence: number
+}
+
+export interface PreviousCoverage {
+  items: PreviousCoverageItem[]
+  cached: boolean
+  embedded_coverage_pct: number
+}
+
 export interface DiscoveredFeed {
   url: string
   title: string
@@ -206,6 +268,7 @@ export interface SyncSnapshot {
   server_time: string
   full: boolean
   sidebar: SidebarData | null
+  latest_edition?: Edition | null
   clusters: SyncCluster[]
   active_cluster_ids: number[]
   articles: Article[]

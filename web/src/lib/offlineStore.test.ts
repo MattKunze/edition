@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import type { Article, SidebarData, StreamPage, SyncSnapshot } from '../api/types'
-import { createMemoryOfflineStore, streamCacheKey } from './offlineStore'
+import type {
+  Article,
+  Edition,
+  PreviousCoverage,
+  SidebarData,
+  StreamPage,
+  SyncSnapshot,
+} from '../api/types'
+import {
+  createMemoryOfflineStore,
+  OFFLINE_DB_VERSION,
+  streamCacheKey,
+} from './offlineStore'
 
 function makeArticle(id: number, overrides: Partial<Article> = {}): Article {
   return {
@@ -20,6 +31,43 @@ function makeArticle(id: number, overrides: Partial<Article> = {}): Article {
     feedback_value: 0,
     topics: [],
     ...overrides,
+  }
+}
+
+function makeEdition(id: number): Edition {
+  return {
+    id,
+    cadence: 'edition',
+    title: `Edition ${id}`,
+    period_start: '2026-11-28T00:00:00Z',
+    period_end: '2026-11-29T00:00:00Z',
+    source_article_count: 12,
+    created_at: '2026-11-29T00:05:00Z',
+    summary_md: 'Summary',
+    summary_html: '<p>Summary</p>',
+    topic_briefs: [],
+  }
+}
+
+function makeCoverage(id: number): PreviousCoverage {
+  return {
+    items: [
+      {
+        kind: 'cluster',
+        id,
+        article_id: id * 10,
+        headline: `Earlier coverage ${id}`,
+        feed_title: 'History Feed',
+        source_count: 1,
+        url: `https://example.com/history/${id}`,
+        snippet: 'Earlier snippet',
+        published_at: '2026-11-01T09:00:00Z',
+        is_read: false,
+        confidence: 0.9,
+      },
+    ],
+    cached: false,
+    embedded_coverage_pct: 42,
   }
 }
 
@@ -153,5 +201,70 @@ describe('offlineStore', () => {
     await store.clearAll()
     expect(await store.listMutations()).toHaveLength(0)
     expect(await store.loadSyncMeta()).toBeNull()
+  })
+
+  it('keeps OFFLINE_DB_VERSION at 1 while storing edition and coverage in meta', () => {
+    expect(OFFLINE_DB_VERSION).toBe(1)
+  })
+
+  it('round-trips the latest edition through saveLatestEdition and applySyncSnapshot', async () => {
+    const store = createMemoryOfflineStore()
+    const edition = makeEdition(5)
+
+    expect(await store.loadLatestEdition()).toBeNull()
+    await store.saveLatestEdition(edition)
+    expect(await store.loadLatestEdition()).toEqual(edition)
+
+    const snapshot: SyncSnapshot = {
+      server_time: '2026-11-29T10:00:00Z',
+      full: true,
+      sidebar: {
+        all_unread: 0,
+        saved_count: 0,
+        topics: [],
+        feeds: [],
+        categories: [],
+      },
+      latest_edition: makeEdition(6),
+      active_cluster_ids: [],
+      clusters: [],
+      articles: [],
+    }
+    await store.applySyncSnapshot(snapshot)
+    expect((await store.loadLatestEdition())?.id).toBe(6)
+
+    // A delta without latest_edition must not erase the cached copy.
+    await store.applySyncSnapshot({ ...snapshot, full: false, latest_edition: undefined })
+    expect((await store.loadLatestEdition())?.id).toBe(6)
+  })
+
+  it('caches previous coverage and caps the cache at 50 entries', async () => {
+    const store = createMemoryOfflineStore()
+
+    await store.savePreviousCoverage('cluster:1', makeCoverage(1))
+    expect(await store.loadPreviousCoverage('cluster:1')).toEqual(makeCoverage(1))
+    expect(await store.loadPreviousCoverage('article:1')).toBeNull()
+
+    for (let id = 2; id <= 51; id += 1) {
+      await store.savePreviousCoverage(`cluster:${id}`, makeCoverage(id))
+    }
+    expect(await store.loadPreviousCoverage('cluster:1')).toBeNull()
+    expect((await store.loadPreviousCoverage('cluster:2'))?.items[0]?.headline).toBe(
+      'Earlier coverage 2',
+    )
+    expect((await store.loadPreviousCoverage('cluster:51'))?.items[0]?.headline).toBe(
+      'Earlier coverage 51',
+    )
+  })
+
+  it('clearAll wipes the latest edition and the previous coverage cache', async () => {
+    const store = createMemoryOfflineStore()
+    await store.saveLatestEdition(makeEdition(9))
+    await store.savePreviousCoverage('article:20', makeCoverage(20))
+
+    await store.clearAll()
+
+    expect(await store.loadLatestEdition()).toBeNull()
+    expect(await store.loadPreviousCoverage('article:20')).toBeNull()
   })
 })

@@ -4,6 +4,11 @@ import type { StreamQuery } from '../api/client'
 import type {
   Article,
   AuthStatus,
+  CoverageKind,
+  Edition,
+  EditionSummary,
+  LatestEditionResponse,
+  PreviousCoverage,
   ReadStateResult,
   SidebarData,
   StreamFilter,
@@ -62,6 +67,23 @@ export interface ReaderStore {
   getCachedArticle: (articleId: number) => Article | undefined
   loadArticle: (articleId: number) => Promise<void>
 
+  edition: Edition | null
+  editionList: EditionSummary[]
+  selectedEditionId: number | null
+  editionLoading: boolean
+  editionGenerating: boolean
+  aiEnabled: boolean
+  selectEdition: (id: number | null) => Promise<void>
+  refreshEdition: () => Promise<void>
+  previousCoverageByKey: Record<string, PreviousCoverage>
+  loadingCoverageKeys: Record<string, boolean>
+  coverageErrorsByKey: Record<string, string>
+  loadPreviousCoverage: (
+    kind: CoverageKind,
+    id: number,
+    refresh?: boolean,
+  ) => Promise<void>
+
   toggleArticleRead: (articleId: number, isRead?: boolean) => Promise<void>
   toggleClusterRead: (
     clusterId: number,
@@ -111,6 +133,16 @@ function describeError(error: unknown, action: string): string {
     return error.message
   }
   return `Couldn't ${action}. Please try again.`
+}
+
+const EDITION_POLL_INTERVAL_MS = 4000
+
+function defaultFilterForScope(scope: StreamScope): StreamFilter {
+  return scope === 'all' ? 'unread' : 'all'
+}
+
+export function coverageCacheKey(kind: CoverageKind, id: number): string {
+  return `${kind}:${id}`
 }
 
 function withItemRead(item: StreamItem, isRead: boolean): StreamItem {
@@ -359,14 +391,18 @@ function mergeArticlesCache(
 
 export function useReaderStore(
   offlineStore: OfflineStore = defaultOfflineStore,
+  options?: { initialScope?: StreamScope },
 ): ReaderStore {
   const [auth, setAuth] = useState<AuthStatus | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
 
-  const [scope, setScopeState] = useState<StreamScope>('all')
+  const initialScope = options?.initialScope ?? 'frontpage'
+  const [scope, setScopeState] = useState<StreamScope>(initialScope)
   const [scopeId, setScopeIdState] = useState<number | null>(null)
   const [sort, setSortState] = useState<StreamSort>('ranked')
-  const [filter, setFilterState] = useState<StreamFilter>('unread')
+  const [filter, setFilterState] = useState<StreamFilter>(() =>
+    defaultFilterForScope(initialScope),
+  )
   const [query, setQueryState] = useState('')
 
   const [sidebar, setSidebar] = useState<SidebarData | null>(null)
@@ -388,6 +424,22 @@ export function useReaderStore(
     isBrowserOffline() ? 'offline' : 'idle',
   )
   const [syncMeta, setSyncMeta] = useState<SyncMeta | null>(null)
+
+  const [edition, setEdition] = useState<Edition | null>(null)
+  const [editionList, setEditionList] = useState<EditionSummary[]>([])
+  const [selectedEditionId, setSelectedEditionId] = useState<number | null>(null)
+  const [editionLoading, setEditionLoading] = useState(false)
+  const [editionGenerating, setEditionGenerating] = useState(false)
+  const [aiEnabled, setAiEnabled] = useState(false)
+  const [previousCoverageByKey, setPreviousCoverageByKey] = useState<
+    Record<string, PreviousCoverage>
+  >({})
+  const [loadingCoverageKeys, setLoadingCoverageKeys] = useState<
+    Record<string, boolean>
+  >({})
+  const [coverageErrorsByKey, setCoverageErrorsByKey] = useState<
+    Record<string, string>
+  >({})
 
   const syncClient = useMemo(
     () => createSyncClient({ store: offlineStore }),
@@ -413,11 +465,18 @@ export function useReaderStore(
     q: query || undefined,
   })
   const refreshRef = useRef<(() => Promise<void>) | null>(null)
+  const editionRef = useRef<Edition | null>(edition)
+  const latestEditionRef = useRef<Edition | null>(null)
+  const selectedEditionIdRef = useRef<number | null>(selectedEditionId)
+  const previousCoverageRef = useRef(previousCoverageByKey)
+  const loadingCoverageRef = useRef(new Set<string>())
 
   itemsRef.current = items
   articlesRef.current = articles
   sidebarRef.current = sidebar
   undoIdsRef.current = undoIds
+  editionRef.current = edition
+  previousCoverageRef.current = previousCoverageByKey
   streamQueryRef.current = {
     scope,
     id: scopeId ?? undefined,
@@ -627,6 +686,222 @@ export function useReaderStore(
     syncClient.stop()
   }, [isAuthenticated, syncClient])
 
+  const applyLatestEdition = useCallback(
+    (latest: LatestEditionResponse) => {
+      setAiEnabled(latest.ai_enabled)
+      if (latest.edition) {
+        latestEditionRef.current = latest.edition
+        if (selectedEditionIdRef.current === null) {
+          setEdition(latest.edition)
+        }
+        void offlineStore.saveLatestEdition(latest.edition)
+      }
+      setEditionGenerating(latest.generating)
+    },
+    [offlineStore],
+  )
+
+  const loadEditionDirectory = useCallback(async () => {
+    if (isBrowserOffline()) {
+      return
+    }
+    setEditionLoading(true)
+    try {
+      const [latestResult, listResult] = await Promise.allSettled([
+        apiClient.getLatestEdition(),
+        apiClient.listEditions(),
+      ])
+      if (latestResult.status === 'fulfilled') {
+        applyLatestEdition(latestResult.value)
+      }
+      if (listResult.status === 'fulfilled') {
+        setEditionList(listResult.value)
+      }
+    } finally {
+      setEditionLoading(false)
+    }
+  }, [applyLatestEdition])
+
+  // Render the cached edition immediately so an offline cold boot never
+  // flashes the building state while IndexedDB is still opening.
+  useEffect(() => {
+    let cancelled = false
+    void offlineStore.loadLatestEdition().then((cached) => {
+      if (cancelled || !cached) {
+        return
+      }
+      latestEditionRef.current = cached
+      setEdition((current) => current ?? cached)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [offlineStore])
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      return
+    }
+    void loadEditionDirectory()
+  }, [isAuthenticated, loadEditionDirectory])
+
+  useEffect(() => {
+    if (!editionGenerating) {
+      return
+    }
+    const baselineId = latestEditionRef.current?.id ?? null
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const poll = async () => {
+      try {
+        const latest = await apiClient.getLatestEdition()
+        if (cancelled) {
+          return
+        }
+        applyLatestEdition(latest)
+        const advanced =
+          latest.edition !== null && latest.edition.id !== baselineId
+        if (advanced || !latest.generating) {
+          setEditionGenerating(false)
+          return
+        }
+        timer = setTimeout(() => {
+          void poll()
+        }, EDITION_POLL_INTERVAL_MS)
+      } catch {
+        if (!cancelled) {
+          timer = setTimeout(() => {
+            void poll()
+          }, EDITION_POLL_INTERVAL_MS)
+        }
+      }
+    }
+
+    timer = setTimeout(() => {
+      void poll()
+    }, EDITION_POLL_INTERVAL_MS)
+    return () => {
+      cancelled = true
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
+    }
+  }, [applyLatestEdition, editionGenerating])
+
+  const selectEdition = useCallback(async (id: number | null) => {
+    selectedEditionIdRef.current = id
+    setSelectedEditionId(id)
+    if (id === null) {
+      const latest = latestEditionRef.current
+      if (latest) {
+        setEdition(latest)
+      }
+      return
+    }
+    if (editionRef.current?.id === id) {
+      return
+    }
+    setEditionLoading(true)
+    try {
+      const chosen = await apiClient.getEdition(id)
+      if (selectedEditionIdRef.current === id) {
+        setEdition(chosen)
+        editionRef.current = chosen
+      }
+    } catch (err) {
+      setError(describeError(err, 'load the edition'))
+    } finally {
+      setEditionLoading(false)
+    }
+  }, [])
+
+  const refreshEdition = useCallback(async () => {
+    if (isBrowserOffline()) {
+      return
+    }
+    try {
+      await apiClient.refreshEdition()
+      setEditionGenerating(true)
+    } catch (err) {
+      setError(describeError(err, 'refresh the edition'))
+    }
+  }, [])
+
+  const loadPreviousCoverage = useCallback(
+    async (kind: CoverageKind, id: number, refresh = false) => {
+      const key = coverageCacheKey(kind, id)
+      if (loadingCoverageRef.current.has(key)) {
+        return
+      }
+      if (!refresh && previousCoverageRef.current[key]) {
+        return
+      }
+
+      loadingCoverageRef.current.add(key)
+      setLoadingCoverageKeys((prev) => ({ ...prev, [key]: true }))
+      setCoverageErrorsByKey((prev) => {
+        if (!(key in prev)) {
+          return prev
+        }
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+
+      try {
+        if (!refresh) {
+          const cached = await offlineStore.loadPreviousCoverage(key)
+          if (cached) {
+            previousCoverageRef.current = {
+              ...previousCoverageRef.current,
+              [key]: cached,
+            }
+            setPreviousCoverageByKey((prev) => ({ ...prev, [key]: cached }))
+            return
+          }
+        }
+        const coverage =
+          kind === 'cluster'
+            ? await apiClient.getClusterPreviousCoverage(id, refresh)
+            : await apiClient.getArticlePreviousCoverage(id, refresh)
+        previousCoverageRef.current = {
+          ...previousCoverageRef.current,
+          [key]: coverage,
+        }
+        setPreviousCoverageByKey((prev) => ({ ...prev, [key]: coverage }))
+        void offlineStore.savePreviousCoverage(key, coverage)
+      } catch (err) {
+        const cached = refresh
+          ? null
+          : await offlineStore.loadPreviousCoverage(key)
+        if (cached) {
+          previousCoverageRef.current = {
+            ...previousCoverageRef.current,
+            [key]: cached,
+          }
+          setPreviousCoverageByKey((prev) => ({ ...prev, [key]: cached }))
+          return
+        }
+        setCoverageErrorsByKey((prev) => ({
+          ...prev,
+          [key]: describeError(err, 'load previous coverage'),
+        }))
+      } finally {
+        loadingCoverageRef.current.delete(key)
+        setLoadingCoverageKeys((prev) => {
+          if (!(key in prev)) {
+            return prev
+          }
+          const next = { ...prev }
+          delete next[key]
+          return next
+        })
+      }
+    },
+    [offlineStore],
+  )
+
   const login = useCallback(async (password: string): Promise<boolean> => {
     try {
       const status = await apiClient.login(password)
@@ -655,6 +930,19 @@ export function useReaderStore(
       setItems([])
       setArticles({})
       setSidebar(null)
+      latestEditionRef.current = null
+      selectedEditionIdRef.current = null
+      previousCoverageRef.current = {}
+      loadingCoverageRef.current.clear()
+      setEdition(null)
+      setEditionList([])
+      setSelectedEditionId(null)
+      setEditionGenerating(false)
+      setEditionLoading(false)
+      setAiEnabled(false)
+      setPreviousCoverageByKey({})
+      setLoadingCoverageKeys({})
+      setCoverageErrorsByKey({})
       setAuth((prev) => {
         const next =
           prev && prev.auth_enabled ? { ...prev, authenticated: false } : prev
@@ -672,6 +960,7 @@ export function useReaderStore(
     (nextScope: StreamScope, nextScopeId: number | null = null) => {
       setScopeState(nextScope)
       setScopeIdState(nextScopeId)
+      setFilterState(defaultFilterForScope(nextScope))
     },
     [],
   )
@@ -725,6 +1014,7 @@ export function useReaderStore(
       q: query || undefined,
     }
     const cacheKey = streamCacheKey(streamQuery)
+    const isFrontpage = scope === 'frontpage'
 
     if (isBrowserOffline()) {
       await hydrateFromLocalCorpus(streamQuery, { replaceItems: true })
@@ -750,9 +1040,10 @@ export function useReaderStore(
       setLoading(true)
     }
 
-    const [sidebarResult, streamResult] = await Promise.allSettled([
+    const [sidebarResult, streamResult, editionResult] = await Promise.allSettled([
       apiClient.getSidebar(),
-      apiClient.getStream(streamQuery),
+      isFrontpage ? Promise.resolve(null) : apiClient.getStream(streamQuery),
+      isFrontpage ? apiClient.getLatestEdition() : Promise.resolve(null),
     ])
     if (refreshGen !== refreshGenRef.current || gen !== sessionGenRef.current) {
       return
@@ -765,7 +1056,10 @@ export function useReaderStore(
       setSidebar(applyQueuedMutationsToSidebar(sidebarResult.value, queued))
       void offlineStore.saveSidebar(sidebarResult.value)
     }
-    if (streamResult.status === 'fulfilled') {
+    if (editionResult.status === 'fulfilled' && editionResult.value !== null) {
+      applyLatestEdition(editionResult.value)
+    }
+    if (streamResult.status === 'fulfilled' && streamResult.value !== null) {
       const reconciled = applyQueuedMutationsToItems(streamResult.value.items, queued)
       itemsRef.current = reconciled
       setItems(reconciled)
@@ -799,7 +1093,16 @@ export function useReaderStore(
       setError(describeError(failure, 'load the stream'))
     }
     setLoading(false)
-  }, [scope, scopeId, sort, filter, query, offlineStore, hydrateFromLocalCorpus])
+  }, [
+    scope,
+    scopeId,
+    sort,
+    filter,
+    query,
+    offlineStore,
+    hydrateFromLocalCorpus,
+    applyLatestEdition,
+  ])
 
   refreshRef.current = refresh
 
@@ -832,7 +1135,7 @@ export function useReaderStore(
 
   const loadMore = useCallback(async () => {
     const cursor = cursorRef.current
-    if (!cursor || !hasMore || loadingMoreRef.current) {
+    if (scope === 'frontpage' || !cursor || !hasMore || loadingMoreRef.current) {
       return
     }
     loadingMoreRef.current = true
@@ -1551,6 +1854,19 @@ export function useReaderStore(
     prefetchArticles,
     getCachedArticle,
     loadArticle,
+
+    edition,
+    editionList,
+    selectedEditionId,
+    editionLoading,
+    editionGenerating,
+    aiEnabled,
+    selectEdition,
+    refreshEdition,
+    previousCoverageByKey,
+    loadingCoverageKeys,
+    coverageErrorsByKey,
+    loadPreviousCoverage,
 
     toggleArticleRead,
     toggleClusterRead,
