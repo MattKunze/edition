@@ -8,10 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/feeds"
 	"github.com/obra/edition/internal/model"
 )
@@ -19,18 +16,18 @@ import (
 // FeedService manages feed subscriptions, site feed discovery, OPML
 // portability, and server health reporting.
 type FeedService struct {
-	pool       *pgxpool.Pool
+	db         *db.DB
 	discoverer model.FeedDiscoverer
 	poller     model.FeedPollerTrigger
 	opml       model.OPMLCodec
 	embedModel string
 }
 
-// NewFeedService builds a FeedService. discoverer, poller, and opml may be
+// NewFeedService builds a FeedService backed by d. discoverer, poller, and opml may be
 // nil; operations that need a missing collaborator report ErrInvalidInput.
-func NewFeedService(pool *pgxpool.Pool, discoverer model.FeedDiscoverer, poller model.FeedPollerTrigger, opml model.OPMLCodec) *FeedService {
+func NewFeedService(d *db.DB, discoverer model.FeedDiscoverer, poller model.FeedPollerTrigger, opml model.OPMLCodec) *FeedService {
 	return &FeedService{
-		pool:       pool,
+		db:         d,
 		discoverer: discoverer,
 		poller:     poller,
 		opml:       opml,
@@ -58,7 +55,7 @@ const feedSelect = `
 	FROM feeds f
 	LEFT JOIN categories c ON c.id = f.category_id`
 
-// rowScanner is satisfied by both pgx.Row and pgx.Rows.
+// rowScanner is satisfied by both *sql.Row and *sql.Rows.
 type rowScanner interface {
 	Scan(dest ...any) error
 }
@@ -71,7 +68,7 @@ func scanFeed(row rowScanner) (*model.Feed, error) {
 		&feed.SiteURL, &feed.Description,
 		&feed.CategoryID, &feed.CategoryName,
 		&feed.ETag, &feed.LastModified,
-		&feed.PollIntervalSec, &feed.NextPollAt, &feed.LastPolledAt,
+		&feed.PollIntervalSec, db.ScanNullTime(&feed.NextPollAt), db.ScanNullTime(&feed.LastPolledAt),
 		&feed.LastError, &feed.ErrorCount, &feed.Paused, &feed.FreshRSSID,
 		&feed.UnreadCount,
 	); err != nil {
@@ -82,7 +79,7 @@ func scanFeed(row rowScanner) (*model.Feed, error) {
 
 // ListFeeds returns every feed ordered by title (case-insensitive) and id.
 func (s *FeedService) ListFeeds(ctx context.Context) ([]model.Feed, error) {
-	rows, err := s.pool.Query(ctx, feedSelect+`
+	rows, err := s.db.Query(ctx, feedSelect+`
 		ORDER BY lower(f.title), f.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list feeds: %w", err)
@@ -105,9 +102,9 @@ func (s *FeedService) ListFeeds(ctx context.Context) ([]model.Feed, error) {
 
 // feedByID returns one full feed, or ErrNotFound when no row matches.
 func (s *FeedService) feedByID(ctx context.Context, id int64) (*model.Feed, error) {
-	feed, err := scanFeed(s.pool.QueryRow(ctx, feedSelect+` WHERE f.id = $1`, id))
+	feed, err := scanFeed(s.db.QueryRow(ctx, feedSelect+` WHERE f.id = ?`, id))
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, db.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("get feed %d: %w", id, err)
@@ -141,9 +138,9 @@ func (s *FeedService) CreateFeed(ctx context.Context, url string, title string, 
 	}
 
 	var id int64
-	if err := s.pool.QueryRow(ctx, `
+	if err := s.db.WriteQueryRow(ctx, `
 		INSERT INTO feeds (kind, url, title, category_id)
-		VALUES ('rss', $1, $2, $3)
+		VALUES ('rss', ?, ?, ?)
 		RETURNING id`, url, title, categoryID).Scan(&id); err != nil {
 		return nil, feedWriteError("create feed", err)
 	}
@@ -205,15 +202,15 @@ func (s *FeedService) UpdateFeed(ctx context.Context, id int64, patch FeedUpdate
 		pausedValue = *patch.Paused
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin feed update: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback() }()
 
 	var currentURL string
-	if err := tx.QueryRow(ctx, `SELECT url FROM feeds WHERE id = $1 FOR UPDATE`, id).Scan(&currentURL); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+	if err := tx.QueryRow(ctx, `SELECT url FROM feeds WHERE id = ?`, id).Scan(&currentURL); err != nil {
+		if errors.Is(err, db.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("lock feed %d: %w", id, err)
@@ -228,13 +225,13 @@ func (s *FeedService) UpdateFeed(ctx context.Context, id int64, patch FeedUpdate
 			var resolvedID int64
 			err := tx.QueryRow(ctx, `
 				SELECT id FROM categories
-				WHERE lower(name) = lower($1)
+				WHERE lower(name) = lower(?)
 				ORDER BY id
 				LIMIT 1`, newCategoryName).Scan(&resolvedID)
-			if errors.Is(err, pgx.ErrNoRows) {
-				err = tx.QueryRow(ctx, `
+			if errors.Is(err, db.ErrNoRows) {
+				err = tx.WriteQueryRow(ctx, `
 					INSERT INTO categories (name)
-					VALUES ($1)
+					VALUES (?)
 					ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
 					RETURNING id`, newCategoryName).Scan(&resolvedID)
 			}
@@ -248,31 +245,36 @@ func (s *FeedService) UpdateFeed(ctx context.Context, id int64, patch FeedUpdate
 	}
 
 	var updatedID int64
-	if err := tx.QueryRow(ctx, `
+	if err := tx.WriteQueryRow(ctx, `
 		UPDATE feeds SET
-			title = CASE WHEN $2 THEN $3 ELSE title END,
-			url = CASE WHEN $4 THEN $5 ELSE url END,
-			etag = CASE WHEN $4 THEN '' ELSE etag END,
-			last_modified = CASE WHEN $4 THEN '' ELSE last_modified END,
-			last_error = CASE WHEN $4 THEN '' ELSE last_error END,
-			error_count = CASE WHEN $4 THEN 0 ELSE error_count END,
-			next_poll_at = CASE WHEN $4 THEN now() ELSE next_poll_at END,
-			category_id = CASE WHEN $6::boolean THEN $7::bigint ELSE category_id END,
-			paused = CASE WHEN $8 THEN $9 ELSE paused END
-		WHERE id = $1
+			title = CASE WHEN ? THEN ? ELSE title END,
+			url = CASE WHEN ? THEN ? ELSE url END,
+			etag = CASE WHEN ? THEN '' ELSE etag END,
+			last_modified = CASE WHEN ? THEN '' ELSE last_modified END,
+			last_error = CASE WHEN ? THEN '' ELSE last_error END,
+			error_count = CASE WHEN ? THEN 0 ELSE error_count END,
+			next_poll_at = CASE WHEN ? THEN ? ELSE next_poll_at END,
+			category_id = CASE WHEN ? THEN ? ELSE category_id END,
+			paused = CASE WHEN ? THEN ? ELSE paused END
+		WHERE id = ?
 		RETURNING id`,
-		id,
 		titleSet, newTitle,
 		urlChanged, newURL,
+		urlChanged,
+		urlChanged,
+		urlChanged,
+		urlChanged,
+		urlChanged, db.Now(),
 		categorySet, newCategoryID,
-		pausedSet, pausedValue).Scan(&updatedID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		pausedSet, pausedValue,
+		id).Scan(&updatedID); err != nil {
+		if errors.Is(err, db.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, feedWriteError("update feed", err)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit feed update: %w", err)
 	}
 
@@ -301,11 +303,15 @@ func (s *FeedService) triggerBackgroundPoll(ctx context.Context, feedID int64) {
 
 // DeleteFeed removes a feed and, by cascade, its articles.
 func (s *FeedService) DeleteFeed(ctx context.Context, id int64) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM feeds WHERE id = $1`, id)
+	tag, err := s.db.Exec(ctx, `DELETE FROM feeds WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("delete feed %d: %w", id, err)
 	}
-	if tag.RowsAffected() == 0 {
+	n, err := tag.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("delete feed %d: %w", id, err)
+	}
+	if n == 0 {
 		return ErrNotFound
 	}
 	return nil
@@ -331,41 +337,41 @@ func (s *FeedService) ExportOPML(ctx context.Context, w io.Writer) error {
 // degrades Status but does not abort the report; a failed count query does.
 func (s *FeedService) GetHealth(ctx context.Context) (*model.HealthStatus, error) {
 	status := &model.HealthStatus{}
-	if err := s.pool.Ping(ctx); err == nil {
+	if err := s.db.Ping(ctx); err == nil {
 		status.DBOK = true
 		status.Status = "ok"
 	} else {
 		status.Status = "degraded"
 	}
 
-	if err := s.pool.QueryRow(ctx,
+	if err := s.db.QueryRow(ctx,
 		`SELECT count(*) FROM jobs WHERE status = 'pending'`).Scan(&status.PendingJobs); err != nil {
 		return nil, fmt.Errorf("count pending jobs: %w", err)
 	}
-	if err := s.pool.QueryRow(ctx,
+	if err := s.db.QueryRow(ctx,
 		`SELECT count(*) FROM feeds`).Scan(&status.FeedCount); err != nil {
 		return nil, fmt.Errorf("count feeds: %w", err)
 	}
-	if err := s.pool.QueryRow(ctx,
+	if err := s.db.QueryRow(ctx,
 		`SELECT count(*) FROM articles`).Scan(&status.ArticleCount); err != nil {
 		return nil, fmt.Errorf("count articles: %w", err)
 	}
 	if s.embedModel != "" {
-		if err := s.pool.QueryRow(ctx,
-			`SELECT count(*) FROM article_embeddings WHERE model = $1`,
+		if err := s.db.QueryRow(ctx,
+			`SELECT count(*) FROM article_embeddings WHERE model = ?`,
 			s.embedModel).Scan(&status.EmbeddedArticleCount); err != nil {
 			return nil, fmt.Errorf("count embedded articles for model %q: %w", s.embedModel, err)
 		}
 	} else {
-		if err := s.pool.QueryRow(ctx,
+		if err := s.db.QueryRow(ctx,
 			`SELECT count(DISTINCT article_id) FROM article_embeddings`).Scan(&status.EmbeddedArticleCount); err != nil {
 			return nil, fmt.Errorf("count embedded articles: %w", err)
 		}
 	}
 
 	var lastClusterRun *time.Time
-	if err := s.pool.QueryRow(ctx,
-		`SELECT max(updated_at) FROM story_clusters`).Scan(&lastClusterRun); err != nil {
+	if err := s.db.QueryRow(ctx,
+		`SELECT max(updated_at) FROM story_clusters`).Scan(db.ScanNullTime(&lastClusterRun)); err != nil {
 		return nil, fmt.Errorf("read last cluster run: %w", err)
 	}
 	status.LastClusterRun = lastClusterRun
@@ -373,18 +379,15 @@ func (s *FeedService) GetHealth(ctx context.Context) (*model.HealthStatus, error
 	return status, nil
 }
 
-// feedWriteError maps Postgres constraint violations to the service
+// feedWriteError maps SQLite constraint violations to the service
 // sentinels callers expect: a duplicate feed URL is a conflict, and an
 // unknown category id is invalid input.
 func feedWriteError(op string, err error) error {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		switch pgErr.Code {
-		case "23505":
-			return ErrConflict
-		case "23503":
-			return ErrInvalidInput
-		}
+	if db.IsUniqueViolation(err) {
+		return ErrConflict
+	}
+	if db.IsForeignKeyViolation(err) {
+		return ErrInvalidInput
 	}
 	return fmt.Errorf("%s: %w", op, err)
 }

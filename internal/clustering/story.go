@@ -6,15 +6,14 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/feeds"
 	"github.com/obra/edition/internal/model"
-	"github.com/pgvector/pgvector-go"
 )
 
 const (
@@ -38,7 +37,7 @@ type StoryConfig struct {
 
 // StoryClusterer attaches newly embedded articles to tight story clusters.
 type StoryClusterer struct {
-	pool     *pgxpool.Pool
+	db       *db.DB
 	decider  model.Decider
 	enqueuer model.JobEnqueuer
 	cfg      StoryConfig
@@ -46,7 +45,7 @@ type StoryClusterer struct {
 
 // NewStoryClusterer returns a clusterer with defaults applied to zero config
 // values.
-func NewStoryClusterer(pool *pgxpool.Pool, decider model.Decider, enqueuer model.JobEnqueuer, cfg StoryConfig) *StoryClusterer {
+func NewStoryClusterer(d *db.DB, decider model.Decider, enqueuer model.JobEnqueuer, cfg StoryConfig) *StoryClusterer {
 	if cfg.SimThreshold == 0 {
 		cfg.SimThreshold = storyDefaultSimThreshold
 	}
@@ -57,7 +56,7 @@ func NewStoryClusterer(pool *pgxpool.Pool, decider model.Decider, enqueuer model
 		cfg.WindowHours = storyDefaultWindowHours
 	}
 	return &StoryClusterer{
-		pool:     pool,
+		db:       d,
 		decider:  decider,
 		enqueuer: enqueuer,
 		cfg:      cfg,
@@ -96,13 +95,13 @@ type storyCandidate struct {
 // standalone.
 func (c *StoryClusterer) ClusterArticle(ctx context.Context, articleID int64) (int64, error) {
 	var existingClusterID int64
-	err := c.pool.QueryRow(ctx,
-		`SELECT cluster_id FROM story_cluster_articles WHERE article_id = $1`,
+	err := c.db.QueryRow(ctx,
+		`SELECT cluster_id FROM story_cluster_articles WHERE article_id = ?`,
 		articleID).Scan(&existingClusterID)
 	if err == nil {
 		return existingClusterID, nil
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if !errors.Is(err, db.ErrNoRows) {
 		return 0, fmt.Errorf("look up cluster for article %d: %w", articleID, err)
 	}
 
@@ -181,21 +180,21 @@ func (c *StoryClusterer) ClusterArticle(ctx context.Context, articleID int64) (i
 
 func (c *StoryClusterer) loadArticle(ctx context.Context, articleID int64) (storyEmbeddedArticle, error) {
 	article := storyEmbeddedArticle{id: articleID}
-	err := c.pool.QueryRow(ctx, `
+	err := c.db.QueryRow(ctx, `
 		SELECT feed_id, title, url, COALESCE(canonical_url, ''), linked_urls,
 			COALESCE(content_text, ''), COALESCE(extracted_text, ''), published_at
 		FROM articles
-		WHERE id = $1`, articleID).Scan(
+		WHERE id = ?`, articleID).Scan(
 		&article.feedID,
 		&article.title,
 		&article.url,
 		&article.canonicalURL,
-		&article.linkedURLs,
+		db.ScanStringSlice(&article.linkedURLs),
 		&article.contentText,
 		&article.extractedText,
-		&article.publishedAt,
+		db.ScanTime(&article.publishedAt),
 	)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, db.ErrNoRows) {
 		return article, fmt.Errorf("article %d not found", articleID)
 	}
 	if err != nil {
@@ -204,31 +203,35 @@ func (c *StoryClusterer) loadArticle(ctx context.Context, articleID int64) (stor
 
 	var (
 		dims int
-		vec  pgvector.Vector
+		blob []byte
 	)
 	if c.cfg.EmbedModel != "" {
 		article.embeddingModel = c.cfg.EmbedModel
-		err = c.pool.QueryRow(ctx, `
+		err = c.db.QueryRow(ctx, `
 			SELECT dims, embedding
 			FROM article_embeddings
-			WHERE article_id = $1 AND model = $2`,
-			articleID, article.embeddingModel).Scan(&dims, &vec)
+			WHERE article_id = ? AND model = ?`,
+			articleID, article.embeddingModel).Scan(&dims, &blob)
 	} else {
-		err = c.pool.QueryRow(ctx, `
+		err = c.db.QueryRow(ctx, `
 			SELECT model, dims, embedding
 			FROM article_embeddings
-			WHERE article_id = $1
+			WHERE article_id = ?
 			ORDER BY created_at DESC
-			LIMIT 1`, articleID).Scan(&article.embeddingModel, &dims, &vec)
+			LIMIT 1`, articleID).Scan(&article.embeddingModel, &dims, &blob)
 	}
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, db.ErrNoRows) {
 		return article, fmt.Errorf("article %d has no embedding for model %q", articleID, article.embeddingModel)
 	}
 	if err != nil {
 		return article, fmt.Errorf("load embedding for article %d: %w", articleID, err)
 	}
+	vector, err := db.DecodeVector(blob)
+	if err != nil {
+		return article, fmt.Errorf("decode embedding for article %d: %w", articleID, err)
+	}
 	article.dims = dims
-	article.vector = vec.Slice()
+	article.vector = vector
 	return article, nil
 }
 
@@ -238,28 +241,42 @@ func (c *StoryClusterer) linkCandidates(ctx context.Context, article storyEmbedd
 	if canonical == "" && len(linked) == 0 {
 		return nil, nil
 	}
-	rows, err := c.pool.Query(ctx, `
+	rows, err := c.db.Query(ctx, `
 		SELECT a.id, a.title, a.published_at, a.url, a.feed_id,
 			COALESCE(a.content_text, ''), COALESCE(a.extracted_text, ''),
 			COALESCE(f.url, ''),
 			COALESCE(sc.headline, ''), COALESCE(sca.cluster_id, 0),
-			COALESCE(e.embedding::text, '')
+			e.embedding
 		FROM articles a
 		JOIN feeds f ON f.id = a.feed_id
 		LEFT JOIN story_cluster_articles sca ON sca.article_id = a.id
 		LEFT JOIN story_clusters sc ON sc.id = sca.cluster_id
 		LEFT JOIN article_embeddings e
-			ON e.article_id = a.id AND e.model = $6 AND e.dims = $7
-		WHERE a.id <> $1
-			AND a.published_at >= $2 AND a.published_at <= $3
+			ON e.article_id = a.id AND e.model = ? AND e.dims = ?
+		WHERE a.id <> ?
+			AND a.published_at >= ? AND a.published_at <= ?
 			AND (
-				($4 <> '' AND (a.canonical_url = $4 OR a.linked_urls @> ARRAY[$4::text]))
-				OR (cardinality($5::text[]) > 0 AND (a.canonical_url = ANY($5::text[]) OR a.linked_urls && $5::text[]))
+				(? <> '' AND (a.canonical_url = ? OR EXISTS (
+					SELECT 1 FROM article_links al
+					WHERE al.article_id = a.id AND al.url = ?
+				)))
+				OR (
+					a.canonical_url IN (SELECT value FROM json_each(?))
+					OR EXISTS (
+						SELECT 1 FROM article_links al
+						WHERE al.article_id = a.id
+							AND al.url IN (SELECT value FROM json_each(?))
+					)
+				)
 			)
 		ORDER BY a.published_at DESC, a.id ASC
 		LIMIT 6`,
-		article.id, windowStart, windowEnd, canonical, linked,
-		article.embeddingModel, article.dims)
+		article.embeddingModel, article.dims,
+		article.id,
+		db.FormatTime(windowStart), db.FormatTime(windowEnd),
+		canonical, canonical, canonical,
+		db.JSONStrings(linked), db.JSONStrings(linked),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("load link candidates for article %d: %w", article.id, err)
 	}
@@ -278,12 +295,12 @@ func (c *StoryClusterer) linkCandidates(ctx context.Context, article storyEmbedd
 			feedURL       string
 			headline      string
 			clusterID     int64
-			embeddingText string
+			embeddingBlob []byte
 		)
 		if err := rows.Scan(
-			&articleID, &title, &publishedAt, &articleURL, &feedID,
+			&articleID, &title, db.ScanTime(&publishedAt), &articleURL, &feedID,
 			&contentText, &extractedText, &feedURL, &headline, &clusterID,
-			&embeddingText,
+			&embeddingBlob,
 		); err != nil {
 			return nil, fmt.Errorf("scan link candidate for article %d: %w", article.id, err)
 		}
@@ -293,7 +310,7 @@ func (c *StoryClusterer) linkCandidates(ctx context.Context, article storyEmbedd
 			feedURL:     feedURL,
 			feedID:      feedID,
 			publishedAt: publishedAt,
-			vector:      storyParseVector(embeddingText),
+			vector:      storyDecodeVector(embeddingBlob),
 		}
 		if clusterID != 0 {
 			candidate.kind = "cluster"
@@ -314,138 +331,265 @@ func (c *StoryClusterer) linkCandidates(ctx context.Context, article storyEmbedd
 }
 
 func (c *StoryClusterer) vectorClusterCandidates(ctx context.Context, article storyEmbeddedArticle, windowStart, windowEnd time.Time) ([]storyCandidate, error) {
-	expr, param := storyVectorComparison("sc.centroid", article.dims, article.vector)
-	query := fmt.Sprintf(`
+	rows, err := c.db.Query(ctx, `
+		SELECT id, centroid
+		FROM story_clusters
+		WHERE embedding_model = ?
+			AND centroid_dims = ?
+			AND centroid IS NOT NULL
+			AND last_published_at >= ? AND last_published_at <= ?`,
+		article.embeddingModel, article.dims,
+		db.FormatTime(windowStart), db.FormatTime(windowEnd),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load vector cluster candidates for article %d: %w", article.id, err)
+	}
+
+	type matchedCluster struct {
+		id  int64
+		sim float64
+	}
+	var matched []matchedCluster
+	for rows.Next() {
+		var (
+			clusterID int64
+			blob      []byte
+		)
+		if err := rows.Scan(&clusterID, &blob); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan vector cluster candidate for article %d: %w", article.id, err)
+		}
+		centroid, err := db.DecodeVector(blob)
+		if err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("decode centroid for cluster %d: %w", clusterID, err)
+		}
+		sim := db.CosineSimilarity(article.vector, centroid)
+		if sim < float64(c.cfg.SimThreshold) {
+			continue
+		}
+		matched = append(matched, matchedCluster{id: clusterID, sim: sim})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("read vector cluster candidates for article %d: %w", article.id, err)
+	}
+	rows.Close()
+
+	sort.Slice(matched, func(i, j int) bool {
+		if matched[i].sim != matched[j].sim {
+			return matched[i].sim > matched[j].sim
+		}
+		return matched[i].id < matched[j].id
+	})
+	if len(matched) > storyVectorLimit {
+		matched = matched[:storyVectorLimit]
+	}
+	if len(matched) == 0 {
+		return nil, nil
+	}
+
+	clusterIDs := make([]int64, len(matched))
+	for i, cluster := range matched {
+		clusterIDs[i] = cluster.id
+	}
+
+	type clusterMember struct {
+		headline      string
+		title         string
+		articleURL    string
+		feedID        int64
+		publishedAt   time.Time
+		contentText   string
+		extractedText string
+		feedURL       string
+	}
+	memberRows, err := c.db.Query(ctx, `
 		SELECT sc.id, sc.headline,
 			COALESCE(a.title, ''), COALESCE(a.url, ''),
 			COALESCE(a.feed_id, 0), COALESCE(a.published_at, sc.last_published_at),
 			COALESCE(a.content_text, ''), COALESCE(a.extracted_text, ''),
 			COALESCE(f.url, '')
 		FROM story_clusters sc
-		LEFT JOIN LATERAL (
-			SELECT m.id, m.title, m.url, m.feed_id, m.published_at,
-				m.content_text, m.extracted_text
+		LEFT JOIN articles a ON a.id = (
+			SELECT sca.article_id
 			FROM story_cluster_articles sca
 			JOIN articles m ON m.id = sca.article_id
 			WHERE sca.cluster_id = sc.id
 			ORDER BY m.published_at DESC, m.id DESC
 			LIMIT 1
-		) a ON true
-		LEFT JOIN feeds f ON f.id = a.feed_id
-		WHERE sc.embedding_model = $2
-			AND sc.centroid_dims = $3
-			AND sc.centroid IS NOT NULL
-			AND sc.last_published_at >= $4 AND sc.last_published_at <= $5
-			AND 1 - (%s <=> $1) >= $6
-		ORDER BY %s <=> $1
-		LIMIT %d`, expr, expr, storyVectorLimit)
-
-	rows, err := c.pool.Query(ctx, query, param, article.embeddingModel, article.dims,
-		windowStart, windowEnd, float64(c.cfg.SimThreshold))
-	if err != nil {
-		return nil, fmt.Errorf("load vector cluster candidates for article %d: %w", article.id, err)
-	}
-	defer rows.Close()
-
-	var candidates []storyCandidate
-	for rows.Next() {
-		var (
-			clusterID     int64
-			headline      string
-			title         string
-			articleURL    string
-			feedID        int64
-			publishedAt   time.Time
-			contentText   string
-			extractedText string
-			feedURL       string
 		)
-		if err := rows.Scan(
-			&clusterID, &headline,
-			&title, &articleURL,
-			&feedID, &publishedAt,
-			&contentText, &extractedText,
-			&feedURL,
+		LEFT JOIN feeds f ON f.id = a.feed_id
+		WHERE sc.id IN (SELECT value FROM json_each(?))`,
+		db.JSONInt64s(clusterIDs),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load vector cluster members for article %d: %w", article.id, err)
+	}
+	defer memberRows.Close()
+
+	members := make(map[int64]clusterMember, len(matched))
+	for memberRows.Next() {
+		var (
+			clusterID int64
+			member    clusterMember
+		)
+		if err := memberRows.Scan(
+			&clusterID, &member.headline,
+			&member.title, &member.articleURL,
+			&member.feedID, db.ScanTime(&member.publishedAt),
+			&member.contentText, &member.extractedText,
+			&member.feedURL,
 		); err != nil {
-			return nil, fmt.Errorf("scan vector cluster candidate for article %d: %w", article.id, err)
+			return nil, fmt.Errorf("scan vector cluster member for article %d: %w", article.id, err)
+		}
+		members[clusterID] = member
+	}
+	if err := memberRows.Err(); err != nil {
+		return nil, fmt.Errorf("read vector cluster members for article %d: %w", article.id, err)
+	}
+
+	candidates := make([]storyCandidate, 0, len(matched))
+	for _, cluster := range matched {
+		member, ok := members[cluster.id]
+		if !ok {
+			continue
 		}
 		candidates = append(candidates, storyCandidate{
 			kind:        "cluster",
-			id:          clusterID,
-			title:       headline,
-			excerpt:     storyExcerpt(contentText, extractedText, storyCandidateExcerptRunes),
-			url:         articleURL,
-			feedURL:     feedURL,
-			feedID:      feedID,
-			publishedAt: publishedAt,
+			id:          cluster.id,
+			title:       member.headline,
+			excerpt:     storyExcerpt(member.contentText, member.extractedText, storyCandidateExcerptRunes),
+			url:         member.articleURL,
+			feedURL:     member.feedURL,
+			feedID:      member.feedID,
+			publishedAt: member.publishedAt,
 		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read vector cluster candidates for article %d: %w", article.id, err)
 	}
 	return candidates, nil
 }
 
 func (c *StoryClusterer) vectorArticleCandidates(ctx context.Context, article storyEmbeddedArticle, windowStart, windowEnd time.Time) ([]storyCandidate, error) {
-	expr, param := storyVectorComparison("e.embedding", article.dims, article.vector)
-	query := fmt.Sprintf(`
+	excludeIDs := map[int64]struct{}{article.id: {}}
+	clusteredRows, err := c.db.Query(ctx, `
+		SELECT sca.article_id
+		FROM story_cluster_articles sca
+		JOIN articles a ON a.id = sca.article_id
+		WHERE a.published_at >= ? AND a.published_at <= ?`,
+		db.FormatTime(windowStart), db.FormatTime(windowEnd),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("load clustered article ids for article %d: %w", article.id, err)
+	}
+	for clusteredRows.Next() {
+		var clusteredID int64
+		if err := clusteredRows.Scan(&clusteredID); err != nil {
+			clusteredRows.Close()
+			return nil, fmt.Errorf("scan clustered article id for article %d: %w", article.id, err)
+		}
+		excludeIDs[clusteredID] = struct{}{}
+	}
+	if err := clusteredRows.Err(); err != nil {
+		clusteredRows.Close()
+		return nil, fmt.Errorf("read clustered article ids for article %d: %w", article.id, err)
+	}
+	clusteredRows.Close()
+
+	matches, err := c.db.Vectors().SearchArticles(ctx, db.VectorSearchQuery{
+		Model:            article.embeddingModel,
+		Query:            article.vector,
+		Limit:            storyVectorLimit,
+		HasMinSimilarity: true,
+		MinSimilarity:    float64(c.cfg.SimThreshold),
+		PublishedAfter:   &windowStart,
+		PublishedBefore:  &windowEnd,
+		ExcludeIDs:       excludeIDs,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("search vector article candidates for article %d: %w", article.id, err)
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+
+	matchIDs := make([]int64, len(matches))
+	for i, match := range matches {
+		matchIDs[i] = match.ArticleID
+	}
+
+	// NOT EXISTS repeats the vector-filter exclusion as defense in depth, and
+	// the published_at bounds keep the details consistent with the search even
+	// if a row's timestamp changed after the index was built.
+	rows, err := c.db.Query(ctx, `
 		SELECT a.id, a.title, a.url, a.feed_id, a.published_at,
 			COALESCE(a.content_text, ''), COALESCE(a.extracted_text, ''),
-			COALESCE(f.url, ''),
-			COALESCE(e.embedding::text, '')
-		FROM article_embeddings e
-		JOIN articles a ON a.id = e.article_id
+			COALESCE(f.url, ''), e.embedding
+		FROM articles a
 		JOIN feeds f ON f.id = a.feed_id
-		WHERE e.model = $2 AND e.dims = $3
-			AND a.id <> $4
-			AND a.published_at >= $5 AND a.published_at <= $6
+		JOIN article_embeddings e ON e.article_id = a.id AND e.model = ?
+		WHERE a.id IN (SELECT value FROM json_each(?))
+			AND a.published_at >= ? AND a.published_at <= ?
 			AND NOT EXISTS (
 				SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id
-			)
-			AND 1 - (%s <=> $1) >= $7
-		ORDER BY %s <=> $1
-		LIMIT %d`, expr, expr, storyVectorLimit)
-
-	rows, err := c.pool.Query(ctx, query, param, article.embeddingModel, article.dims,
-		article.id, windowStart, windowEnd, float64(c.cfg.SimThreshold))
+			)`,
+		article.embeddingModel, db.JSONInt64s(matchIDs),
+		db.FormatTime(windowStart), db.FormatTime(windowEnd),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("load vector article candidates for article %d: %w", article.id, err)
 	}
 	defer rows.Close()
 
-	var candidates []storyCandidate
+	type articleDetails struct {
+		title         string
+		articleURL    string
+		feedID        int64
+		publishedAt   time.Time
+		contentText   string
+		extractedText string
+		feedURL       string
+		embeddingBlob []byte
+	}
+	details := make(map[int64]articleDetails, len(matches))
 	for rows.Next() {
 		var (
-			articleID     int64
-			title         string
-			articleURL    string
-			feedID        int64
-			publishedAt   time.Time
-			contentText   string
-			extractedText string
-			feedURL       string
-			embeddingText string
+			articleID int64
+			detail    articleDetails
 		)
 		if err := rows.Scan(
-			&articleID, &title, &articleURL, &feedID, &publishedAt,
-			&contentText, &extractedText, &feedURL, &embeddingText,
+			&articleID, &detail.title, &detail.articleURL, &detail.feedID,
+			db.ScanTime(&detail.publishedAt),
+			&detail.contentText, &detail.extractedText, &detail.feedURL,
+			&detail.embeddingBlob,
 		); err != nil {
 			return nil, fmt.Errorf("scan vector article candidate for article %d: %w", article.id, err)
 		}
-		candidates = append(candidates, storyCandidate{
-			kind:        "article",
-			id:          articleID,
-			title:       title,
-			excerpt:     storyExcerpt(contentText, extractedText, storyCandidateExcerptRunes),
-			url:         articleURL,
-			feedURL:     feedURL,
-			feedID:      feedID,
-			publishedAt: publishedAt,
-			vector:      storyParseVector(embeddingText),
-		})
+		details[articleID] = detail
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read vector article candidates for article %d: %w", article.id, err)
+	}
+
+	candidates := make([]storyCandidate, 0, len(matches))
+	for _, match := range matches {
+		detail, ok := details[match.ArticleID]
+		if !ok {
+			continue
+		}
+		candidates = append(candidates, storyCandidate{
+			kind:        "article",
+			id:          match.ArticleID,
+			title:       detail.title,
+			excerpt:     storyExcerpt(detail.contentText, detail.extractedText, storyCandidateExcerptRunes),
+			url:         detail.articleURL,
+			feedURL:     detail.feedURL,
+			feedID:      detail.feedID,
+			publishedAt: detail.publishedAt,
+			vector:      storyDecodeVector(detail.embeddingBlob),
+		})
+		if len(candidates) >= storyVectorLimit {
+			break
+		}
 	}
 	return candidates, nil
 }
@@ -568,23 +712,22 @@ func storyExcerpt(contentText, extractedText string, limit int) string {
 }
 
 func (c *StoryClusterer) attachToCluster(ctx context.Context, candidate storyCandidate, article storyEmbeddedArticle, score float64) (int64, int, int, error) {
-	tx, err := c.pool.Begin(ctx)
+	tx, err := c.db.Begin(ctx)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("begin cluster attach: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback() }()
 
 	var (
 		articleCount         int
 		overviewArticleCount int
-		centroidText         string
+		centroidBlob         []byte
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT article_count, overview_article_count, COALESCE(centroid::text, '')
+		SELECT article_count, overview_article_count, centroid
 		FROM story_clusters
-		WHERE id = $1
-		FOR UPDATE`, candidate.id).Scan(&articleCount, &overviewArticleCount, &centroidText)
-	if errors.Is(err, pgx.ErrNoRows) {
+		WHERE id = ?`, candidate.id).Scan(&articleCount, &overviewArticleCount, &centroidBlob)
+	if errors.Is(err, db.ErrNoRows) {
 		return 0, 0, 0, fmt.Errorf("cluster %d no longer exists", candidate.id)
 	}
 	if err != nil {
@@ -593,18 +736,18 @@ func (c *StoryClusterer) attachToCluster(ctx context.Context, candidate storyCan
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO story_cluster_articles (cluster_id, article_id, match_score)
-		VALUES ($1, $2, $3)`,
+		VALUES (?, ?, ?)`,
 		candidate.id, article.id, score); err != nil {
 		return 0, 0, 0, fmt.Errorf("attach article %d to cluster %d: %w", article.id, candidate.id, err)
 	}
 
-	newCentroid := storyMergedCentroid(storyParseVector(centroidText), articleCount, article.vector)
+	newCentroid := storyMergedCentroid(storyDecodeVector(centroidBlob), articleCount, article.vector)
 	var (
 		updatedCount    int
 		updatedOverview int
 	)
 	err = tx.QueryRow(ctx, `
-		UPDATE story_clusters sc
+		UPDATE story_clusters AS sc
 		SET article_count = sc.article_count + 1,
 			distinct_feed_count = (
 				SELECT count(DISTINCT a.feed_id)
@@ -624,26 +767,26 @@ func (c *StoryClusterer) attachToCluster(ctx context.Context, candidate storyCan
 				JOIN articles a ON a.id = sca.article_id
 				WHERE sca.cluster_id = sc.id
 			),
-			centroid = $2,
-			updated_at = now()
-		WHERE sc.id = $1
+			centroid = ?,
+			updated_at = ?
+		WHERE sc.id = ?
 		RETURNING article_count, overview_article_count`,
-		candidate.id, storyVectorParam(newCentroid)).Scan(&updatedCount, &updatedOverview)
+		db.EncodeVector(newCentroid), db.Now(), candidate.id).Scan(&updatedCount, &updatedOverview)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("update cluster %d: %w", candidate.id, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return 0, 0, 0, fmt.Errorf("commit cluster attach: %w", err)
 	}
 	return candidate.id, updatedCount, updatedOverview, nil
 }
 
 func (c *StoryClusterer) createCluster(ctx context.Context, candidate storyCandidate, article storyEmbeddedArticle, score float64) (int64, int, int, error) {
-	tx, err := c.pool.Begin(ctx)
+	tx, err := c.db.Begin(ctx)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("begin cluster creation: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback() }()
 
 	headline := article.title
 	firstPublished := article.publishedAt
@@ -670,56 +813,40 @@ func (c *StoryClusterer) createCluster(ctx context.Context, candidate storyCandi
 			headline, embedding_model, centroid_dims, centroid,
 			first_published_at, last_published_at, article_count,
 			distinct_feed_count, overview_article_count
-		) VALUES ($1, $2, $3, $4, $5, $6, 2, $7, 0)
+		) VALUES (?, ?, ?, ?, ?, ?, 2, ?, 0)
 		RETURNING id`,
-		headline, article.embeddingModel, article.dims, storyVectorParam(centroid),
-		firstPublished, lastPublished, distinctFeeds).Scan(&clusterID)
+		headline, article.embeddingModel, article.dims, db.EncodeVector(centroid),
+		db.FormatTime(firstPublished), db.FormatTime(lastPublished), distinctFeeds).Scan(&clusterID)
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("create cluster for article %d: %w", article.id, err)
 	}
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO story_cluster_articles (cluster_id, article_id, match_score)
-		VALUES ($1, $2, 1.0), ($1, $3, $4)`,
-		clusterID, candidate.id, article.id, score); err != nil {
+		VALUES (?, ?, 1.0)`,
+		clusterID, candidate.id); err != nil {
 		return 0, 0, 0, fmt.Errorf("attach pair to cluster %d: %w", clusterID, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO story_cluster_articles (cluster_id, article_id, match_score)
+		VALUES (?, ?, ?)`,
+		clusterID, article.id, score); err != nil {
+		return 0, 0, 0, fmt.Errorf("attach pair to cluster %d: %w", clusterID, err)
+	}
+	if err := tx.Commit(); err != nil {
 		return 0, 0, 0, fmt.Errorf("commit cluster creation: %w", err)
 	}
 	return clusterID, 2, 0, nil
 }
 
-func storyVectorComparison(column string, dims int, vec []float32) (string, any) {
-	switch dims {
-	case 768:
-		return column + "::vector(768)", pgvector.NewVector(vec)
-	case 1024:
-		return column + "::vector(1024)", pgvector.NewVector(vec)
-	case 3584:
-		return column + "::halfvec(3584)", pgvector.NewHalfVector(vec)
-	default:
-		return column, pgvector.NewVector(vec)
-	}
-}
-
-func storyVectorParam(vec []float32) any {
-	if len(vec) == 0 {
+// storyDecodeVector decodes a little-endian float32 BLOB, treating a malformed
+// value as absent so one bad row cannot break candidate recall.
+func storyDecodeVector(blob []byte) []float32 {
+	vector, err := db.DecodeVector(blob)
+	if err != nil {
 		return nil
 	}
-	return pgvector.NewVector(vec)
-}
-
-func storyParseVector(text string) []float32 {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
-	}
-	var vec pgvector.Vector
-	if err := vec.Parse(text); err != nil {
-		return nil
-	}
-	return vec.Slice()
+	return vector
 }
 
 func storyPairCentroid(first, second []float32) []float32 {

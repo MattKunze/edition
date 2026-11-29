@@ -12,11 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/microcosm-cc/bluemonday"
 	"github.com/yuin/goldmark"
 
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 )
 
@@ -60,7 +59,7 @@ const editionActiveTopicExistsSQL = `EXISTS (
 // briefs, filtering every cited article against the exact inputs supplied to
 // the language model.
 type EditionGenerator struct {
-	pool         *pgxpool.Pool
+	db           *db.DB
 	llm          model.TextGenerator
 	modelName    string
 	timezone     string
@@ -70,7 +69,7 @@ type EditionGenerator struct {
 // NewEditionGenerator returns a generator. A nil sanitizer installs the same
 // UGC allowlist policy as OverviewGenerator, with target="_blank" on fully
 // qualified links. An empty timezone falls back to UTC.
-func NewEditionGenerator(pool *pgxpool.Pool, llm model.TextGenerator, modelName, timezone string, sanitizeHTML func(string) string) *EditionGenerator {
+func NewEditionGenerator(d *db.DB, llm model.TextGenerator, modelName, timezone string, sanitizeHTML func(string) string) *EditionGenerator {
 	if sanitizeHTML == nil {
 		policy := bluemonday.UGCPolicy()
 		policy.AddTargetBlankToFullyQualifiedLinks(true)
@@ -80,7 +79,7 @@ func NewEditionGenerator(pool *pgxpool.Pool, llm model.TextGenerator, modelName,
 		timezone = "UTC"
 	}
 	return &EditionGenerator{
-		pool:         pool,
+		db:           d,
 		llm:          llm,
 		modelName:    modelName,
 		timezone:     timezone,
@@ -206,15 +205,16 @@ func (g *EditionGenerator) HasNewArticlesSinceLatest(ctx context.Context) (bool,
 
 	var hasNew bool
 	if !found {
-		err = g.pool.QueryRow(ctx, `
+		cutoff := time.Now().UTC().Add(-48 * time.Hour)
+		err = g.db.QueryRow(ctx, `
 			SELECT EXISTS (
-				SELECT 1 FROM articles WHERE published_at >= now() - interval '48 hours'
-			) AND `+editionActiveTopicExistsSQL).Scan(&hasNew)
+				SELECT 1 FROM articles WHERE published_at >= ?
+			) AND `+editionActiveTopicExistsSQL, db.FormatTime(cutoff)).Scan(&hasNew)
 	} else {
-		err = g.pool.QueryRow(ctx, `
+		err = g.db.QueryRow(ctx, `
 			SELECT EXISTS (
-				SELECT 1 FROM articles WHERE published_at > $1
-			) AND `+editionActiveTopicExistsSQL, latest).Scan(&hasNew)
+				SELECT 1 FROM articles WHERE published_at > ?
+			) AND `+editionActiveTopicExistsSQL, db.FormatTime(latest)).Scan(&hasNew)
 	}
 	if err != nil {
 		return false, fmt.Errorf("check for new articles since the latest edition: %w", err)
@@ -224,13 +224,13 @@ func (g *EditionGenerator) HasNewArticlesSinceLatest(ctx context.Context) (bool,
 
 func (g *EditionGenerator) latestEditionPeriodEnd(ctx context.Context) (time.Time, bool, error) {
 	var periodEnd time.Time
-	err := g.pool.QueryRow(ctx, `
+	err := g.db.QueryRow(ctx, `
 		SELECT period_end
 		FROM editions
 		WHERE cadence = 'edition'
 		ORDER BY period_end DESC, id DESC
-		LIMIT 1`).Scan(&periodEnd)
-	if errors.Is(err, pgx.ErrNoRows) {
+		LIMIT 1`).Scan(db.ScanTime(&periodEnd))
+	if errors.Is(err, db.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
 	if err != nil {
@@ -264,17 +264,17 @@ func (g *EditionGenerator) editionWindow(ctx context.Context, now time.Time) (ti
 // loadEditionTopics loads active, non-dimmed topics and orders them exactly
 // like the sidebar: SortScore DESC, lower(name), id.
 func (g *EditionGenerator) loadEditionTopics(ctx context.Context) ([]editionTopic, error) {
-	rows, err := g.pool.Query(ctx, `
+	rows, err := g.db.Query(ctx, `
 		SELECT t.id, t.slug, t.name, t.source, t.description, t.prompt,
-			COALESCE(f.value, 0)::int,
+			COALESCE(f.value, 0),
 			((
-				SELECT count(*)::int
+				SELECT count(*)
 				FROM story_clusters sc
 				WHERE EXISTS (
 					SELECT 1
 					FROM story_cluster_articles sca
 					JOIN articles a ON a.id = sca.article_id
-					WHERE sca.cluster_id = sc.id AND NOT a.is_read
+					WHERE sca.cluster_id = sc.id AND a.is_read = 0
 				)
 				AND EXISTS (
 					SELECT 1
@@ -283,9 +283,9 @@ func (g *EditionGenerator) loadEditionTopics(ctx context.Context) ([]editionTopi
 					WHERE sca.cluster_id = sc.id AND at.topic_id = t.id
 				)
 			) + (
-				SELECT count(*)::int
+				SELECT count(*)
 				FROM articles a
-				WHERE NOT a.is_read
+				WHERE a.is_read = 0
 					AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id)
 					AND EXISTS (SELECT 1 FROM article_topics at WHERE at.article_id = a.id AND at.topic_id = t.id)
 			)) AS unread_count
@@ -360,20 +360,20 @@ func (g *EditionGenerator) loadTopicStoriesInWindow(ctx context.Context, topicID
 		Feedback      int
 	}
 
-	clusterRows, err := g.pool.Query(ctx, `
+	clusterRows, err := g.db.Query(ctx, `
 		SELECT sc.id, sc.headline, sc.last_published_at, COALESCE(sc.overview_md, ''),
-			sc.distinct_feed_count, COALESCE(cf.value, 0)::int
+			sc.distinct_feed_count, COALESCE(cf.value, 0)
 		FROM story_clusters sc
 		LEFT JOIN feedback cf ON cf.target_type = 'cluster' AND cf.target_id = sc.id
-		WHERE sc.last_published_at >= $1 AND sc.last_published_at < $2
+		WHERE sc.last_published_at >= ? AND sc.last_published_at < ?
 			AND EXISTS (
 				SELECT 1
 				FROM story_cluster_articles sca
 				JOIN article_topics at ON at.article_id = sca.article_id
-				WHERE sca.cluster_id = sc.id AND at.topic_id = $3
+				WHERE sca.cluster_id = sc.id AND at.topic_id = ?
 			)
 		ORDER BY sc.last_published_at DESC, sc.id DESC
-		LIMIT $4`, start, end, topicID, editionCandidateLimit)
+		LIMIT ?`, db.FormatTime(start), db.FormatTime(end), topicID, editionCandidateLimit)
 	if err != nil {
 		return nil, fmt.Errorf("load edition cluster candidates for topic %d: %w", topicID, err)
 	}
@@ -383,7 +383,7 @@ func (g *EditionGenerator) loadTopicStoriesInWindow(ctx context.Context, topicID
 	clusterIDs := make([]int64, 0)
 	for clusterRows.Next() {
 		var cluster clusterCandidate
-		if err := clusterRows.Scan(&cluster.ID, &cluster.Headline, &cluster.LastPublished,
+		if err := clusterRows.Scan(&cluster.ID, &cluster.Headline, db.ScanTime(&cluster.LastPublished),
 			&cluster.OverviewMD, &cluster.DistinctFeeds, &cluster.Feedback); err != nil {
 			return nil, fmt.Errorf("scan edition cluster candidate: %w", err)
 		}
@@ -420,19 +420,19 @@ func (g *EditionGenerator) loadTopicStoriesInWindow(ctx context.Context, topicID
 		})
 	}
 
-	articleRows, err := g.pool.Query(ctx, `
+	articleRows, err := g.db.Query(ctx, `
 		SELECT a.id, f.title, a.title, a.url, a.published_at,
 			COALESCE(a.content_text, ''), COALESCE(a.extracted_text, ''),
-			COALESCE(fb.value::real, s.affinity_score, 0)::float8
+			COALESCE(fb.value, s.affinity_score, 0)
 		FROM articles a
 		JOIN feeds f ON f.id = a.feed_id
-		JOIN article_topics at ON at.article_id = a.id AND at.topic_id = $3
+		JOIN article_topics at ON at.article_id = a.id AND at.topic_id = ?
 		LEFT JOIN article_scores s ON s.article_id = a.id
 		LEFT JOIN feedback fb ON fb.target_type = 'article' AND fb.target_id = a.id
-		WHERE a.published_at >= $1 AND a.published_at < $2
+		WHERE a.published_at >= ? AND a.published_at < ?
 			AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id)
 		ORDER BY a.published_at DESC, a.id DESC
-		LIMIT $4`, start, end, topicID, editionCandidateLimit)
+		LIMIT ?`, topicID, db.FormatTime(start), db.FormatTime(end), editionCandidateLimit)
 	if err != nil {
 		return nil, fmt.Errorf("load edition article candidates for topic %d: %w", topicID, err)
 	}
@@ -446,7 +446,7 @@ func (g *EditionGenerator) loadTopicStoriesInWindow(ctx context.Context, topicID
 			affinity      float64
 		)
 		if err := articleRows.Scan(&article.ID, &article.FeedTitle, &article.Title, &article.URL,
-			&article.PublishedAt, &contentText, &extractedText, &affinity); err != nil {
+			db.ScanTime(&article.PublishedAt), &contentText, &extractedText, &affinity); err != nil {
 			return nil, fmt.Errorf("scan edition article candidate: %w", err)
 		}
 		article.Excerpt = storyPreferredExcerpt(contentText, extractedText, editionArticleExcerptRunes)
@@ -489,14 +489,14 @@ func (g *EditionGenerator) loadEditionClusterMembers(ctx context.Context, cluste
 		return members, nil
 	}
 
-	rows, err := g.pool.Query(ctx, `
+	rows, err := g.db.Query(ctx, `
 		SELECT sca.cluster_id, a.id, f.title, a.title, a.url, a.published_at,
 			COALESCE(a.content_text, ''), COALESCE(a.extracted_text, '')
 		FROM story_cluster_articles sca
 		JOIN articles a ON a.id = sca.article_id
 		JOIN feeds f ON f.id = a.feed_id
-		WHERE sca.cluster_id = ANY($1::bigint[])
-		ORDER BY sca.cluster_id, a.published_at DESC, a.id ASC`, clusterIDs)
+		WHERE sca.cluster_id IN (SELECT value FROM json_each(?))
+		ORDER BY sca.cluster_id, a.published_at DESC, a.id ASC`, db.JSONInt64s(clusterIDs))
 	if err != nil {
 		return nil, fmt.Errorf("load edition cluster members: %w", err)
 	}
@@ -510,7 +510,7 @@ func (g *EditionGenerator) loadEditionClusterMembers(ctx context.Context, cluste
 			extractedText string
 		)
 		if err := rows.Scan(&clusterID, &article.ID, &article.FeedTitle, &article.Title,
-			&article.URL, &article.PublishedAt, &contentText, &extractedText); err != nil {
+			&article.URL, db.ScanTime(&article.PublishedAt), &contentText, &extractedText); err != nil {
 			return nil, fmt.Errorf("scan edition cluster member: %w", err)
 		}
 		article.Excerpt = storyPreferredExcerpt(contentText, extractedText, editionArticleExcerptRunes)
@@ -770,21 +770,21 @@ func editionTitle(periodEnd time.Time, timezone string) string {
 }
 
 func (g *EditionGenerator) persistEdition(ctx context.Context, edition model.Edition) (*model.Edition, error) {
-	tx, err := g.pool.Begin(ctx)
+	tx, err := g.db.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin edition transaction: %w", err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
+	defer func() { _ = tx.Rollback() }()
 
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO editions (
 			cadence, title, period_start, period_end,
 			summary_md, summary_html, source_article_count
-		) VALUES ($1, $2, $3, $4, $5, $6, $7)
+		) VALUES (?, ?, ?, ?, ?, ?, ?)
 		RETURNING id, created_at`,
-		edition.Cadence, edition.Title, edition.PeriodStart, edition.PeriodEnd,
+		edition.Cadence, edition.Title, db.FormatTime(edition.PeriodStart), db.FormatTime(edition.PeriodEnd),
 		edition.SummaryMD, edition.SummaryHTML, edition.SourceArticleCount,
-	).Scan(&edition.ID, &edition.CreatedAt); err != nil {
+	).Scan(&edition.ID, db.ScanTime(&edition.CreatedAt)); err != nil {
 		return nil, fmt.Errorf("insert edition: %w", err)
 	}
 
@@ -800,17 +800,17 @@ func (g *EditionGenerator) persistEdition(ctx context.Context, edition model.Edi
 			INSERT INTO edition_topic_briefs (
 				edition_id, topic_id, topic_name, topic_slug, topic_source,
 				sort_order, summary_md, summary_html, cited_article_ids, story_count
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			RETURNING id, created_at`,
 			edition.ID, brief.TopicID, brief.TopicName, brief.TopicSlug, brief.TopicSource,
-			brief.SortOrder, brief.SummaryMD, brief.SummaryHTML, citedIDs, brief.StoryCount,
-		).Scan(&brief.ID, &brief.CreatedAt); err != nil {
+			brief.SortOrder, brief.SummaryMD, brief.SummaryHTML, db.JSONInt64s(citedIDs), brief.StoryCount,
+		).Scan(&brief.ID, db.ScanTime(&brief.CreatedAt)); err != nil {
 			return nil, fmt.Errorf("insert edition brief for topic %q: %w", brief.TopicName, err)
 		}
 		edition.TopicBriefs = append(edition.TopicBriefs, brief)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit edition transaction: %w", err)
 	}
 	return &edition, nil

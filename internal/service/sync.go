@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 )
 
@@ -32,11 +33,7 @@ func (s *StreamService) GetSync(ctx context.Context, since *time.Time, limit int
 	// Capture server time BEFORE querying so any concurrent write happening
 	// while the snapshot runs has updated_at >= serverTime and will be picked
 	// up cleanly on the next delta sync.
-	var serverTime time.Time
-	if err := s.pool.QueryRow(ctx, `SELECT now()`).Scan(&serverTime); err != nil {
-		return nil, fmt.Errorf("sync server time: %w", err)
-	}
-	serverTime = serverTime.UTC()
+	serverTime := time.Now().UTC()
 
 	sidebar, err := s.GetSidebar(ctx)
 	if err != nil {
@@ -54,7 +51,7 @@ func (s *StreamService) GetSync(ctx context.Context, since *time.Time, limit int
 		targetClusterIDs = activeClusterIDs
 	} else {
 		// Look back 5s so concurrent transactions that started before serverTime
-		// (getting an earlier Postgres now()) and committed after cannot be missed.
+		// (reading an earlier clock value) and committed after cannot be missed.
 		effectiveSince = since.UTC().Add(-syncCursorLookback)
 		targetClusterIDs, err = s.loadSyncChangedClusterIDs(ctx, effectiveSince, activeClusterIDs)
 		if err != nil {
@@ -126,10 +123,10 @@ func (s *StreamService) GetSync(ctx context.Context, since *time.Time, limit int
 // loadSyncActiveClusterIDs returns the active cluster IDs within the sync
 // window (last 14 days OR any cluster with unread/saved members).
 func (s *StreamService) loadSyncActiveClusterIDs(ctx context.Context) ([]int64, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		SELECT sc.id
 		FROM story_clusters sc
-		WHERE sc.last_published_at >= now() - ($1::int * interval '1 day')
+		WHERE sc.last_published_at >= ?
 		   OR EXISTS (
 				SELECT 1
 				FROM story_cluster_articles sca
@@ -137,7 +134,9 @@ func (s *StreamService) loadSyncActiveClusterIDs(ctx context.Context) ([]int64, 
 				WHERE sca.cluster_id = sc.id AND (NOT a.is_read OR a.is_saved)
 		   )
 		ORDER BY sc.last_published_at DESC, sc.id DESC
-		LIMIT $2`, syncWindowDays, syncMaxClusters)
+		LIMIT ?`,
+		db.FormatTime(time.Now().UTC().Add(-time.Duration(syncWindowDays)*24*time.Hour)),
+		syncMaxClusters)
 	if err != nil {
 		return nil, fmt.Errorf("sync active clusters: %w", err)
 	}
@@ -160,14 +159,15 @@ func (s *StreamService) loadSyncChangedClusterIDs(ctx context.Context, since tim
 	if len(activeIDs) == 0 {
 		return []int64{}, nil
 	}
-	rows, err := s.pool.Query(ctx, `
+	sinceText := db.FormatTime(since)
+	rows, err := s.db.Query(ctx, `
 		SELECT sc.id
 		FROM story_clusters sc
 		LEFT JOIN feedback fb ON fb.target_type = 'cluster' AND fb.target_id = sc.id
-		WHERE sc.id = ANY($1::bigint[])
+		WHERE sc.id IN (SELECT value FROM json_each(?))
 		  AND (
-				sc.updated_at >= $2
-				OR COALESCE(fb.updated_at >= $2, false)
+				sc.updated_at >= ?
+				OR COALESCE(fb.updated_at >= ?, false)
 				OR EXISTS (
 					SELECT 1
 					FROM story_cluster_articles sca
@@ -176,19 +176,21 @@ func (s *StreamService) loadSyncChangedClusterIDs(ctx context.Context, since tim
 					LEFT JOIN feedback afb ON afb.target_type = 'article' AND afb.target_id = a.id
 					WHERE sca.cluster_id = sc.id
 					  AND (
-							sca.added_at >= $2
-							OR a.state_updated_at >= $2
-							OR a.fetched_at >= $2
-							OR COALESCE(s.updated_at >= $2, false)
-							OR COALESCE(afb.updated_at >= $2, false)
+							sca.added_at >= ?
+							OR a.state_updated_at >= ?
+							OR a.fetched_at >= ?
+							OR COALESCE(s.updated_at >= ?, false)
+							OR COALESCE(afb.updated_at >= ?, false)
 							OR EXISTS (
 								SELECT 1 FROM article_topics at
-								WHERE at.article_id = a.id AND at.assigned_at >= $2
+								WHERE at.article_id = a.id AND at.assigned_at >= ?
 							)
 					  )
 				)
 		  )
-		ORDER BY sc.last_published_at DESC, sc.id DESC`, activeIDs, since)
+		ORDER BY sc.last_published_at DESC, sc.id DESC`,
+		db.JSONInt64s(activeIDs),
+		sinceText, sinceText, sinceText, sinceText, sinceText, sinceText, sinceText, sinceText)
 	if err != nil {
 		return nil, fmt.Errorf("sync changed clusters: %w", err)
 	}
@@ -219,13 +221,13 @@ func (s *StreamService) loadSyncClusters(ctx context.Context, clusterIDs []int64
 		feedbackValue   int16
 	}
 
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		SELECT sc.id, sc.headline, COALESCE(sc.overview_html, ''),
-		       sc.last_published_at, sc.updated_at, COALESCE(fb.value, 0)::int
+		       sc.last_published_at, sc.updated_at, COALESCE(fb.value, 0)
 		FROM story_clusters sc
 		LEFT JOIN feedback fb ON fb.target_type = 'cluster' AND fb.target_id = sc.id
-		WHERE sc.id = ANY($1::bigint[])
-		ORDER BY sc.last_published_at DESC, sc.id DESC`, clusterIDs)
+		WHERE sc.id IN (SELECT value FROM json_each(?))
+		ORDER BY sc.last_published_at DESC, sc.id DESC`, db.JSONInt64s(clusterIDs))
 	if err != nil {
 		return nil, nil, fmt.Errorf("load sync clusters: %w", err)
 	}
@@ -235,7 +237,8 @@ func (s *StreamService) loadSyncClusters(ctx context.Context, clusterIDs []int64
 	for rows.Next() {
 		var rc rawCluster
 		var fb int
-		if err := rows.Scan(&rc.id, &rc.headline, &rc.overviewHTML, &rc.lastPublishedAt, &rc.updatedAt, &fb); err != nil {
+		if err := rows.Scan(&rc.id, &rc.headline, &rc.overviewHTML,
+			db.ScanTime(&rc.lastPublishedAt), db.ScanTime(&rc.updatedAt), &fb); err != nil {
 			return nil, nil, fmt.Errorf("scan sync cluster: %w", err)
 		}
 		rc.feedbackValue = int16(fb)
@@ -250,18 +253,18 @@ func (s *StreamService) loadSyncClusters(ctx context.Context, clusterIDs []int64
 
 	// Load lightweight member metadata for every requested cluster to compute
 	// cluster read/saved/dimmed/affinity/topics and member ordering.
-	mRows, err := s.pool.Query(ctx, `
+	mRows, err := s.db.Query(ctx, `
 		SELECT sca.cluster_id, a.id, a.feed_id, a.published_at,
 		       a.is_read, a.is_saved,
-		       COALESCE(fb.value::real, s.affinity_score, 0)::float8,
+		       COALESCE(fb.value, s.affinity_score, 0),
 		       COALESCE(s.is_dimmed, false) OR COALESCE(fb.value = -1, false),
-		       GREATEST(length(COALESCE(a.content_text, '')), length(COALESCE(a.extracted_text, '')))::int
+		       MAX(length(COALESCE(a.content_text, '')), length(COALESCE(a.extracted_text, '')))
 		FROM story_cluster_articles sca
 		JOIN articles a ON a.id = sca.article_id
 		LEFT JOIN article_scores s ON s.article_id = a.id
 		LEFT JOIN feedback fb ON fb.target_type = 'article' AND fb.target_id = a.id
-		WHERE sca.cluster_id = ANY($1::bigint[])
-		ORDER BY sca.cluster_id, a.published_at DESC, a.id ASC`, clusterIDs)
+		WHERE sca.cluster_id IN (SELECT value FROM json_each(?))
+		ORDER BY sca.cluster_id, a.published_at DESC, a.id ASC`, db.JSONInt64s(clusterIDs))
 	if err != nil {
 		return nil, nil, fmt.Errorf("load sync cluster members: %w", err)
 	}
@@ -277,7 +280,7 @@ func (s *StreamService) loadSyncClusters(ctx context.Context, clusterIDs []int64
 			affinity  float64
 		)
 		if err := mRows.Scan(
-			&clusterID, &m.article.ID, &m.article.FeedID, &m.article.PublishedAt,
+			&clusterID, &m.article.ID, &m.article.FeedID, db.ScanTime(&m.article.PublishedAt),
 			&m.article.IsRead, &m.article.IsSaved, &affinity, &m.article.IsDimmed, &m.richness,
 		); err != nil {
 			return nil, nil, fmt.Errorf("scan sync cluster member: %w", err)
@@ -363,24 +366,26 @@ func (s *StreamService) loadFullSyncArticleIDs(ctx context.Context, limit int, c
 	// Include: all saved articles + all cluster members + top N newest articles
 	// in the 14-day window (unread prioritized first so the local corpus covers
 	// every active story).
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		WITH saved_ids AS (
 			SELECT id FROM articles WHERE is_saved = true
 		),
 		recent_ids AS (
 			SELECT id
 			FROM articles
-			WHERE published_at >= now() - ($1::int * interval '1 day')
+			WHERE published_at >= ?
 			ORDER BY is_read ASC, published_at DESC, id DESC
-			LIMIT $2
+			LIMIT ?
 		)
 		SELECT DISTINCT id FROM (
 			SELECT id FROM saved_ids
 			UNION ALL
 			SELECT id FROM recent_ids
 			UNION ALL
-			SELECT unnest($3::bigint[]) AS id
-		) combined`, syncWindowDays, limit, clusterMemberIDs)
+			SELECT value AS id FROM json_each(?)
+		) combined`,
+		db.FormatTime(time.Now().UTC().Add(-time.Duration(syncWindowDays)*24*time.Hour)),
+		limit, db.JSONInt64s(clusterMemberIDs))
 	if err != nil {
 		return nil, fmt.Errorf("sync full article ids: %w", err)
 	}
@@ -398,28 +403,30 @@ func (s *StreamService) loadFullSyncArticleIDs(ctx context.Context, limit int, c
 }
 
 func (s *StreamService) loadDeltaSyncArticleIDs(ctx context.Context, since time.Time, limit int, changedClusterMemberIDs []int64) ([]int64, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		WITH changed_ids AS (
 			SELECT a.id
 			FROM articles a
 			LEFT JOIN article_scores s ON s.article_id = a.id
 			LEFT JOIN feedback fb ON fb.target_type = 'article' AND fb.target_id = a.id
-			WHERE a.state_updated_at >= $1
-			   OR a.fetched_at >= $1
-			   OR COALESCE(s.updated_at >= $1, false)
-			   OR COALESCE(fb.updated_at >= $1, false)
+			WHERE a.state_updated_at >= ?
+			   OR a.fetched_at >= ?
+			   OR COALESCE(s.updated_at >= ?, false)
+			   OR COALESCE(fb.updated_at >= ?, false)
 			   OR EXISTS (
 					SELECT 1 FROM article_topics at
-					WHERE at.article_id = a.id AND at.assigned_at >= $1
+					WHERE at.article_id = a.id AND at.assigned_at >= ?
 			   )
 			ORDER BY a.published_at DESC, a.id DESC
-			LIMIT $2
+			LIMIT ?
 		)
 		SELECT DISTINCT id FROM (
 			SELECT id FROM changed_ids
 			UNION ALL
-			SELECT unnest($3::bigint[]) AS id
-		) combined`, since, limit, changedClusterMemberIDs)
+			SELECT value AS id FROM json_each(?)
+		) combined`,
+		db.FormatTime(since), db.FormatTime(since), db.FormatTime(since), db.FormatTime(since),
+		db.FormatTime(since), limit, db.JSONInt64s(changedClusterMemberIDs))
 	if err != nil {
 		return nil, fmt.Errorf("sync delta article ids: %w", err)
 	}
@@ -440,9 +447,9 @@ func (s *StreamService) loadFullArticlesByIDs(ctx context.Context, ids []int64) 
 	if len(ids) == 0 {
 		return []model.Article{}, nil
 	}
-	rows, err := s.pool.Query(ctx,
-		articleSelectSQL+"\nWHERE a.id = ANY($1::bigint[])\nORDER BY a.published_at DESC, a.id DESC",
-		ids)
+	rows, err := s.db.Query(ctx,
+		articleSelectSQL+"\nWHERE a.id IN (SELECT value FROM json_each(?))\nORDER BY a.published_at DESC, a.id DESC",
+		db.JSONInt64s(ids))
 	if err != nil {
 		return nil, fmt.Errorf("load sync articles: %w", err)
 	}

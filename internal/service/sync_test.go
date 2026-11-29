@@ -13,60 +13,64 @@ func TestStreamServiceGetSyncFullAndIncrementalDelta(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
-	streamSvc := service.NewStreamService(pool).
-		WithEditions(service.NewEditionService(pool, nil, false))
+	d := db.NewTestDB(t)
+	streamSvc := service.NewStreamService(d).
+		WithEditions(service.NewEditionService(d, nil, false))
 
-	feedID := queryID(t, ctx, pool,
+	feedID := queryID(t, ctx, d,
 		`INSERT INTO feeds (url, title) VALUES ('https://sync.example/rss', 'Sync Feed') RETURNING id`)
-	topicID := queryID(t, ctx, pool,
+	topicID := queryID(t, ctx, d,
 		`INSERT INTO topics (slug, name, description, status) VALUES ('tech', 'Tech', 'Tech news', 'active') RETURNING id`)
 
 	now := time.Now().UTC()
 	// 1. Recent cluster with 2 member articles.
-	clusterID := queryID(t, ctx, pool, `
+	clusterID := queryID(t, ctx, d, `
 		INSERT INTO story_clusters (headline, overview_html, first_published_at, last_published_at, article_count, distinct_feed_count, created_at, updated_at)
-		VALUES ('Cluster Story', '<p>Neutral overview.</p>', $1, $1, 2, 1, $1, $1) RETURNING id`, now.Add(-2*time.Hour))
-	a1 := queryID(t, ctx, pool, `
+		VALUES ('Cluster Story', '<p>Neutral overview.</p>', ?, ?, 2, 1, ?, ?) RETURNING id`,
+		db.FormatTime(now.Add(-2*time.Hour)), db.FormatTime(now.Add(-2*time.Hour)),
+		db.FormatTime(now.Add(-2*time.Hour)), db.FormatTime(now.Add(-2*time.Hour)))
+	a1 := queryID(t, ctx, d, `
 		INSERT INTO articles (feed_id, guid, url, title, content_html, content_text, extracted_html, extracted_text, extraction_status, published_at, fetched_at, state_updated_at)
-		VALUES ($1, 'g1', 'https://sync.example/1', 'Member One', '<p><img src="https://sync.example/hero.jpg"/>Short</p>', 'Short', '<p>Full extracted one</p>', 'Full extracted one', 'ok', $2, $2, $2)
-		RETURNING id`, feedID, now.Add(-2*time.Hour))
-	a2 := queryID(t, ctx, pool, `
+		VALUES (?, 'g1', 'https://sync.example/1', 'Member One', '<p><img src="https://sync.example/hero.jpg"/>Short</p>', 'Short', '<p>Full extracted one</p>', 'Full extracted one', 'ok', ?, ?, ?)
+		RETURNING id`, feedID, db.FormatTime(now.Add(-2*time.Hour)), db.FormatTime(now.Add(-2*time.Hour)), db.FormatTime(now.Add(-2*time.Hour)))
+	a2 := queryID(t, ctx, d, `
 		INSERT INTO articles (feed_id, guid, url, title, content_html, content_text, published_at, fetched_at, state_updated_at)
-		VALUES ($1, 'g2', 'https://sync.example/2', 'Member Two', '<p>Member two body</p>', 'Member two body', $2, $2, $2)
-		RETURNING id`, feedID, now.Add(-90*time.Minute))
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO story_cluster_articles (cluster_id, article_id, added_at) VALUES ($1, $2, $4), ($1, $3, $4)`,
-		clusterID, a1, a2, now.Add(-2*time.Hour)); err != nil {
+		VALUES (?, 'g2', 'https://sync.example/2', 'Member Two', '<p>Member two body</p>', 'Member two body', ?, ?, ?)
+		RETURNING id`, feedID, db.FormatTime(now.Add(-90*time.Minute)), db.FormatTime(now.Add(-90*time.Minute)), db.FormatTime(now.Add(-90*time.Minute)))
+	if _, err := d.Exec(ctx,
+		`INSERT INTO story_cluster_articles (cluster_id, article_id, added_at) VALUES (?, ?, ?), (?, ?, ?)`,
+		clusterID, a1, db.FormatTime(now.Add(-2*time.Hour)),
+		clusterID, a2, db.FormatTime(now.Add(-2*time.Hour))); err != nil {
 		t.Fatalf("attach cluster members: %v", err)
 	}
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO article_topics (article_id, topic_id, confidence, assigned_at) VALUES ($1, $2, 0.9, $3)`,
-		a1, topicID, now.Add(-2*time.Hour)); err != nil {
+	if _, err := d.Exec(ctx,
+		`INSERT INTO article_topics (article_id, topic_id, confidence, assigned_at) VALUES (?, ?, 0.9, ?)`,
+		a1, topicID, db.FormatTime(now.Add(-2*time.Hour))); err != nil {
 		t.Fatalf("tag article: %v", err)
 	}
 
 	// 2. Old saved article (> 30 days old) MUST still be included in full sync!
-	oldSaved := queryID(t, ctx, pool, `
+	oldSaved := queryID(t, ctx, d, `
 		INSERT INTO articles (feed_id, guid, url, title, content_html, content_text, is_read, is_saved, saved_at, published_at, fetched_at, state_updated_at)
-		VALUES ($1, 'g-saved', 'https://sync.example/saved', 'Timeless Saved Post', '<p>Saved body</p>', 'Saved body', true, true, $2, $2, $2, $2)
-		RETURNING id`, feedID, now.Add(-60*24*time.Hour))
+		VALUES (?, 'g-saved', 'https://sync.example/saved', 'Timeless Saved Post', '<p>Saved body</p>', 'Saved body', true, true, ?, ?, ?, ?)
+		RETURNING id`, feedID, db.FormatTime(now.Add(-60*24*time.Hour)),
+		db.FormatTime(now.Add(-60*24*time.Hour)), db.FormatTime(now.Add(-60*24*time.Hour)), db.FormatTime(now.Add(-60*24*time.Hour)))
 
 	// 3. Recent standalone unread article.
-	standalone := queryID(t, ctx, pool, `
+	standalone := queryID(t, ctx, d, `
 		INSERT INTO articles (feed_id, guid, url, title, content_html, content_text, published_at, fetched_at, state_updated_at)
-		VALUES ($1, 'g3', 'https://sync.example/3', 'Standalone Post', '<p>Standalone short</p>', 'Standalone short', $2, $2, $2)
-		RETURNING id`, feedID, now.Add(-30*time.Minute))
+		VALUES (?, 'g3', 'https://sync.example/3', 'Standalone Post', '<p>Standalone short</p>', 'Standalone short', ?, ?, ?)
+		RETURNING id`, feedID, db.FormatTime(now.Add(-30*time.Minute)), db.FormatTime(now.Add(-30*time.Minute)), db.FormatTime(now.Add(-30*time.Minute)))
 
 	// A dated edition exists before the full sync, so the full snapshot must
 	// carry it.
-	fullEdition := queryID(t, ctx, pool, `
+	fullEdition := queryID(t, ctx, d, `
 		INSERT INTO editions (
 			cadence, title, period_start, period_end,
 			summary_md, summary_html, source_article_count, created_at
-		) VALUES ('edition', 'Full Sync Edition', $1, $2,
-			'Full sync summary.', '<p>Full sync summary.</p>', 1, $3)
-		RETURNING id`, now.Add(-26*time.Hour), now.Add(-20*time.Hour), now.Add(-time.Minute))
+		) VALUES ('edition', 'Full Sync Edition', ?, ?,
+			'Full sync summary.', '<p>Full sync summary.</p>', 1, ?)
+		RETURNING id`, db.FormatTime(now.Add(-26*time.Hour)), db.FormatTime(now.Add(-20*time.Hour)), db.FormatTime(now.Add(-time.Minute)))
 
 	// Initial full sync.
 	full, err := streamSvc.GetSync(ctx, nil, 100)
@@ -135,13 +139,13 @@ func TestStreamServiceGetSyncFullAndIncrementalDelta(t *testing.T) {
 	}
 
 	// A new edition created after the delta cursor must ride the next delta.
-	deltaEdition := queryID(t, ctx, pool, `
+	deltaEdition := queryID(t, ctx, d, `
 		INSERT INTO editions (
 			cadence, title, period_start, period_end,
 			summary_md, summary_html, source_article_count
-		) VALUES ('edition', 'Delta Edition', $1, $2,
+		) VALUES ('edition', 'Delta Edition', ?, ?,
 			'Delta summary.', '<p>Delta summary.</p>', 1)
-		RETURNING id`, now.Add(-12*time.Hour), now.Add(-6*time.Hour))
+		RETURNING id`, db.FormatTime(now.Add(-12*time.Hour)), db.FormatTime(now.Add(-6*time.Hour)))
 	deltaWithEdition, err := streamSvc.GetSync(ctx, &deltaEmpty.ServerTime, 100)
 	if err != nil {
 		t.Fatalf("GetSync delta with new edition: %v", err)
@@ -151,9 +155,9 @@ func TestStreamServiceGetSyncFullAndIncrementalDelta(t *testing.T) {
 	}
 
 	// Mutate one article (mark standalone read) and verify delta returns ONLY that article.
-	if _, err := pool.Exec(ctx,
-		`UPDATE articles SET is_read = true, read_at = now(), state_updated_at = now() WHERE id = $1`,
-		standalone); err != nil {
+	if _, err := d.Exec(ctx,
+		`UPDATE articles SET is_read = true, read_at = ?, state_updated_at = ? WHERE id = ?`,
+		db.Now(), db.Now(), standalone); err != nil {
 		t.Fatalf("mark standalone read: %v", err)
 	}
 	deltaChanged, err := streamSvc.GetSync(ctx, &deltaEmpty.ServerTime, 100)
@@ -166,7 +170,7 @@ func TestStreamServiceGetSyncFullAndIncrementalDelta(t *testing.T) {
 
 	// Clearing feedback (value=0) on an already-read article and on a cluster
 	// must be picked up by incremental delta sync.
-	mutSvc := service.NewMutationService(pool, nil)
+	mutSvc := service.NewMutationService(d, nil)
 	if _, err := mutSvc.SetFeedback(ctx, "article", standalone, -1); err != nil {
 		t.Fatalf("set standalone feedback -1: %v", err)
 	}
@@ -208,9 +212,9 @@ func TestStreamServiceGetSyncFullAndIncrementalDelta(t *testing.T) {
 
 	// Verify the 5s overlap lookback picks up a write whose timestamp is 2s before cursor.
 	lookbackCursor := afterFeedback
-	if _, err := pool.Exec(ctx,
-		`UPDATE articles SET state_updated_at = $1 WHERE id = $2`,
-		lookbackCursor.Add(-2*time.Second), a2); err != nil {
+	if _, err := d.Exec(ctx,
+		`UPDATE articles SET state_updated_at = ? WHERE id = ?`,
+		db.FormatTime(lookbackCursor.Add(-2*time.Second)), a2); err != nil {
 		t.Fatalf("set lookback timestamp: %v", err)
 	}
 	deltaLookback, err := streamSvc.GetSync(ctx, &lookbackCursor, 100)

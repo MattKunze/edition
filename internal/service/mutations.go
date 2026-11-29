@@ -6,38 +6,46 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 )
 
 // MutationService applies user state changes — read, saved, and feedback — to
-// Edition's canonical Postgres tables. Methods return domain sentinel errors
+// Edition's canonical SQLite tables. Methods return domain sentinel errors
 // when a target does not exist or a request is malformed.
 type MutationService struct {
-	pool   *pgxpool.Pool
+	db     *db.DB
 	ranker model.ScoreRecomputer
 }
 
-// NewMutationService returns a mutation service backed by pool. ranker may be
+// NewMutationService returns a mutation service backed by d. ranker may be
 // nil, in which case feedback changes skip score recomputation.
-func NewMutationService(pool *pgxpool.Pool, ranker model.ScoreRecomputer) *MutationService {
-	return &MutationService{pool: pool, ranker: ranker}
+func NewMutationService(d *db.DB, ranker model.ScoreRecomputer) *MutationService {
+	return &MutationService{db: d, ranker: ranker}
 }
 
 // SetArticleRead marks one article read or unread, updating read_at and
 // state_updated_at. It returns ErrNotFound when the article does not exist.
 func (s *MutationService) SetArticleRead(ctx context.Context, articleID int64, isRead bool) error {
-	tag, err := s.pool.Exec(ctx, `
+	now := db.Now()
+	var readAt any
+	if isRead {
+		readAt = now
+	}
+	tag, err := s.db.Exec(ctx, `
 		UPDATE articles
-		SET is_read = $2,
-			read_at = CASE WHEN $2 THEN now() ELSE NULL END,
-			state_updated_at = now()
-		WHERE id = $1`, articleID, isRead)
+		SET is_read = ?,
+			read_at = ?,
+			state_updated_at = ?
+		WHERE id = ?`, isRead, readAt, now, articleID)
 	if err != nil {
 		return fmt.Errorf("set article %d read=%t: %w", articleID, isRead, err)
 	}
-	if tag.RowsAffected() == 0 {
+	n, err := tag.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set article %d read=%t: %w", articleID, isRead, err)
+	}
+	if n == 0 {
 		return ErrNotFound
 	}
 	return nil
@@ -47,17 +55,17 @@ func (s *MutationService) SetArticleRead(ctx context.Context, articleID int64, i
 // transaction and returns the member article ids sorted ascending. It returns
 // ErrNotFound when the cluster does not exist.
 func (s *MutationService) SetClusterRead(ctx context.Context, clusterID int64, isRead bool) ([]int64, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin cluster %d read transaction: %w", clusterID, err)
 	}
 	defer func() {
-		_ = tx.Rollback(context.Background())
+		_ = tx.Rollback()
 	}()
 
 	var exists bool
 	if err := tx.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM story_clusters WHERE id = $1)`, clusterID).
+		`SELECT EXISTS (SELECT 1 FROM story_clusters WHERE id = ?)`, clusterID).
 		Scan(&exists); err != nil {
 		return nil, fmt.Errorf("check cluster %d exists: %w", clusterID, err)
 	}
@@ -65,13 +73,18 @@ func (s *MutationService) SetClusterRead(ctx context.Context, clusterID int64, i
 		return nil, ErrNotFound
 	}
 
-	rows, err := tx.Query(ctx, `
+	now := db.Now()
+	var readAt any
+	if isRead {
+		readAt = now
+	}
+	rows, err := tx.WriteQuery(ctx, `
 		UPDATE articles
-		SET is_read = $2,
-			read_at = CASE WHEN $2 THEN now() ELSE NULL END,
-			state_updated_at = now()
-		WHERE id IN (SELECT article_id FROM story_cluster_articles WHERE cluster_id = $1)
-		RETURNING id`, clusterID, isRead)
+		SET is_read = ?,
+			read_at = ?,
+			state_updated_at = ?
+		WHERE id IN (SELECT article_id FROM story_cluster_articles WHERE cluster_id = ?)
+		RETURNING id`, isRead, readAt, now, clusterID)
 	if err != nil {
 		return nil, fmt.Errorf("set cluster %d read=%t: %w", clusterID, isRead, err)
 	}
@@ -90,7 +103,7 @@ func (s *MutationService) SetClusterRead(ctx context.Context, clusterID int64, i
 	}
 	slices.Sort(ids)
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit cluster %d read transaction: %w", clusterID, err)
 	}
 	return ids, nil
@@ -110,8 +123,9 @@ func (s *MutationService) MarkStreamRead(ctx context.Context, scope string, scop
 		before = time.Now().UTC()
 	}
 
+	now := db.Now()
 	var predicate string
-	args := []any{before}
+	args := []any{now, now, db.FormatTime(before)}
 	switch scope {
 	case "all":
 		predicate = "true"
@@ -122,7 +136,7 @@ func (s *MutationService) MarkStreamRead(ctx context.Context, scope string, scop
 		predicate = `(
 			EXISTS (
 				SELECT 1 FROM article_topics direct_topic
-				WHERE direct_topic.article_id = articles.id AND direct_topic.topic_id = $2
+				WHERE direct_topic.article_id = articles.id AND direct_topic.topic_id = ?
 			)
 			OR EXISTS (
 				SELECT 1 FROM story_cluster_articles member_cluster
@@ -132,28 +146,28 @@ func (s *MutationService) MarkStreamRead(ctx context.Context, scope string, scop
 					FROM story_cluster_articles tagged
 					JOIN article_topics tagged_topic ON tagged_topic.article_id = tagged.article_id
 					WHERE tagged.cluster_id = member_cluster.cluster_id
-					  AND tagged_topic.topic_id = $2
+					  AND tagged_topic.topic_id = ?
 				  )
 			)
 		)`
-		args = append(args, scopeID)
+		args = append(args, scopeID, scopeID)
 	case "feed":
 		if scopeID <= 0 {
 			return nil, ErrInvalidInput
 		}
-		predicate = "articles.feed_id = $2"
+		predicate = "articles.feed_id = ?"
 		args = append(args, scopeID)
 	default:
 		return nil, ErrInvalidInput
 	}
 
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.WriteQuery(ctx, `
 		UPDATE articles
 		SET is_read = true,
-			read_at = now(),
-			state_updated_at = now()
+			read_at = ?,
+			state_updated_at = ?
 		WHERE is_read = false
-		  AND published_at <= $1
+		  AND published_at <= ?
 		  AND `+predicate+`
 		RETURNING id`, args...)
 	if err != nil {
@@ -183,31 +197,50 @@ func (s *MutationService) SetArticlesReadBulk(ctx context.Context, articleIDs []
 	if len(articleIDs) == 0 {
 		return 0, nil
 	}
-	tag, err := s.pool.Exec(ctx, `
+	now := db.Now()
+	var readAt any
+	if isRead {
+		readAt = now
+	}
+	tag, err := s.db.Exec(ctx, `
 		UPDATE articles
-		SET is_read = $2,
-			read_at = CASE WHEN $2 THEN now() ELSE NULL END,
-			state_updated_at = now()
-		WHERE id = ANY($1)`, articleIDs, isRead)
+		SET is_read = ?,
+			read_at = ?,
+			state_updated_at = ?
+		WHERE id IN (SELECT value FROM json_each(?))`,
+		isRead, readAt, now, db.JSONInt64s(articleIDs))
 	if err != nil {
 		return 0, fmt.Errorf("set %d articles read=%t: %w", len(articleIDs), isRead, err)
 	}
-	return int(tag.RowsAffected()), nil
+	n, err := tag.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("set %d articles read=%t: %w", len(articleIDs), isRead, err)
+	}
+	return int(n), nil
 }
 
 // SetArticleSaved marks one article saved or unsaved, updating saved_at and
 // state_updated_at. It returns ErrNotFound when the article does not exist.
 func (s *MutationService) SetArticleSaved(ctx context.Context, articleID int64, isSaved bool) error {
-	tag, err := s.pool.Exec(ctx, `
+	now := db.Now()
+	var savedAt any
+	if isSaved {
+		savedAt = now
+	}
+	tag, err := s.db.Exec(ctx, `
 		UPDATE articles
-		SET is_saved = $2,
-			saved_at = CASE WHEN $2 THEN now() ELSE NULL END,
-			state_updated_at = now()
-		WHERE id = $1`, articleID, isSaved)
+		SET is_saved = ?,
+			saved_at = ?,
+			state_updated_at = ?
+		WHERE id = ?`, isSaved, savedAt, now, articleID)
 	if err != nil {
 		return fmt.Errorf("set article %d saved=%t: %w", articleID, isSaved, err)
 	}
-	if tag.RowsAffected() == 0 {
+	n, err := tag.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("set article %d saved=%t: %w", articleID, isSaved, err)
+	}
+	if n == 0 {
 		return ErrNotFound
 	}
 	return nil
@@ -237,8 +270,8 @@ func (s *MutationService) SetFeedback(ctx context.Context, targetType string, ta
 	}
 
 	if value == 0 {
-		if _, err := s.pool.Exec(ctx,
-			`DELETE FROM feedback WHERE target_type = $1 AND target_id = $2`,
+		if _, err := s.db.Exec(ctx,
+			`DELETE FROM feedback WHERE target_type = ? AND target_id = ?`,
 			targetType, targetID); err != nil {
 			return false, fmt.Errorf("delete %s %d feedback: %w", targetType, targetID, err)
 		}
@@ -246,25 +279,25 @@ func (s *MutationService) SetFeedback(ctx context.Context, targetType string, ta
 		// observe cleared votes even on already-read or older items.
 		switch targetType {
 		case "article":
-			if _, err := s.pool.Exec(ctx,
-				`UPDATE articles SET state_updated_at = now() WHERE id = $1`,
-				targetID); err != nil {
+			if _, err := s.db.Exec(ctx,
+				`UPDATE articles SET state_updated_at = ? WHERE id = ?`,
+				db.Now(), targetID); err != nil {
 				return false, fmt.Errorf("bump article %d state_updated_at: %w", targetID, err)
 			}
 		case "cluster":
-			if _, err := s.pool.Exec(ctx,
-				`UPDATE story_clusters SET updated_at = now() WHERE id = $1`,
-				targetID); err != nil {
+			if _, err := s.db.Exec(ctx,
+				`UPDATE story_clusters SET updated_at = ? WHERE id = ?`,
+				db.Now(), targetID); err != nil {
 				return false, fmt.Errorf("bump cluster %d updated_at: %w", targetID, err)
 			}
 		}
 	} else {
-		if _, err := s.pool.Exec(ctx, `
+		if _, err := s.db.Exec(ctx, `
 			INSERT INTO feedback (target_type, target_id, value)
-			VALUES ($1, $2, $3)
+			VALUES (?, ?, ?)
 			ON CONFLICT (target_type, target_id)
-			DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
-			targetType, targetID, value); err != nil {
+			DO UPDATE SET value = EXCLUDED.value, updated_at = ?`,
+			targetType, targetID, value, db.Now()); err != nil {
 			return false, fmt.Errorf("upsert %s %d feedback: %w", targetType, targetID, err)
 		}
 	}
@@ -282,14 +315,14 @@ func (s *MutationService) feedbackTargetExists(ctx context.Context, targetType s
 	var query string
 	switch targetType {
 	case "article":
-		query = `SELECT EXISTS (SELECT 1 FROM articles WHERE id = $1)`
+		query = `SELECT EXISTS (SELECT 1 FROM articles WHERE id = ?)`
 	case "cluster":
-		query = `SELECT EXISTS (SELECT 1 FROM story_clusters WHERE id = $1)`
+		query = `SELECT EXISTS (SELECT 1 FROM story_clusters WHERE id = ?)`
 	case "topic":
-		query = `SELECT EXISTS (SELECT 1 FROM topics WHERE id = $1)`
+		query = `SELECT EXISTS (SELECT 1 FROM topics WHERE id = ?)`
 	}
 	var exists bool
-	if err := s.pool.QueryRow(ctx, query, targetID).Scan(&exists); err != nil {
+	if err := s.db.QueryRow(ctx, query, targetID).Scan(&exists); err != nil {
 		return false, fmt.Errorf("check %s %d exists: %w", targetType, targetID, err)
 	}
 	return exists, nil
@@ -297,25 +330,27 @@ func (s *MutationService) feedbackTargetExists(ctx context.Context, targetType s
 
 func (s *MutationService) targetIsDimmed(ctx context.Context, targetType string, targetID int64) (bool, error) {
 	var query string
+	var args []any
 	switch targetType {
 	case "article":
 		query = `
-			SELECT COALESCE((SELECT is_dimmed FROM article_scores WHERE article_id = $1), false)
+			SELECT COALESCE((SELECT is_dimmed FROM article_scores WHERE article_id = ?), false)
 			    OR COALESCE((
 			        SELECT value = -1 FROM feedback
-			        WHERE target_type = 'article' AND target_id = $1
+			        WHERE target_type = 'article' AND target_id = ?
 			    ), false)`
+		args = []any{targetID, targetID}
 	case "cluster":
 		query = `
 			SELECT COALESCE((
 			           SELECT value = -1 FROM feedback
-			           WHERE target_type = 'cluster' AND target_id = $1
+			           WHERE target_type = 'cluster' AND target_id = ?
 			       ), false)
 			    OR EXISTS (
 			           SELECT 1
 			           FROM story_cluster_articles sca
 			           JOIN article_scores score ON score.article_id = sca.article_id
-			           WHERE sca.cluster_id = $1 AND score.is_dimmed
+			           WHERE sca.cluster_id = ? AND score.is_dimmed
 			       )
 			    OR EXISTS (
 			           SELECT 1
@@ -323,17 +358,19 @@ func (s *MutationService) targetIsDimmed(ctx context.Context, targetType string,
 			           JOIN feedback member_feedback
 			             ON member_feedback.target_type = 'article'
 			            AND member_feedback.target_id = sca.article_id
-			           WHERE sca.cluster_id = $1 AND member_feedback.value = -1
+			           WHERE sca.cluster_id = ? AND member_feedback.value = -1
 			       )`
+		args = []any{targetID, targetID, targetID}
 	case "topic":
 		query = `
 			SELECT COALESCE((
 			    SELECT value = -1 FROM feedback
-			    WHERE target_type = 'topic' AND target_id = $1
+			    WHERE target_type = 'topic' AND target_id = ?
 			), false)`
+		args = []any{targetID}
 	}
 	var isDimmed bool
-	if err := s.pool.QueryRow(ctx, query, targetID).Scan(&isDimmed); err != nil {
+	if err := s.db.QueryRow(ctx, query, args...).Scan(&isDimmed); err != nil {
 		return false, fmt.Errorf("read %s %d dimmed state: %w", targetType, targetID, err)
 	}
 	return isDimmed, nil

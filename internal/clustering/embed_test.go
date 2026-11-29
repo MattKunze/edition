@@ -9,9 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/obra/edition/internal/db"
-	"github.com/pgvector/pgvector-go"
 )
 
 var storyTestGUIDSeq atomic.Uint64
@@ -27,38 +25,38 @@ type storyTestArticleInput struct {
 	PublishedAt   time.Time
 }
 
-func storyTestFeed(t *testing.T, pool *pgxpool.Pool, title, feedURL string) int64 {
+func storyTestFeed(t *testing.T, pool *db.DB, title, feedURL string) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(context.Background(),
-		`INSERT INTO feeds (title, url) VALUES ($1, $2) RETURNING id`,
+	if err := pool.WriteQueryRow(context.Background(),
+		`INSERT INTO feeds (title, url) VALUES (?, ?) RETURNING id`,
 		title, feedURL).Scan(&id); err != nil {
 		t.Fatalf("insert feed %q: %v", title, err)
 	}
 	return id
 }
 
-func storyTestInsertArticle(t *testing.T, pool *pgxpool.Pool, in storyTestArticleInput) int64 {
+func storyTestInsertArticle(t *testing.T, pool *db.DB, in storyTestArticleInput) int64 {
 	t.Helper()
 	if in.LinkedURLs == nil {
 		in.LinkedURLs = []string{}
 	}
 	var id int64
-	err := pool.QueryRow(context.Background(), `
+	err := pool.WriteQueryRow(context.Background(), `
 		INSERT INTO articles (
 			feed_id, guid, url, canonical_url, linked_urls, title,
 			content_text, extracted_text, published_at
-		) VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, NULLIF($7, ''), NULLIF($8, ''), $9)
+		) VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?)
 		RETURNING id`,
 		in.FeedID,
 		fmt.Sprintf("story-test-guid-%d", storyTestGUIDSeq.Add(1)),
 		in.URL,
 		in.CanonicalURL,
-		in.LinkedURLs,
+		db.JSONStrings(in.LinkedURLs),
 		in.Title,
 		in.ContentText,
 		in.ExtractedText,
-		in.PublishedAt,
+		db.FormatTime(in.PublishedAt),
 	).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert article %q: %v", in.Title, err)
@@ -66,31 +64,31 @@ func storyTestInsertArticle(t *testing.T, pool *pgxpool.Pool, in storyTestArticl
 	return id
 }
 
-func storyTestInsertEmbedding(t *testing.T, pool *pgxpool.Pool, articleID int64, modelName string, vec []float32) {
+func storyTestInsertEmbedding(t *testing.T, pool *db.DB, articleID int64, modelName string, vec []float32) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(), `
-		INSERT INTO article_embeddings (article_id, model, dims, embedding)
-		VALUES ($1, $2, $3, $4)`,
-		articleID, modelName, len(vec), pgvector.NewVector(vec),
-	); err != nil {
+	if err := db.UpsertArticleEmbedding(context.Background(), pool, articleID, modelName, vec); err != nil {
 		t.Fatalf("insert embedding for article %d: %v", articleID, err)
 	}
 }
 
-func storyTestReadEmbedding(t *testing.T, pool *pgxpool.Pool, articleID int64, modelName string) (int, []float32) {
+func storyTestReadEmbedding(t *testing.T, pool *db.DB, articleID int64, modelName string) (int, []float32) {
 	t.Helper()
 	var (
 		dims int
-		vec  pgvector.Vector
+		blob []byte
 	)
 	if err := pool.QueryRow(context.Background(), `
 		SELECT dims, embedding
 		FROM article_embeddings
-		WHERE article_id = $1 AND model = $2`,
-		articleID, modelName).Scan(&dims, &vec); err != nil {
+		WHERE article_id = ? AND model = ?`,
+		articleID, modelName).Scan(&dims, &blob); err != nil {
 		t.Fatalf("read embedding for article %d: %v", articleID, err)
 	}
-	return dims, vec.Slice()
+	vec, err := db.DecodeVector(blob)
+	if err != nil {
+		t.Fatalf("decode embedding for article %d: %v", articleID, err)
+	}
+	return dims, vec
 }
 
 func storyTestAssertVector(t *testing.T, label string, got, want []float32) {
@@ -162,7 +160,7 @@ func (f *storyFakeEmbedder) Embed(_ context.Context, modelName string, texts []s
 }
 
 func TestArticleEmbedderCombinesExtractedTextAndEnqueuesDownstream(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 
 	feedID := storyTestFeed(t, pool, "Feed One", "https://feed-one.example/rss")
@@ -231,7 +229,7 @@ func TestArticleEmbedderCombinesExtractedTextAndEnqueuesDownstream(t *testing.T)
 }
 
 func TestArticleEmbedderBatch(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 
 	feedOne := storyTestFeed(t, pool, "Feed One", "https://feed-one.example/rss")
@@ -334,7 +332,7 @@ func TestFormatEmbeddingInputModelLimits(t *testing.T) {
 }
 
 func TestArticleEmbedderEmbedArchiveBatchNewestFirstAndNoDownstreamJobs(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 
 	feedID := storyTestFeed(t, pool, "Archive Feed", "https://archive.example/rss")
@@ -480,7 +478,7 @@ func (f *archiveSizedFakeEmbedder) Embed(_ context.Context, _ string, texts []st
 }
 
 func TestArticleEmbedderEmbedArchiveBatchDefaultsBatchSize(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 
 	feedID := storyTestFeed(t, pool, "Bulk Archive Feed", "https://bulk-archive.example/rss")

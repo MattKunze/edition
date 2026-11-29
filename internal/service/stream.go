@@ -12,9 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/feeds"
 	"github.com/obra/edition/internal/model"
 )
@@ -23,13 +21,13 @@ import (
 // individual articles. A story cluster is one triage unit: it appears once in
 // a stream and contributes at most one unread count per topic.
 type StreamService struct {
-	pool     *pgxpool.Pool
+	db       *db.DB
 	editions *EditionService
 }
 
-// NewStreamService returns a StreamService backed by pool.
-func NewStreamService(pool *pgxpool.Pool) *StreamService {
-	return &StreamService{pool: pool}
+// NewStreamService returns a StreamService backed by d.
+func NewStreamService(d *db.DB) *StreamService {
+	return &StreamService{db: d}
 }
 
 // WithEditions makes GetSync carry the latest dated edition. A nil service
@@ -51,13 +49,13 @@ SELECT (
 	+ (SELECT count(*) FROM articles a
 	   WHERE NOT a.is_read
 	     AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id))
-)::int`
+)`
 
 const sidebarTopicsSQL = `
 SELECT t.id, t.slug, t.name, t.description, t.source, t.prompt,
-	COALESCE(f.value, 0)::int AS feedback_value,
+	COALESCE(f.value, 0) AS feedback_value,
 	((
-		SELECT count(*)::int
+		SELECT count(*)
 		FROM story_clusters sc
 		WHERE EXISTS (
 			SELECT 1
@@ -72,7 +70,7 @@ SELECT t.id, t.slug, t.name, t.description, t.source, t.prompt,
 			WHERE sca.cluster_id = sc.id AND at.topic_id = t.id
 		)
 	) + (
-		SELECT count(*)::int
+		SELECT count(*)
 		FROM articles a
 		WHERE NOT a.is_read
 			AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id)
@@ -84,7 +82,7 @@ WHERE t.status = 'active'`
 
 const sidebarFeedsSQL = `
 SELECT f.id, f.kind, f.title, f.url, f.category_id, COALESCE(c.name, ''),
-	(SELECT count(*)::int FROM articles a WHERE a.feed_id = f.id AND NOT a.is_read),
+	(SELECT count(*) FROM articles a WHERE a.feed_id = f.id AND NOT a.is_read),
 	COALESCE(f.last_error, ''), f.error_count, f.paused
 FROM feeds f
 LEFT JOIN categories c ON c.id = f.category_id
@@ -99,11 +97,11 @@ ORDER BY lower(name), id`
 // sidebar rows.
 func (s *StreamService) GetSidebar(ctx context.Context) (*model.SidebarData, error) {
 	var data model.SidebarData
-	if err := s.pool.QueryRow(ctx, sidebarAllUnreadSQL).Scan(&data.AllUnread); err != nil {
+	if err := s.db.QueryRow(ctx, sidebarAllUnreadSQL).Scan(&data.AllUnread); err != nil {
 		return nil, fmt.Errorf("count sidebar all-unread: %w", err)
 	}
-	if err := s.pool.QueryRow(ctx,
-		`SELECT count(*)::int FROM articles WHERE is_saved = true`).
+	if err := s.db.QueryRow(ctx,
+		`SELECT count(*) FROM articles WHERE is_saved = true`).
 		Scan(&data.SavedCount); err != nil {
 		return nil, fmt.Errorf("count saved articles: %w", err)
 	}
@@ -127,7 +125,7 @@ func (s *StreamService) GetSidebar(ctx context.Context) (*model.SidebarData, err
 }
 
 func (s *StreamService) loadSidebarTopics(ctx context.Context) ([]model.SidebarTopic, error) {
-	rows, err := s.pool.Query(ctx, sidebarTopicsSQL)
+	rows, err := s.db.Query(ctx, sidebarTopicsSQL)
 	if err != nil {
 		return nil, fmt.Errorf("query sidebar topics: %w", err)
 	}
@@ -170,7 +168,7 @@ func (s *StreamService) loadSidebarTopics(ctx context.Context) ([]model.SidebarT
 }
 
 func (s *StreamService) loadSidebarFeeds(ctx context.Context) ([]model.SidebarFeed, error) {
-	rows, err := s.pool.Query(ctx, sidebarFeedsSQL)
+	rows, err := s.db.Query(ctx, sidebarFeedsSQL)
 	if err != nil {
 		return nil, fmt.Errorf("query sidebar feeds: %w", err)
 	}
@@ -196,7 +194,7 @@ func (s *StreamService) loadSidebarFeeds(ctx context.Context) ([]model.SidebarFe
 }
 
 func (s *StreamService) loadSidebarCategories(ctx context.Context) ([]model.Category, error) {
-	rows, err := s.pool.Query(ctx, sidebarCategoriesSQL)
+	rows, err := s.db.Query(ctx, sidebarCategoriesSQL)
 	if err != nil {
 		return nil, fmt.Errorf("query sidebar categories: %w", err)
 	}
@@ -206,7 +204,7 @@ func (s *StreamService) loadSidebarCategories(ctx context.Context) ([]model.Cate
 	for rows.Next() {
 		var category model.Category
 		var freshrssID *int64
-		if err := rows.Scan(&category.ID, &category.Name, &freshrssID, &category.CreatedAt); err != nil {
+		if err := rows.Scan(&category.ID, &category.Name, &freshrssID, db.ScanTime(&category.CreatedAt)); err != nil {
 			return nil, fmt.Errorf("scan sidebar category: %w", err)
 		}
 		category.FreshRSSID = freshrssID
@@ -455,18 +453,18 @@ type statementBuilder struct {
 
 func (b *statementBuilder) arg(value any) string {
 	b.args = append(b.args, value)
-	return "$" + strconv.Itoa(len(b.args))
+	return "?"
 }
 
 const articleColumns = `a.id, a.feed_id, f.title, a.guid, a.url, COALESCE(a.canonical_url, ''),
 	a.linked_urls, a.title, COALESCE(a.author, ''),
 	COALESCE(a.content_html, ''), COALESCE(a.content_text, ''),
 	COALESCE(a.extracted_html, ''), COALESCE(a.extracted_text, ''),
-	a.extraction_status, COALESCE(a.source_meta, 'null'::jsonb)::text,
+		a.extraction_status, COALESCE(a.source_meta, 'null'),
 	a.published_at, a.fetched_at, a.is_read, a.read_at, a.is_saved, a.saved_at,
 	a.state_updated_at, a.freshrss_id,
-	COALESCE(fb.value, 0)::int,
-	COALESCE(fb.value::real, s.affinity_score, 0)::float8,
+		COALESCE(fb.value, 0),
+		COALESCE(fb.value, s.affinity_score, 0),
 	COALESCE(s.is_dimmed, false) OR COALESCE(fb.value = -1, false)`
 
 const articleJoins = `
@@ -482,14 +480,14 @@ const articleSelectSQL = `SELECT ` + articleColumns + articleJoins
 // HTML and text columns; only a bounded snippet rides along.
 const streamArticleColumns = `a.id, a.feed_id, f.title, a.guid, a.url, COALESCE(a.canonical_url, ''),
 	a.linked_urls, a.title, COALESCE(a.author, ''),
-	LEFT(COALESCE(NULLIF(btrim(a.content_text), ''), btrim(a.extracted_text), ''), 360),
-	CASE WHEN length(btrim(COALESCE(a.content_text, ''))) <= 500
+	substr(COALESCE(NULLIF(trim(a.content_text), ''), trim(a.extracted_text), ''), 1, 360),
+	CASE WHEN length(trim(COALESCE(a.content_text, ''))) <= 500
 		AND length(COALESCE(a.content_html, '')) <= 4096
 	THEN COALESCE(a.content_html, '') ELSE '' END,
 	a.published_at, a.fetched_at, a.is_read, a.read_at, a.is_saved, a.saved_at,
 	a.state_updated_at, a.freshrss_id,
-	COALESCE(fb.value, 0)::int,
-	COALESCE(fb.value::real, s.affinity_score, 0)::float8,
+	COALESCE(fb.value, 0),
+	COALESCE(fb.value, s.affinity_score, 0),
 	COALESCE(s.is_dimmed, false) OR COALESCE(fb.value = -1, false)`
 
 // articleScan holds the nullable columns that model.Article represents with
@@ -507,12 +505,12 @@ type articleScan struct {
 func (a *articleScan) dests() []any {
 	return []any{
 		&a.article.ID, &a.article.FeedID, &a.article.FeedTitle, &a.article.GUID,
-		&a.article.URL, &a.article.CanonicalURL, &a.article.LinkedURLs,
+		&a.article.URL, &a.article.CanonicalURL, db.ScanStringSlice(&a.article.LinkedURLs),
 		&a.article.Title, &a.article.Author, &a.article.ContentHTML,
 		&a.article.ContentText, &a.article.ExtractedHTML, &a.article.ExtractedText,
-		&a.article.ExtractionStatus, &a.sourceMeta, &a.article.PublishedAt,
-		&a.article.FetchedAt, &a.article.IsRead, &a.readAt, &a.article.IsSaved,
-		&a.savedAt, &a.article.StateUpdatedAt, &a.freshrssID, &a.feedback,
+		&a.article.ExtractionStatus, &a.sourceMeta, db.ScanTime(&a.article.PublishedAt),
+		db.ScanTime(&a.article.FetchedAt), &a.article.IsRead, db.ScanNullTime(&a.readAt), &a.article.IsSaved,
+		db.ScanNullTime(&a.savedAt), db.ScanTime(&a.article.StateUpdatedAt), &a.freshrssID, &a.feedback,
 		&a.affinity, &a.article.IsDimmed,
 	}
 }
@@ -553,10 +551,10 @@ type streamArticleScan struct {
 func (a *streamArticleScan) dests() []any {
 	return []any{
 		&a.article.ID, &a.article.FeedID, &a.article.FeedTitle, &a.article.GUID,
-		&a.article.URL, &a.article.CanonicalURL, &a.article.LinkedURLs,
+		&a.article.URL, &a.article.CanonicalURL, db.ScanStringSlice(&a.article.LinkedURLs),
 		&a.article.Title, &a.article.Author, &a.snippet, &a.previewHTML,
-		&a.article.PublishedAt, &a.article.FetchedAt, &a.article.IsRead,
-		&a.readAt, &a.article.IsSaved, &a.savedAt, &a.article.StateUpdatedAt,
+		db.ScanTime(&a.article.PublishedAt), db.ScanTime(&a.article.FetchedAt), &a.article.IsRead,
+		db.ScanNullTime(&a.readAt), &a.article.IsSaved, db.ScanNullTime(&a.savedAt), db.ScanTime(&a.article.StateUpdatedAt),
 		&a.freshrssID, &a.feedback, &a.affinity, &a.article.IsDimmed,
 	}
 }
@@ -594,8 +592,12 @@ func articleConditions(builder *statementBuilder, q model.StreamQuery) []string 
 		conditions = append(conditions, "NOT a.is_read")
 	}
 	if q.Query != "" {
-		conditions = append(conditions,
-			"a.search_tsv @@ websearch_to_tsquery('english', "+builder.arg(q.Query)+")")
+		if fts := db.FormatFTSQuery(q.Query); fts != "" {
+			conditions = append(conditions,
+				"a.id IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH "+builder.arg(fts)+")")
+		} else {
+			conditions = append(conditions, "1 = 0")
+		}
 	}
 	return conditions
 }
@@ -669,7 +671,7 @@ func (s *StreamService) loadChronoArticlePage(ctx context.Context, q model.Strea
 // scanStreamArticles runs a lightweight article query and assembles the
 // stream entries, loading topic badges for only the rows it scanned.
 func (s *StreamService) scanStreamArticles(ctx context.Context, sql string, args []any) ([]streamEntry, error) {
-	rows, err := s.pool.Query(ctx, sql, args...)
+	rows, err := s.db.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query stream articles: %w", err)
 	}
@@ -753,9 +755,9 @@ func (s *StreamService) hydrateLeadImages(ctx context.Context, items []model.Str
 		return nil
 	}
 
-	rows, err := s.pool.Query(ctx,
+	rows, err := s.db.Query(ctx,
 		`SELECT id, url, COALESCE(content_html, ''), COALESCE(extracted_html, '')
-FROM articles WHERE id = ANY($1)`, articleIDs)
+FROM articles WHERE id IN (SELECT value FROM json_each(?))`, db.JSONInt64s(articleIDs))
 	if err != nil {
 		return fmt.Errorf("query lead images: %w", err)
 	}
@@ -840,22 +842,26 @@ func (s *StreamService) loadClusterEntries(ctx context.Context, q model.StreamQu
 		}
 	}
 	if q.Query != "" {
-		conditions = append(conditions, `EXISTS (
-			SELECT 1
-			FROM story_cluster_articles m
-			JOIN articles ma ON ma.id = m.article_id
-			WHERE m.cluster_id = sc.id
-			  AND ma.search_tsv @@ websearch_to_tsquery('english', `+builder.arg(q.Query)+`)
-		)`)
+		if fts := db.FormatFTSQuery(q.Query); fts != "" {
+			conditions = append(conditions, `EXISTS (
+				SELECT 1
+				FROM story_cluster_articles m
+				JOIN articles ma ON ma.id = m.article_id
+				WHERE m.cluster_id = sc.id
+				  AND ma.id IN (SELECT rowid FROM articles_fts WHERE articles_fts MATCH `+builder.arg(fts)+`)
+			)`)
+		} else {
+			conditions = append(conditions, "1 = 0")
+		}
 	}
 
 	sql := `SELECT sc.id, sc.headline, COALESCE(sc.overview_html, ''), sc.last_published_at,
-	COALESCE(cf.value, 0)::int
+	COALESCE(cf.value, 0)
 FROM story_clusters sc
 LEFT JOIN feedback cf ON cf.target_type = 'cluster' AND cf.target_id = sc.id
 WHERE ` + strings.Join(conditions, "\n  AND ")
 
-	rows, err := s.pool.Query(ctx, sql, builder.args...)
+	rows, err := s.db.Query(ctx, sql, builder.args...)
 	if err != nil {
 		return nil, fmt.Errorf("query stream clusters: %w", err)
 	}
@@ -866,7 +872,7 @@ WHERE ` + strings.Join(conditions, "\n  AND ")
 	for rows.Next() {
 		var cluster clusterRow
 		var feedback int
-		if err := rows.Scan(&cluster.id, &cluster.headline, &cluster.overviewHTML, &cluster.lastPublished, &feedback); err != nil {
+		if err := rows.Scan(&cluster.id, &cluster.headline, &cluster.overviewHTML, db.ScanTime(&cluster.lastPublished), &feedback); err != nil {
 			return nil, fmt.Errorf("scan stream cluster: %w", err)
 		}
 		cluster.feedbackValue = int16(feedback)
@@ -904,14 +910,14 @@ func (s *StreamService) loadClusterMembers(ctx context.Context, clusterIDs []int
 		return members, nil
 	}
 
-	rows, err := s.pool.Query(ctx, `SELECT sca.cluster_id, `+streamArticleColumns+`,
-	COALESCE(char_length(NULLIF(a.extracted_text, '')), char_length(a.content_text), 0)
+	rows, err := s.db.Query(ctx, `SELECT sca.cluster_id, `+streamArticleColumns+`,
+	COALESCE(length(NULLIF(a.extracted_text, '')), length(a.content_text), 0)
 FROM story_cluster_articles sca
 JOIN articles a ON a.id = sca.article_id
 JOIN feeds f ON f.id = a.feed_id
 LEFT JOIN article_scores s ON s.article_id = a.id
 LEFT JOIN feedback fb ON fb.target_type = 'article' AND fb.target_id = a.id
-WHERE sca.cluster_id = ANY($1)`, clusterIDs)
+WHERE sca.cluster_id IN (SELECT value FROM json_each(?))`, db.JSONInt64s(clusterIDs))
 	if err != nil {
 		return nil, fmt.Errorf("query cluster members: %w", err)
 	}
@@ -1043,12 +1049,12 @@ func (s *StreamService) loadArticleTopics(ctx context.Context, articleIDs []int6
 		return topics, nil
 	}
 
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		SELECT at.article_id, t.id, t.slug, t.name, at.confidence
 		FROM article_topics at
 		JOIN topics t ON t.id = at.topic_id
-		WHERE at.article_id = ANY($1)
-		ORDER BY at.article_id, at.confidence DESC, t.name ASC, t.id ASC`, articleIDs)
+		WHERE at.article_id IN (SELECT value FROM json_each(?))
+		ORDER BY at.article_id, at.confidence DESC, t.name ASC, t.id ASC`, db.JSONInt64s(articleIDs))
 	if err != nil {
 		return nil, fmt.Errorf("query article topics: %w", err)
 	}
@@ -1071,9 +1077,9 @@ func (s *StreamService) loadArticleTopics(ctx context.Context, articleIDs []int6
 // GetArticle returns one article with its feed title, topic badges, and
 // derived scoring state.
 func (s *StreamService) GetArticle(ctx context.Context, id int64) (*model.Article, error) {
-	row := s.pool.QueryRow(ctx, articleSelectSQL+"\nWHERE a.id = $1", id)
+	row := s.db.QueryRow(ctx, articleSelectSQL+"\nWHERE a.id = ?", id)
 	article, err := scanArticle(row)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, db.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {

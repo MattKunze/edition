@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/obra/edition/internal/db"
 )
 
@@ -79,29 +77,29 @@ func editionFakeInput(t *testing.T, fake *editionFakeGenerator, marker string) s
 	return ""
 }
 
-func editionTestTopic(t *testing.T, pool *pgxpool.Pool, slug, name, description, source, prompt string) int64 {
+func editionTestTopic(t *testing.T, pool *db.DB, slug, name, description, source, prompt string) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(context.Background(), `
+	if err := pool.WriteQueryRow(context.Background(), `
 		INSERT INTO topics (slug, name, description, source, prompt)
-		VALUES ($1, $2, $3, $4, $5)
+		VALUES (?, ?, ?, ?, ?)
 		RETURNING id`, slug, name, description, source, prompt).Scan(&id); err != nil {
 		t.Fatalf("insert topic %q: %v", name, err)
 	}
 	return id
 }
 
-func editionTestTagArticle(t *testing.T, pool *pgxpool.Pool, articleID, topicID int64) {
+func editionTestTagArticle(t *testing.T, pool *db.DB, articleID, topicID int64) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `
 		INSERT INTO article_topics (article_id, topic_id, confidence)
-		VALUES ($1, $2, 0.9)`, articleID, topicID); err != nil {
+		VALUES (?, ?, 0.9)`, articleID, topicID); err != nil {
 		t.Fatalf("tag article %d with topic %d: %v", articleID, topicID, err)
 	}
 }
 
 func TestEditionGeneratorBuildsDatedEditionAndValidatesCitations(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
 
@@ -112,7 +110,7 @@ func TestEditionGeneratorBuildsDatedEditionAndValidatesCitations(t *testing.T) {
 	keyboardTopic := editionTestTopic(t, pool, "keyboards", "Mechanical Keyboards", "Split keyboards", "manual", "Split ergonomic keyboards and QMK firmware.")
 	gossipTopic := editionTestTopic(t, pool, "gossip", "Celebrity Gossip", "Celebrity news", "auto", "")
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO feedback (target_type, target_id, value) VALUES ('topic', $1, -1)`, gossipTopic); err != nil {
+		`INSERT INTO feedback (target_type, target_id, value) VALUES ('topic', ?, -1)`, gossipTopic); err != nil {
 		t.Fatalf("dim gossip topic: %v", err)
 	}
 
@@ -282,10 +280,10 @@ func TestEditionGeneratorBuildsDatedEditionAndValidatesCitations(t *testing.T) {
 	if got := countRows(`SELECT count(*) FROM edition_topic_briefs`); got != 2 {
 		t.Fatalf("edition_topic_briefs rows = %d, want 2", got)
 	}
-	if got := countRows(`SELECT count(*) FROM edition_topic_briefs WHERE topic_id = $1`, gossipTopic); got != 0 {
+	if got := countRows(`SELECT count(*) FROM edition_topic_briefs WHERE topic_id = ?`, gossipTopic); got != 0 {
 		t.Fatalf("dimmed topic briefs = %d, want 0", got)
 	}
-	if got := countRows(`SELECT count(*) FROM edition_topic_briefs WHERE topic_id = $1 AND $2 = ANY(cited_article_ids)`, aiTopic, 999999); got != 0 {
+	if got := countRows(`SELECT count(*) FROM edition_topic_briefs WHERE topic_id = ? AND EXISTS (SELECT 1 FROM json_each(cited_article_ids) WHERE value = ?)`, aiTopic, 999999); got != 0 {
 		t.Fatalf("hallucinated article id persisted in %d briefs, want 0", got)
 	}
 
@@ -311,7 +309,7 @@ func TestEditionGeneratorBuildsDatedEditionAndValidatesCitations(t *testing.T) {
 }
 
 func TestEditionGeneratorSkipsWhenNoRecentArticles(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
 
@@ -393,7 +391,7 @@ func TestEditionGeneratorSkipsWhenNoRecentArticles(t *testing.T) {
 }
 
 func TestEditionGeneratorWidensWindowAndSkipsEmptyTopics(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
 
@@ -492,7 +490,7 @@ func (f *editionPartialFailLLM) GenerateJSON(_ context.Context, _ string, instru
 
 func TestEditionGeneratorPartialTopicFailureAndErrEditionEmpty(t *testing.T) {
 	ctx := context.Background()
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	now := time.Date(2026, 11, 29, 4, 0, 0, 0, time.UTC)
 
 	emptyGen := NewEditionGenerator(pool, &editionPartialFailLLM{blurb: "unused"}, "test-llm", "UTC", nil)

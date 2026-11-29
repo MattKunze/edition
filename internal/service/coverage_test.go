@@ -10,9 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pgvector/pgvector-go"
-
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 	"github.com/obra/edition/internal/service"
@@ -111,43 +108,43 @@ func coverageSizedPlaneVector(dims int, first, second float32) []float32 {
 	return vec
 }
 
-func seedCoverageFeed(t *testing.T, ctx context.Context, pool *pgxpool.Pool, title, url string) int64 {
+func seedCoverageFeed(t *testing.T, ctx context.Context, d *db.DB, title, url string) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (url, title) VALUES ($1, $2) RETURNING id`, url, title).Scan(&id); err != nil {
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, ?) RETURNING id`, url, title).Scan(&id); err != nil {
 		t.Fatalf("seed coverage feed %q: %v", title, err)
 	}
 	return id
 }
 
-func seedCoverageArticle(t *testing.T, ctx context.Context, pool *pgxpool.Pool, feedID int64, title string, publishedAt time.Time, isRead bool) int64 {
+func seedCoverageArticle(t *testing.T, ctx context.Context, d *db.DB, feedID int64, title string, publishedAt time.Time, isRead bool) int64 {
 	t.Helper()
 	slug := strings.ToLower(strings.ReplaceAll(title, " ", "-"))
 	var id int64
-	if err := pool.QueryRow(ctx, `
+	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO articles (feed_id, guid, url, title, content_text, published_at, is_read)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`,
 		feedID, title, "https://example.com/coverage/"+slug, title,
-		title+" background body text for previous coverage.", publishedAt, isRead).Scan(&id); err != nil {
+		title+" background body text for previous coverage.", db.FormatTime(publishedAt), isRead).Scan(&id); err != nil {
 		t.Fatalf("seed coverage article %q: %v", title, err)
 	}
 	return id
 }
 
-func seedCoverageEmbedding(t *testing.T, ctx context.Context, pool *pgxpool.Pool, articleID int64, modelName string, dims int, vec []float32) {
+func seedCoverageEmbedding(t *testing.T, ctx context.Context, d *db.DB, articleID int64, modelName string, dims int, vec []float32) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `
+	if _, err := d.Exec(ctx, `
 		INSERT INTO article_embeddings (article_id, model, dims, embedding)
-		VALUES ($1, $2, $3, $4)`,
-		articleID, modelName, dims, pgvector.NewVector(vec)); err != nil {
+		VALUES (?, ?, ?, ?)`,
+		articleID, modelName, dims, db.EncodeVector(vec)); err != nil {
 		t.Fatalf("seed embedding for article %d: %v", articleID, err)
 	}
 }
 
 func seedCoverageCluster(
-	t *testing.T, ctx context.Context, pool *pgxpool.Pool,
+	t *testing.T, ctx context.Context, d *db.DB,
 	headline, embedModel string, centroid []float32, centroidDims int,
 	firstPublished, lastPublished time.Time, articleCount, distinctFeeds int,
 	memberIDs []int64,
@@ -155,22 +152,22 @@ func seedCoverageCluster(
 	t.Helper()
 	var centroidArg any
 	if len(centroid) > 0 {
-		centroidArg = pgvector.NewVector(centroid)
+		centroidArg = db.EncodeVector(centroid)
 	}
 	var id int64
-	if err := pool.QueryRow(ctx, `
+	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO story_clusters (
 			headline, embedding_model, centroid_dims, centroid,
 			first_published_at, last_published_at, article_count, distinct_feed_count
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`,
 		headline, embedModel, centroidDims, centroidArg,
-		firstPublished, lastPublished, articleCount, distinctFeeds).Scan(&id); err != nil {
+		db.FormatTime(firstPublished), db.FormatTime(lastPublished), articleCount, distinctFeeds).Scan(&id); err != nil {
 		t.Fatalf("seed coverage cluster %q: %v", headline, err)
 	}
 	for _, articleID := range memberIDs {
-		if _, err := pool.Exec(ctx, `
-			INSERT INTO story_cluster_articles (cluster_id, article_id) VALUES ($1, $2)`,
+		if _, err := d.Exec(ctx, `
+			INSERT INTO story_cluster_articles (cluster_id, article_id) VALUES (?, ?)`,
 			id, articleID); err != nil {
 			t.Fatalf("add article %d to coverage cluster %d: %v", articleID, id, err)
 		}
@@ -196,26 +193,26 @@ func assertCoverageItemsEqual(t *testing.T, got, want []model.PreviousCoverageIt
 }
 
 func TestCoverageServiceClusterAndArticlePreviousCoverage(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	now := time.Now().UTC().Truncate(time.Second)
 
-	feedA := seedCoverageFeed(t, ctx, pool, "Alpha News", "https://alpha.example/rss")
-	feedB := seedCoverageFeed(t, ctx, pool, "Beta Wire", "https://beta.example/rss")
-	feedC := seedCoverageFeed(t, ctx, pool, "Gamma Review", "https://gamma.example/rss")
+	feedA := seedCoverageFeed(t, ctx, d, "Alpha News", "https://alpha.example/rss")
+	feedB := seedCoverageFeed(t, ctx, d, "Beta Wire", "https://beta.example/rss")
+	feedC := seedCoverageFeed(t, ctx, d, "Gamma Review", "https://gamma.example/rss")
 
 	// Current cluster: two members published today, plus a stale centroid from
 	// an older embedding model. The stale centroid points along an unused axis,
 	// so using it instead of averaging the member embeddings would return no
 	// previous coverage at all.
 	currentRef := now.Add(-2 * time.Hour)
-	currentA1 := seedCoverageArticle(t, ctx, pool, feedA, "Acme unveils a new widget", now.Add(-90*time.Minute), false)
-	currentA2 := seedCoverageArticle(t, ctx, pool, feedB, "Acme widget launch hands-on", now.Add(-80*time.Minute), true)
-	seedCoverageEmbedding(t, ctx, pool, currentA1, coverageEmbedModel, coverageDims, coverageAxisVector(0))
-	seedCoverageEmbedding(t, ctx, pool, currentA2, coverageEmbedModel, coverageDims, coverageAxisVector(0))
-	currentCluster := seedCoverageCluster(t, ctx, pool,
+	currentA1 := seedCoverageArticle(t, ctx, d, feedA, "Acme unveils a new widget", now.Add(-90*time.Minute), false)
+	currentA2 := seedCoverageArticle(t, ctx, d, feedB, "Acme widget launch hands-on", now.Add(-80*time.Minute), true)
+	seedCoverageEmbedding(t, ctx, d, currentA1, coverageEmbedModel, coverageDims, coverageAxisVector(0))
+	seedCoverageEmbedding(t, ctx, d, currentA2, coverageEmbedModel, coverageDims, coverageAxisVector(0))
+	currentCluster := seedCoverageCluster(t, ctx, d,
 		"Acme unveils the new widget", "old-model", coverageAxisVector(1023), coverageDims,
 		currentRef, now.Add(-80*time.Minute), 2, 2, []int64{currentA1, currentA2})
 
@@ -224,38 +221,38 @@ func TestCoverageServiceClusterAndArticlePreviousCoverage(t *testing.T) {
 	// item whose is_read reflects the whole cluster (not the lead) is false.
 	historicalFirst := now.Add(-20 * 24 * time.Hour)
 	historicalLast := historicalFirst.Add(time.Hour)
-	historicalB1 := seedCoverageArticle(t, ctx, pool, feedA, "Acme widget recall expands", historicalFirst, true)
-	historicalB2 := seedCoverageArticle(t, ctx, pool, feedB, "Acme widget recall: what owners should know", historicalLast, false)
+	historicalB1 := seedCoverageArticle(t, ctx, d, feedA, "Acme widget recall expands", historicalFirst, true)
+	historicalB2 := seedCoverageArticle(t, ctx, d, feedB, "Acme widget recall: what owners should know", historicalLast, false)
 	for _, id := range []int64{historicalB1, historicalB2} {
-		seedCoverageEmbedding(t, ctx, pool, id, coverageEmbedModel, coverageDims, coveragePlaneVector(0.995, 0.0999))
+		seedCoverageEmbedding(t, ctx, d, id, coverageEmbedModel, coverageDims, coveragePlaneVector(0.995, 0.0999))
 	}
-	historicalCluster := seedCoverageCluster(t, ctx, pool,
+	historicalCluster := seedCoverageCluster(t, ctx, d,
 		"Acme widget recall", coverageEmbedModel, coverageAxisVector(0), coverageDims,
 		historicalFirst, historicalLast, 2, 2, []int64{historicalB1, historicalB2})
 
 	// Related standalone post 60 days ago: close enough to the current cluster
 	// to pass the vector floor, and approved by the decider.
 	relatedAt := now.Add(-60 * 24 * time.Hour)
-	relatedArticle := seedCoverageArticle(t, ctx, pool, feedC, "Acme widget five-year retrospective", relatedAt, true)
-	seedCoverageEmbedding(t, ctx, pool, relatedArticle, coverageEmbedModel, coverageDims, coveragePlaneVector(0.8, 0.6))
+	relatedArticle := seedCoverageArticle(t, ctx, d, feedC, "Acme widget five-year retrospective", relatedAt, true)
+	seedCoverageEmbedding(t, ctx, d, relatedArticle, coverageEmbedModel, coverageDims, coveragePlaneVector(0.8, 0.6))
 
 	// Unrelated post 30 days ago: orthogonal to the current story.
-	unrelatedArticle := seedCoverageArticle(t, ctx, pool, feedC, "Local bakery wins an award", now.Add(-30*24*time.Hour), true)
-	seedCoverageEmbedding(t, ctx, pool, unrelatedArticle, coverageEmbedModel, coverageDims, coverageAxisVector(1))
+	unrelatedArticle := seedCoverageArticle(t, ctx, d, feedC, "Local bakery wins an award", now.Add(-30*24*time.Hour), true)
+	seedCoverageEmbedding(t, ctx, d, unrelatedArticle, coverageEmbedModel, coverageDims, coverageAxisVector(1))
 
 	// Same-day burst post: only two hours older than the current story and
 	// vectorially identical, so only the 24-hour cutoff keeps it out.
-	sameDayArticle := seedCoverageArticle(t, ctx, pool, feedA, "Acme widget same-day burst", now.Add(-4*time.Hour), false)
-	seedCoverageEmbedding(t, ctx, pool, sameDayArticle, coverageEmbedModel, coverageDims, coverageAxisVector(0))
+	sameDayArticle := seedCoverageArticle(t, ctx, d, feedA, "Acme widget same-day burst", now.Add(-4*time.Hour), false)
+	seedCoverageEmbedding(t, ctx, d, sameDayArticle, coverageEmbedModel, coverageDims, coverageAxisVector(0))
 
 	// Ancient standalone post 90 days ago. It is similar to the 60-day-old
 	// article but not to the current cluster, so it only surfaces on the
 	// article's own previous-coverage lookup.
-	ancientArticle := seedCoverageArticle(t, ctx, pool, feedC, "Acme widget: the original patent", now.Add(-90*24*time.Hour), true)
-	seedCoverageEmbedding(t, ctx, pool, ancientArticle, coverageEmbedModel, coverageDims, coveragePlaneVector(0.342, 0.94))
+	ancientArticle := seedCoverageArticle(t, ctx, d, feedC, "Acme widget: the original patent", now.Add(-90*24*time.Hour), true)
+	seedCoverageEmbedding(t, ctx, d, ancientArticle, coverageEmbedModel, coverageDims, coveragePlaneVector(0.342, 0.94))
 
 	decider := &coverageStubDecider{}
-	svc := service.NewCoverageService(pool, nil, decider, coverageEmbedModel, coverageDeciderModel)
+	svc := service.NewCoverageService(d, nil, decider, coverageEmbedModel, coverageDeciderModel)
 
 	first, err := svc.GetClusterPreviousCoverage(ctx, currentCluster, false)
 	if err != nil {
@@ -393,44 +390,43 @@ func TestCoverageServiceClusterAndArticlePreviousCoverage(t *testing.T) {
 	}
 }
 
-// TestCoverageServiceFallbackDimensionsWithoutDecider covers the generic
-// vector-cast fallback used by non-production dimensions, the nil-decider
-// similarity threshold, same-cluster sibling exclusion, and on-demand article
-// embedding.
+// TestCoverageServiceFallbackDimensionsWithoutDecider covers non-production
+// embedding dimensions through the vector index, the nil-decider similarity
+// threshold, same-cluster sibling exclusion, and on-demand article embedding.
 func TestCoverageServiceFallbackDimensionsWithoutDecider(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	const modelName = "coverage-fallback-4d"
 	now := time.Now().UTC().Truncate(time.Second)
-	feedA := seedCoverageFeed(t, ctx, pool, "Fallback Alpha", "https://fallback-alpha.example/rss")
-	feedB := seedCoverageFeed(t, ctx, pool, "Fallback Beta", "https://fallback-beta.example/rss")
+	feedA := seedCoverageFeed(t, ctx, d, "Fallback Alpha", "https://fallback-alpha.example/rss")
+	feedB := seedCoverageFeed(t, ctx, d, "Fallback Beta", "https://fallback-beta.example/rss")
 
 	relatedAt := now.Add(-10 * 24 * time.Hour)
-	current := seedCoverageArticle(t, ctx, pool, feedA, "Narrow current story", now.Add(-time.Hour), false)
-	seedCoverageEmbedding(t, ctx, pool, current, modelName, 4, []float32{1, 0, 0, 0})
+	current := seedCoverageArticle(t, ctx, d, feedA, "Narrow current story", now.Add(-time.Hour), false)
+	seedCoverageEmbedding(t, ctx, d, current, modelName, 4, []float32{1, 0, 0, 0})
 
 	// Same-cluster sibling ten days old: older than the burst cutoff, so only
 	// the explicit sibling exclusion keeps it out of the current article's
 	// previous coverage.
-	sibling := seedCoverageArticle(t, ctx, pool, feedB, "Narrow current story sibling", relatedAt, true)
-	seedCoverageEmbedding(t, ctx, pool, sibling, modelName, 4, []float32{0.8, 0.6, 0, 0})
-	seedCoverageCluster(t, ctx, pool, "Narrow current story cluster", "",
+	sibling := seedCoverageArticle(t, ctx, d, feedB, "Narrow current story sibling", relatedAt, true)
+	seedCoverageEmbedding(t, ctx, d, sibling, modelName, 4, []float32{0.8, 0.6, 0, 0})
+	seedCoverageCluster(t, ctx, d, "Narrow current story cluster", "",
 		nil, 0, now.Add(-time.Hour), now.Add(-time.Hour), 2, 2, []int64{current, sibling})
 
-	related := seedCoverageArticle(t, ctx, pool, feedB, "Narrow related story", relatedAt, true)
-	seedCoverageEmbedding(t, ctx, pool, related, modelName, 4, []float32{0.8, 0.6, 0, 0})
+	related := seedCoverageArticle(t, ctx, d, feedB, "Narrow related story", relatedAt, true)
+	seedCoverageEmbedding(t, ctx, d, related, modelName, 4, []float32{0.8, 0.6, 0, 0})
 
-	unrelated := seedCoverageArticle(t, ctx, pool, feedA, "Narrow unrelated story", relatedAt, true)
-	seedCoverageEmbedding(t, ctx, pool, unrelated, modelName, 4, []float32{0, 1, 0, 0})
+	unrelated := seedCoverageArticle(t, ctx, d, feedA, "Narrow unrelated story", relatedAt, true)
+	seedCoverageEmbedding(t, ctx, d, unrelated, modelName, 4, []float32{0, 1, 0, 0})
 
 	// This article has no embedding yet and is older than every other article,
 	// so the lookup returns nothing while still storing the on-demand vector.
-	unembedded := seedCoverageArticle(t, ctx, pool, feedA, "Narrow ancient story", now.Add(-200*24*time.Hour), true)
+	unembedded := seedCoverageArticle(t, ctx, d, feedA, "Narrow ancient story", now.Add(-200*24*time.Hour), true)
 
 	embedder := &coverageStubEmbedder{vec: []float32{0.8, 0.6, 0, 0}}
-	svc := service.NewCoverageService(pool, embedder, nil, modelName, "")
+	svc := service.NewCoverageService(d, embedder, nil, modelName, "")
 
 	coverage, err := svc.GetArticlePreviousCoverage(ctx, current, false)
 	if err != nil {
@@ -468,42 +464,47 @@ func TestCoverageServiceFallbackDimensionsWithoutDecider(t *testing.T) {
 	}
 	var (
 		storedDims int
-		storedText string
+		storedBlob []byte
 	)
-	if err := pool.QueryRow(ctx, `
-		SELECT dims, embedding::text
+	if err := d.QueryRow(ctx, `
+		SELECT dims, embedding
 		FROM article_embeddings
-		WHERE article_id = $1 AND model = $2`,
-		unembedded, modelName).Scan(&storedDims, &storedText); err != nil {
+		WHERE article_id = ? AND model = ?`,
+		unembedded, modelName).Scan(&storedDims, &storedBlob); err != nil {
 		t.Fatalf("load on-demand article embedding: %v", err)
 	}
-	if storedDims != 4 || storedText == "" {
-		t.Fatalf("stored on-demand embedding dims=%d text=%q, want 4 dims", storedDims, storedText)
+	storedVec, err := db.DecodeVector(storedBlob)
+	if err != nil {
+		t.Fatalf("decode on-demand article embedding: %v", err)
+	}
+	if storedDims != 4 || len(storedVec) != 4 {
+		t.Fatalf("stored on-demand embedding dims=%d decoded=%d, want 4 dims", storedDims, len(storedVec))
 	}
 }
 
-// TestCoverageServiceStandardDimensionQueries exercises the exact vector and
-// halfvec cast expressions used by the 768- and 3584-dim partial HNSW indexes.
+// TestCoverageServiceStandardDimensionQueries exercises previous-coverage
+// vector search at the production embedding dimensions through the real
+// SQLite vector index.
 func TestCoverageServiceStandardDimensionQueries(t *testing.T) {
-	for _, dims := range []int{768, 3584} {
+	for _, dims := range []int{768, 1024, 3584} {
 		t.Run(fmt.Sprintf("%dd", dims), func(t *testing.T) {
-			pool := db.NewTestPool(t)
+			d := db.NewTestDB(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 
 			now := time.Now().UTC().Truncate(time.Second)
-			feed := seedCoverageFeed(t, ctx, pool, "Dimension Wire", fmt.Sprintf("https://dimension-%d.example/rss", dims))
+			feed := seedCoverageFeed(t, ctx, d, "Dimension Wire", fmt.Sprintf("https://dimension-%d.example/rss", dims))
 
-			current := seedCoverageArticle(t, ctx, pool, feed, "Dimension current story", now.Add(-time.Hour), false)
-			seedCoverageEmbedding(t, ctx, pool, current, coverageEmbedModel, dims, coverageSizedPlaneVector(dims, 1, 0))
+			current := seedCoverageArticle(t, ctx, d, feed, "Dimension current story", now.Add(-time.Hour), false)
+			seedCoverageEmbedding(t, ctx, d, current, coverageEmbedModel, dims, coverageSizedPlaneVector(dims, 1, 0))
 
-			related := seedCoverageArticle(t, ctx, pool, feed, "Dimension related story", now.Add(-10*24*time.Hour), true)
-			seedCoverageEmbedding(t, ctx, pool, related, coverageEmbedModel, dims, coverageSizedPlaneVector(dims, 0.8, 0.6))
+			related := seedCoverageArticle(t, ctx, d, feed, "Dimension related story", now.Add(-10*24*time.Hour), true)
+			seedCoverageEmbedding(t, ctx, d, related, coverageEmbedModel, dims, coverageSizedPlaneVector(dims, 0.8, 0.6))
 
-			unrelated := seedCoverageArticle(t, ctx, pool, feed, "Dimension unrelated story", now.Add(-10*24*time.Hour), true)
-			seedCoverageEmbedding(t, ctx, pool, unrelated, coverageEmbedModel, dims, coverageSizedPlaneVector(dims, 0, 1))
+			unrelated := seedCoverageArticle(t, ctx, d, feed, "Dimension unrelated story", now.Add(-10*24*time.Hour), true)
+			seedCoverageEmbedding(t, ctx, d, unrelated, coverageEmbedModel, dims, coverageSizedPlaneVector(dims, 0, 1))
 
-			svc := service.NewCoverageService(pool, nil, nil, coverageEmbedModel, "")
+			svc := service.NewCoverageService(d, nil, nil, coverageEmbedModel, "")
 			coverage, err := svc.GetArticlePreviousCoverage(ctx, current, false)
 			if err != nil {
 				t.Fatalf("GetArticlePreviousCoverage for %d dims: %v", dims, err)

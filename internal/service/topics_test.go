@@ -44,9 +44,9 @@ func TestTopicServiceCustomCRUDAndBackfillEnqueue(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	enqueuer := &recordingEnqueuer{}
-	svc := service.NewTopicService(pool, enqueuer)
+	svc := service.NewTopicService(d, enqueuer)
 
 	if _, err := svc.CreateTopic(ctx, "   ", "prompt"); !errors.Is(err, service.ErrInvalidInput) {
 		t.Fatalf("CreateTopic blank name error = %v, want ErrInvalidInput", err)
@@ -102,7 +102,7 @@ func TestTopicServiceCustomCRUDAndBackfillEnqueue(t *testing.T) {
 
 	// Seed an auto-discovered topic and verify UpdateTopic/DeleteTopic reject it.
 	var autoID int64
-	if err := pool.QueryRow(ctx, `
+	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO topics (slug, name, description, source, status)
 		VALUES ('auto-ai', 'AI', 'Auto topic', 'auto', 'active')
 		RETURNING id`).Scan(&autoID); err != nil {
@@ -116,8 +116,8 @@ func TestTopicServiceCustomCRUDAndBackfillEnqueue(t *testing.T) {
 	}
 
 	// Seed topic feedback and verify DeleteTopic cleans both topic and feedback.
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO feedback (target_type, target_id, value) VALUES ('topic', $1, 1)`, first.ID); err != nil {
+	if _, err := d.Exec(ctx,
+		`INSERT INTO feedback (target_type, target_id, value) VALUES ('topic', ?, 1)`, first.ID); err != nil {
 		t.Fatalf("seed topic feedback: %v", err)
 	}
 	if err := svc.DeleteTopic(ctx, first.ID); err != nil {
@@ -127,8 +127,8 @@ func TestTopicServiceCustomCRUDAndBackfillEnqueue(t *testing.T) {
 		t.Fatalf("second DeleteTopic error = %v, want ErrNotFound", err)
 	}
 	var feedbackCount int
-	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM feedback WHERE target_type = 'topic' AND target_id = $1`, first.ID).Scan(&feedbackCount); err != nil {
+	if err := d.QueryRow(ctx,
+		`SELECT count(*) FROM feedback WHERE target_type = 'topic' AND target_id = ?`, first.ID).Scan(&feedbackCount); err != nil {
 		t.Fatalf("count feedback: %v", err)
 	}
 	if feedbackCount != 0 {
@@ -137,8 +137,8 @@ func TestTopicServiceCustomCRUDAndBackfillEnqueue(t *testing.T) {
 
 	// Verify real jobs.Queue coalesces rapid prompt edits while a backfill is
 	// pending and propagates enqueue errors instead of swallowing them.
-	realQueue := jobs.NewQueue(pool)
-	realSvc := service.NewTopicService(pool, realQueue)
+	realQueue := jobs.NewQueue(d)
+	realSvc := service.NewTopicService(d, realQueue)
 	coalesced, err := realSvc.CreateTopic(ctx, "Rust Async", "Rust async runtime internals.")
 	if err != nil {
 		t.Fatalf("CreateTopic with real queue: %v", err)
@@ -148,8 +148,8 @@ func TestTopicServiceCustomCRUDAndBackfillEnqueue(t *testing.T) {
 		t.Fatalf("UpdateTopic rapid prompt edit: %v", err)
 	}
 	var pendingBackfills int
-	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM jobs WHERE kind = $1 AND status = 'pending' AND (payload->>'topic_id')::bigint = $2`,
+	if err := d.QueryRow(ctx,
+		`SELECT count(*) FROM jobs WHERE kind = ? AND status = 'pending' AND CAST(json_extract(payload, '$.topic_id') AS INTEGER) = ?`,
 		jobs.KindTopicBackfill, coalesced.ID).Scan(&pendingBackfills); err != nil {
 		t.Fatalf("count pending backfills: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestTopicServiceCustomCRUDAndBackfillEnqueue(t *testing.T) {
 	}
 
 	failingEnqueuer := &recordingEnqueuer{err: errors.New("queue offline")}
-	failingSvc := service.NewTopicService(pool, failingEnqueuer)
+	failingSvc := service.NewTopicService(d, failingEnqueuer)
 	if _, err := failingSvc.CreateTopic(ctx, "Failing Queue", "Should surface enqueue failure."); err == nil {
 		t.Fatal("CreateTopic with failing enqueuer returned nil error, want error")
 	}

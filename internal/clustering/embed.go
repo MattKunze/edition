@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
-	"github.com/pgvector/pgvector-go"
 )
 
 const (
@@ -22,16 +20,16 @@ const (
 
 // ArticleEmbedder embeds article text and enqueues downstream clustering work.
 type ArticleEmbedder struct {
-	pool      *pgxpool.Pool
+	db        *db.DB
 	embedder  model.Embedder
 	enqueuer  model.JobEnqueuer
 	modelName string
 }
 
 // NewArticleEmbedder returns an embedder that writes embeddings for modelName.
-func NewArticleEmbedder(pool *pgxpool.Pool, embedder model.Embedder, enqueuer model.JobEnqueuer, modelName string) *ArticleEmbedder {
+func NewArticleEmbedder(d *db.DB, embedder model.Embedder, enqueuer model.JobEnqueuer, modelName string) *ArticleEmbedder {
 	return &ArticleEmbedder{
-		pool:      pool,
+		db:        d,
 		embedder:  embedder,
 		enqueuer:  enqueuer,
 		modelName: modelName,
@@ -52,7 +50,7 @@ func (e *ArticleEmbedder) EmbedBatch(ctx context.Context, articleIDs []int64) er
 
 	texts := make([]string, len(articleIDs))
 	for i, articleID := range articleIDs {
-		text, err := storyEmbeddingText(ctx, e.pool, e.modelName, articleID)
+		text, err := storyEmbeddingText(ctx, e.db, e.modelName, articleID)
 		if err != nil {
 			return err
 		}
@@ -73,15 +71,7 @@ func (e *ArticleEmbedder) EmbedBatch(ctx context.Context, articleIDs []int64) er
 	}
 
 	for i, articleID := range articleIDs {
-		if _, err := e.pool.Exec(ctx, `
-			INSERT INTO article_embeddings (article_id, model, dims, embedding)
-			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (article_id, model) DO UPDATE
-			SET dims = EXCLUDED.dims,
-				embedding = EXCLUDED.embedding,
-				created_at = now()`,
-			articleID, e.modelName, len(vectors[i]), pgvector.NewVector(vectors[i]),
-		); err != nil {
+		if err := db.UpsertArticleEmbedding(ctx, e.db, articleID, e.modelName, vectors[i]); err != nil {
 			return fmt.Errorf("store embedding for article %d: %w", articleID, err)
 		}
 
@@ -118,14 +108,14 @@ func (e *ArticleEmbedder) EmbedArchiveBatch(ctx context.Context, batchSize int) 
 		extractedText string
 	}
 
-	rows, err := e.pool.Query(ctx, `
+	rows, err := e.db.Query(ctx, `
 		SELECT a.id, a.title, COALESCE(a.content_text, ''), COALESCE(a.extracted_text, '')
 		FROM articles a
 		LEFT JOIN article_embeddings e
-			ON e.article_id = a.id AND e.model = $1
+			ON e.article_id = a.id AND e.model = ?
 		WHERE e.article_id IS NULL
 		ORDER BY a.published_at DESC, a.id DESC
-		LIMIT $2`, e.modelName, batchSize)
+		LIMIT ?`, e.modelName, batchSize)
 	if err != nil {
 		return 0, fmt.Errorf("load unembedded articles: %w", err)
 	}
@@ -164,42 +154,34 @@ func (e *ArticleEmbedder) EmbedArchiveBatch(ctx context.Context, batchSize int) 
 		}
 	}
 
-	tx, err := e.pool.Begin(ctx)
+	tx, err := e.db.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin archive embedding transaction: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback() }()
 
 	for i, article := range articles {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO article_embeddings (article_id, model, dims, embedding)
-			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (article_id, model) DO UPDATE
-			SET dims = EXCLUDED.dims,
-				embedding = EXCLUDED.embedding,
-				created_at = now()`,
-			article.id, e.modelName, len(vectors[i]), pgvector.NewVector(vectors[i]),
-		); err != nil {
+		if err := db.UpsertArticleEmbedding(ctx, tx, article.id, e.modelName, vectors[i]); err != nil {
 			return 0, fmt.Errorf("store archive embedding for article %d: %w", article.id, err)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit archive embeddings: %w", err)
 	}
 	return len(articles), nil
 }
 
-func storyEmbeddingText(ctx context.Context, pool *pgxpool.Pool, modelName string, articleID int64) (string, error) {
+func storyEmbeddingText(ctx context.Context, d *db.DB, modelName string, articleID int64) (string, error) {
 	var (
 		title         string
 		contentText   string
 		extractedText string
 	)
-	err := pool.QueryRow(ctx, `
+	err := d.QueryRow(ctx, `
 		SELECT title, COALESCE(content_text, ''), COALESCE(extracted_text, '')
 		FROM articles
-		WHERE id = $1`, articleID).Scan(&title, &contentText, &extractedText)
-	if errors.Is(err, pgx.ErrNoRows) {
+		WHERE id = ?`, articleID).Scan(&title, &contentText, &extractedText)
+	if errors.Is(err, db.ErrNoRows) {
 		return "", fmt.Errorf("article %d not found", articleID)
 	}
 	if err != nil {

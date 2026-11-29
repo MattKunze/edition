@@ -12,9 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pgvector/pgvector-go"
-
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 )
@@ -73,12 +70,12 @@ var (
 	_ model.TextGenerator = (*topicStubLLM)(nil)
 )
 
-func topicSeedFeed(t *testing.T, pool *pgxpool.Pool) int64 {
+func topicSeedFeed(t *testing.T, pool *db.DB) int64 {
 	t.Helper()
 	ctx := context.Background()
 	var id int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (url, title) VALUES ($1, $2) RETURNING id`,
+	if err := pool.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, ?) RETURNING id`,
 		"https://example.com/feed.xml", "Test Feed",
 	).Scan(&id); err != nil {
 		t.Fatalf("seed feed: %v", err)
@@ -86,42 +83,38 @@ func topicSeedFeed(t *testing.T, pool *pgxpool.Pool) int64 {
 	return id
 }
 
-func topicSeedArticle(t *testing.T, pool *pgxpool.Pool, feedID int64, index int, title, contentText, extractedText string, publishedAt time.Time) int64 {
+func topicSeedArticle(t *testing.T, pool *db.DB, feedID int64, index int, title, contentText, extractedText string, publishedAt time.Time) int64 {
 	t.Helper()
 	ctx := context.Background()
 	var id int64
-	if err := pool.QueryRow(ctx,
+	if err := pool.WriteQueryRow(ctx,
 		`INSERT INTO articles (feed_id, guid, url, title, content_text, extracted_text, published_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		feedID,
 		fmt.Sprintf("guid-%d", index),
 		fmt.Sprintf("https://example.com/article/%d", index),
-		title, contentText, extractedText, publishedAt,
+		title, contentText, extractedText, db.FormatTime(publishedAt),
 	).Scan(&id); err != nil {
 		t.Fatalf("seed article %q: %v", title, err)
 	}
 	return id
 }
 
-func topicSeedEmbedding(t *testing.T, pool *pgxpool.Pool, articleID int64, modelName string, vec []float32) {
+func topicSeedEmbedding(t *testing.T, pool *db.DB, articleID int64, modelName string, vec []float32) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO article_embeddings (article_id, model, dims, embedding)
-		 VALUES ($1, $2, $3, $4::vector)`,
-		articleID, modelName, len(vec), pgvector.NewVector(vec).String(),
-	); err != nil {
+	if err := db.UpsertArticleEmbedding(ctx, pool, articleID, modelName, vec); err != nil {
 		t.Fatalf("seed embedding for article %d: %v", articleID, err)
 	}
 }
 
-func topicSeedTopic(t *testing.T, pool *pgxpool.Pool, slug, name, description, status string) int64 {
+func topicSeedTopic(t *testing.T, pool *db.DB, slug, name, description, status string) int64 {
 	t.Helper()
 	ctx := context.Background()
 	var id int64
-	if err := pool.QueryRow(ctx,
+	if err := pool.WriteQueryRow(ctx,
 		`INSERT INTO topics (slug, name, description, status)
-		 VALUES ($1, $2, $3, $4) RETURNING id`,
+		 VALUES (?, ?, ?, ?) RETURNING id`,
 		slug, name, description, status,
 	).Scan(&id); err != nil {
 		t.Fatalf("seed topic %q: %v", slug, err)
@@ -129,14 +122,14 @@ func topicSeedTopic(t *testing.T, pool *pgxpool.Pool, slug, name, description, s
 	return id
 }
 
-func topicSetTopicCentroid(t *testing.T, pool *pgxpool.Pool, topicID int64, modelName string, vec []float32) {
+func topicSetTopicCentroid(t *testing.T, pool *db.DB, topicID int64, modelName string, vec []float32) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx,
 		`UPDATE topics
-		 SET embedding_model = $2, centroid_dims = $3, centroid = $4::vector
-		 WHERE id = $1`,
-		topicID, modelName, len(vec), pgvector.NewVector(vec).String(),
+		 SET embedding_model = ?, centroid_dims = ?, centroid = ?
+		 WHERE id = ?`,
+		modelName, len(vec), db.EncodeVector(vec), topicID,
 	); err != nil {
 		t.Fatalf("set centroid for topic %d: %v", topicID, err)
 	}
@@ -150,13 +143,13 @@ func topicTestNorm(vec []float32) float64 {
 	return math.Sqrt(sum)
 }
 
-func topicTestParseVector(t *testing.T, raw string) []float32 {
+func topicTestParseVector(t *testing.T, blob []byte) []float32 {
 	t.Helper()
-	var vec pgvector.Vector
-	if err := vec.Parse(raw); err != nil {
-		t.Fatalf("parse vector %q: %v", raw, err)
+	vec, err := db.DecodeVector(blob)
+	if err != nil {
+		t.Fatalf("decode vector: %v", err)
 	}
-	return vec.Slice()
+	return vec
 }
 
 func topicTestRequireUnitNorm(t *testing.T, name string, vec []float32) {
@@ -267,7 +260,7 @@ func TestSphericalKMeansClampsKAndHandlesEmpty(t *testing.T) {
 }
 
 func TestDiscoverTopicsPreservesExistingSlugsAndArchivesDead(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	feedID := topicSeedFeed(t, pool)
 
@@ -284,13 +277,13 @@ func TestDiscoverTopicsPreservesExistingSlugsAndArchivesDead(t *testing.T) {
 	}
 
 	var aiAgentsID int64
-	if err := pool.QueryRow(ctx,
+	if err := pool.WriteQueryRow(ctx,
 		`INSERT INTO topics (slug, name, description) VALUES ('ai-agents', 'AI Agents', 'old description') RETURNING id`,
 	).Scan(&aiAgentsID); err != nil {
 		t.Fatalf("seed ai-agents: %v", err)
 	}
 	var deadTopicID int64
-	if err := pool.QueryRow(ctx,
+	if err := pool.WriteQueryRow(ctx,
 		`INSERT INTO topics (slug, name, description) VALUES ('dead-topic', 'Dead Topic', 'nothing here') RETURNING id`,
 	).Scan(&deadTopicID); err != nil {
 		t.Fatalf("seed dead-topic: %v", err)
@@ -330,20 +323,20 @@ func TestDiscoverTopicsPreservesExistingSlugsAndArchivesDead(t *testing.T) {
 	}
 
 	var (
-		gotID           int64
-		gotSlug         string
-		gotName         string
-		gotDescription  string
-		gotStatus       string
-		gotDims         int
-		gotModel        string
-		gotCentroidText string
+		gotID          int64
+		gotSlug        string
+		gotName        string
+		gotDescription string
+		gotStatus      string
+		gotDims        int
+		gotModel       string
+		gotCentroid    []byte
 	)
 	if err := pool.QueryRow(ctx,
 		`SELECT id, slug, name, description, status,
-		        coalesce(centroid_dims, -1), coalesce(embedding_model, ''), coalesce(centroid::text, '')
+		        coalesce(centroid_dims, -1), coalesce(embedding_model, ''), coalesce(centroid, x'')
 		 FROM topics WHERE slug = 'ai-agents'`,
-	).Scan(&gotID, &gotSlug, &gotName, &gotDescription, &gotStatus, &gotDims, &gotModel, &gotCentroidText); err != nil {
+	).Scan(&gotID, &gotSlug, &gotName, &gotDescription, &gotStatus, &gotDims, &gotModel, &gotCentroid); err != nil {
 		t.Fatalf("load ai-agents: %v", err)
 	}
 	if gotID != aiAgentsID {
@@ -358,10 +351,10 @@ func TestDiscoverTopicsPreservesExistingSlugsAndArchivesDead(t *testing.T) {
 	if gotDims != topicTestDims || gotModel != topicTestModel {
 		t.Fatalf("ai-agents centroid metadata = (%d, %q), want (%d, %q)", gotDims, gotModel, topicTestDims, topicTestModel)
 	}
-	if gotCentroidText == "" {
+	if len(gotCentroid) == 0 {
 		t.Fatalf("ai-agents centroid is NULL")
 	}
-	aiCentroid := topicTestParseVector(t, gotCentroidText)
+	aiCentroid := topicTestParseVector(t, gotCentroid)
 	topicTestRequireUnitNorm(t, "ai-agents centroid", aiCentroid)
 	axis0 := make([]float32, topicTestDims)
 	axis0[0] = 1
@@ -371,9 +364,9 @@ func TestDiscoverTopicsPreservesExistingSlugsAndArchivesDead(t *testing.T) {
 
 	if err := pool.QueryRow(ctx,
 		`SELECT id, slug, name, description, status,
-		        coalesce(centroid_dims, -1), coalesce(embedding_model, ''), coalesce(centroid::text, '')
+		        coalesce(centroid_dims, -1), coalesce(embedding_model, ''), coalesce(centroid, x'')
 		 FROM topics WHERE slug = 'photography-gear'`,
-	).Scan(&gotID, &gotSlug, &gotName, &gotDescription, &gotStatus, &gotDims, &gotModel, &gotCentroidText); err != nil {
+	).Scan(&gotID, &gotSlug, &gotName, &gotDescription, &gotStatus, &gotDims, &gotModel, &gotCentroid); err != nil {
 		t.Fatalf("load photography-gear: %v", err)
 	}
 	if gotStatus != "active" {
@@ -382,10 +375,10 @@ func TestDiscoverTopicsPreservesExistingSlugsAndArchivesDead(t *testing.T) {
 	if gotDims != topicTestDims || gotModel != topicTestModel {
 		t.Fatalf("photography-gear centroid metadata = (%d, %q), want (%d, %q)", gotDims, gotModel, topicTestDims, topicTestModel)
 	}
-	if gotCentroidText == "" {
+	if len(gotCentroid) == 0 {
 		t.Fatalf("photography-gear centroid is NULL")
 	}
-	photoCentroid := topicTestParseVector(t, gotCentroidText)
+	photoCentroid := topicTestParseVector(t, gotCentroid)
 	topicTestRequireUnitNorm(t, "photography-gear centroid", photoCentroid)
 	axis1 := make([]float32, topicTestDims)
 	axis1[1] = 1
@@ -402,7 +395,7 @@ func TestDiscoverTopicsPreservesExistingSlugsAndArchivesDead(t *testing.T) {
 }
 
 func TestDiscoverTopicsWithoutEmbeddingsIsNoOp(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	llm := &topicStubLLM{planJSON: `{"keep":[],"create":[],"archive":[]}`}
 	mgr := NewTopicManager(pool, &topicStubDecider{scores: map[string]float64{}}, llm, TopicConfig{})
 	if err := mgr.DiscoverTopics(context.Background(), 30); err != nil {
@@ -414,7 +407,7 @@ func TestDiscoverTopicsWithoutEmbeddingsIsNoOp(t *testing.T) {
 }
 
 func TestDiscoverTopicsNoSurvivingClustersSkipsLLM(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	feedID := topicSeedFeed(t, pool)
 
@@ -441,7 +434,7 @@ func TestDiscoverTopicsNoSurvivingClustersSkipsLLM(t *testing.T) {
 }
 
 func TestAssignArticleTopicsMultiLabelCapAtThree(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	feedID := topicSeedFeed(t, pool)
 
@@ -472,12 +465,12 @@ func TestAssignArticleTopicsMultiLabelCapAtThree(t *testing.T) {
 	// Stale assignments: delta fails the threshold and must be replaced, while
 	// alpha's old confidence must be overwritten by the decider's score.
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES ($1, $2, $3)`,
+		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES (?, ?, ?)`,
 		articleID, topicIDs["delta"], float32(0.5)); err != nil {
 		t.Fatalf("seed stale delta assignment: %v", err)
 	}
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES ($1, $2, $3)`,
+		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES (?, ?, ?)`,
 		articleID, topicIDs["alpha"], float32(0.1)); err != nil {
 		t.Fatalf("seed stale alpha assignment: %v", err)
 	}
@@ -524,7 +517,7 @@ func TestAssignArticleTopicsMultiLabelCapAtThree(t *testing.T) {
 		`SELECT t.slug, at.confidence
 		 FROM article_topics at
 		 JOIN topics t ON t.id = at.topic_id
-		 WHERE at.article_id = $1
+		 WHERE at.article_id = ?
 		 ORDER BY t.slug`, articleID)
 	if err != nil {
 		t.Fatalf("load article_topics: %v", err)
@@ -567,7 +560,7 @@ func TestAssignArticleTopicsMultiLabelCapAtThree(t *testing.T) {
 	}
 	var count int
 	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM article_topics WHERE article_id = $1`, noEmbeddingID).Scan(&count); err != nil {
+		`SELECT count(*) FROM article_topics WHERE article_id = ?`, noEmbeddingID).Scan(&count); err != nil {
 		t.Fatalf("count assignments for no-embedding article: %v", err)
 	}
 	if count != 0 {
@@ -576,7 +569,7 @@ func TestAssignArticleTopicsMultiLabelCapAtThree(t *testing.T) {
 }
 
 func TestAssignArticleTopicsClearsAssignmentsWhenNothingPasses(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	feedID := topicSeedFeed(t, pool)
 
@@ -593,7 +586,7 @@ func TestAssignArticleTopicsClearsAssignmentsWhenNothingPasses(t *testing.T) {
 	topicSetTopicCentroid(t, pool, topicID, topicTestModel, centroid)
 
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES ($1, $2, $3)`,
+		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES (?, ?, ?)`,
 		articleID, topicID, float32(0.9)); err != nil {
 		t.Fatalf("seed assignment: %v", err)
 	}
@@ -611,7 +604,7 @@ func TestAssignArticleTopicsClearsAssignmentsWhenNothingPasses(t *testing.T) {
 	}
 	var count int
 	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM article_topics WHERE article_id = $1`, articleID).Scan(&count); err != nil {
+		`SELECT count(*) FROM article_topics WHERE article_id = ?`, articleID).Scan(&count); err != nil {
 		t.Fatalf("count assignments: %v", err)
 	}
 	if count != 0 {
@@ -620,7 +613,7 @@ func TestAssignArticleTopicsClearsAssignmentsWhenNothingPasses(t *testing.T) {
 }
 
 func TestCustomTopicProtectedFromDiscoveryEvaluatedWithPromptAndBackfilled(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	feedID := topicSeedFeed(t, pool)
 
@@ -649,10 +642,10 @@ func TestCustomTopicProtectedFromDiscoveryEvaluatedWithPromptAndBackfilled(t *te
 	// Insert a manual custom topic with no centroid and an explicit prompt.
 	var customID int64
 	const customPrompt = "Split ergonomic mechanical keyboards, QMK/ZMK firmware, and DIY keyboard builds."
-	if err := pool.QueryRow(ctx, `
+	if err := pool.WriteQueryRow(ctx, `
 		INSERT INTO topics (slug, name, description, source, prompt, status)
-		VALUES ('keyboards', 'Keyboards', $1, 'manual', $1, 'active')
-		RETURNING id`, customPrompt).Scan(&customID); err != nil {
+		VALUES ('keyboards', 'Keyboards', ?, 'manual', ?, 'active')
+		RETURNING id`, customPrompt, customPrompt).Scan(&customID); err != nil {
 		t.Fatalf("seed custom topic: %v", err)
 	}
 
@@ -679,7 +672,7 @@ func TestCustomTopicProtectedFromDiscoveryEvaluatedWithPromptAndBackfilled(t *te
 
 	var name, status, source, prompt string
 	if err := pool.QueryRow(ctx,
-		`SELECT name, status, source, prompt FROM topics WHERE id = $1`, customID).
+		`SELECT name, status, source, prompt FROM topics WHERE id = ?`, customID).
 		Scan(&name, &status, &source, &prompt); err != nil {
 		t.Fatalf("reload custom topic: %v", err)
 	}
@@ -723,7 +716,7 @@ func TestCustomTopicProtectedFromDiscoveryEvaluatedWithPromptAndBackfilled(t *te
 
 	var assignedCustom bool
 	if err := pool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM article_topics WHERE article_id = $1 AND topic_id = $2)`,
+		`SELECT EXISTS (SELECT 1 FROM article_topics WHERE article_id = ? AND topic_id = ?)`,
 		matchArticleID, customID).Scan(&assignedCustom); err != nil {
 		t.Fatalf("check custom topic assignment: %v", err)
 	}
@@ -734,7 +727,7 @@ func TestCustomTopicProtectedFromDiscoveryEvaluatedWithPromptAndBackfilled(t *te
 	// Seed a stale assignment on otherArticleID and verify BackfillTopic removes
 	// non-matching rows while attaching matching articles.
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES ($1, $2, 0.9)`,
+		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES (?, ?, 0.9)`,
 		otherArticleID, customID); err != nil {
 		t.Fatalf("seed stale custom assignment: %v", err)
 	}
@@ -761,7 +754,7 @@ func TestCustomTopicProtectedFromDiscoveryEvaluatedWithPromptAndBackfilled(t *te
 
 	var staleStillPresent bool
 	if err := pool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM article_topics WHERE article_id = $1 AND topic_id = $2)`,
+		`SELECT EXISTS (SELECT 1 FROM article_topics WHERE article_id = ? AND topic_id = ?)`,
 		otherArticleID, customID).Scan(&staleStillPresent); err != nil {
 		t.Fatalf("check stale removal: %v", err)
 	}
@@ -792,38 +785,38 @@ func (e *topicStubEmbedder) Embed(_ context.Context, _ string, texts []string) (
 
 func TestTopicManagerPreviewTopicSemanticAndReadOnly(t *testing.T) {
 	ctx := context.Background()
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	feedID := topicSeedFeed(t, pool)
 
 	now := time.Now().UTC()
 	// Seed a niche matching article from 8 days ago with embedding along dim 0,
 	// plus 55 newer unrelated articles along dim 1 so pure recency-only top-50
-	// would miss the older matching post unless pgvector semantic recall works.
+	// would miss the older matching post unless vector semantic recall works.
 	matchVec := make([]float32, topicTestDims)
 	matchVec[0] = 1
 	otherVec := make([]float32, topicTestDims)
 	otherVec[1] = 1
 
 	var matchID int64
-	if err := pool.QueryRow(ctx, `
+	if err := pool.WriteQueryRow(ctx, `
 		INSERT INTO articles (feed_id, guid, url, title, content_text, published_at)
-		VALUES ($1, 'match-old', 'https://preview.example/keeb', 'Custom QMK Split Keyboard Build', 'Building a wireless ZMK split ergonomic keyboard.', $2)
-		RETURNING id`, feedID, now.Add(-8*24*time.Hour)).Scan(&matchID); err != nil {
+		VALUES (?, 'match-old', 'https://preview.example/keeb', 'Custom QMK Split Keyboard Build', 'Building a wireless ZMK split ergonomic keyboard.', ?)
+		RETURNING id`, feedID, db.FormatTime(now.Add(-8*24*time.Hour))).Scan(&matchID); err != nil {
 		t.Fatalf("insert match article: %v", err)
 	}
 	topicSeedEmbedding(t, pool, matchID, topicTestModel, matchVec)
 
 	for i := 0; i < 55; i++ {
 		var id int64
-		if err := pool.QueryRow(ctx, `
+		if err := pool.WriteQueryRow(ctx, `
 			INSERT INTO articles (feed_id, guid, url, title, content_text, published_at)
-			VALUES ($1, $2, $3, $4, 'General cooking recipes and kitchen tips.', $5)
+			VALUES (?, ?, ?, ?, 'General cooking recipes and kitchen tips.', ?)
 			RETURNING id`,
 			feedID,
 			fmt.Sprintf("other-%d", i),
 			fmt.Sprintf("https://preview.example/other-%d", i),
 			fmt.Sprintf("Cooking Recipe %d", i),
-			now.Add(-time.Duration(i+1)*time.Minute),
+			db.FormatTime(now.Add(-time.Duration(i+1)*time.Minute)),
 		).Scan(&id); err != nil {
 			t.Fatalf("insert unrelated article %d: %v", i, err)
 		}

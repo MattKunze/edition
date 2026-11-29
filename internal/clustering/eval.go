@@ -8,13 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pgvector/pgvector-go"
-
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 )
 
@@ -126,7 +123,7 @@ type evalCandidate struct {
 // RunClusterEval compares embedding and decision models on the recent article
 // window. Its only database write is caching article_embeddings; story
 // clusters, topics, feedback, and article state are never mutated.
-func RunClusterEval(ctx context.Context, pool *pgxpool.Pool, embedder model.Embedder, decider model.Decider, llm model.TextGenerator, opts EvalOptions) (*EvalSummary, error) {
+func RunClusterEval(ctx context.Context, d *db.DB, embedder model.Embedder, decider model.Decider, llm model.TextGenerator, opts EvalOptions) (*EvalSummary, error) {
 	if strings.TrimSpace(opts.OutDir) == "" {
 		return nil, fmt.Errorf("cluster eval: OutDir is required")
 	}
@@ -136,8 +133,8 @@ func RunClusterEval(ctx context.Context, pool *pgxpool.Pool, embedder model.Embe
 	if len(opts.DeciderModels) == 0 {
 		return nil, fmt.Errorf("cluster eval: at least one decider model is required")
 	}
-	if pool == nil {
-		return nil, fmt.Errorf("cluster eval: database pool is required")
+	if d == nil {
+		return nil, fmt.Errorf("cluster eval: database is required")
 	}
 	if embedder == nil {
 		return nil, fmt.Errorf("cluster eval: embedder is required")
@@ -155,14 +152,14 @@ func RunClusterEval(ctx context.Context, pool *pgxpool.Pool, embedder model.Embe
 		opts.DecideThreshold = evalDefaultDecideThreshold
 	}
 
-	articles, err := evalLoadArticles(ctx, pool, opts.Days, opts.MaxArticles)
+	articles, err := evalLoadArticles(ctx, d, opts.Days, opts.MaxArticles)
 	if err != nil {
 		return nil, err
 	}
 
 	embeddings := make(map[string]*evalModelEmbeddings, len(opts.EmbedModels))
 	for _, embedModel := range opts.EmbedModels {
-		cached, err := evalCacheEmbeddings(ctx, pool, embedder, embedModel, articles)
+		cached, err := evalCacheEmbeddings(ctx, d, embedder, embedModel, articles)
 		if err != nil {
 			return nil, err
 		}
@@ -207,18 +204,19 @@ func RunClusterEval(ctx context.Context, pool *pgxpool.Pool, embedder model.Embe
 	return summary, nil
 }
 
-func evalLoadArticles(ctx context.Context, pool *pgxpool.Pool, days, maxArticles int) ([]evalArticle, error) {
+func evalLoadArticles(ctx context.Context, d *db.DB, days, maxArticles int) ([]evalArticle, error) {
 	limit := int64(math.MaxInt64)
 	if maxArticles > 0 {
 		limit = int64(maxArticles)
 	}
-	rows, err := pool.Query(ctx, `
+	cutoff := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour)
+	rows, err := d.Query(ctx, `
 		SELECT id, feed_id, title, url, published_at,
 		       COALESCE(extracted_text, ''), COALESCE(content_text, '')
 		FROM articles
-		WHERE published_at >= now() - ($1::int * interval '1 day')
+		WHERE published_at >= ?
 		ORDER BY published_at DESC, id DESC
-		LIMIT $2`, days, limit)
+		LIMIT ?`, db.FormatTime(cutoff), limit)
 	if err != nil {
 		return nil, fmt.Errorf("cluster eval: load articles: %w", err)
 	}
@@ -228,7 +226,7 @@ func evalLoadArticles(ctx context.Context, pool *pgxpool.Pool, days, maxArticles
 	for rows.Next() {
 		var article evalArticle
 		if err := rows.Scan(&article.ID, &article.FeedID, &article.Title, &article.URL,
-			&article.PublishedAt, &article.ExtractedText, &article.ContentText); err != nil {
+			db.ScanTime(&article.PublishedAt), &article.ExtractedText, &article.ContentText); err != nil {
 			return nil, fmt.Errorf("cluster eval: scan article: %w", err)
 		}
 		articles = append(articles, article)
@@ -242,7 +240,7 @@ func evalLoadArticles(ctx context.Context, pool *pgxpool.Pool, days, maxArticles
 	return articles, nil
 }
 
-func evalCacheEmbeddings(ctx context.Context, pool *pgxpool.Pool, embedder model.Embedder, embedModel string, articles []evalArticle) (*evalModelEmbeddings, error) {
+func evalCacheEmbeddings(ctx context.Context, d *db.DB, embedder model.Embedder, embedModel string, articles []evalArticle) (*evalModelEmbeddings, error) {
 	cached := &evalModelEmbeddings{vectors: make(map[int64][]float32, len(articles))}
 	ids := make([]int64, len(articles))
 	for i, article := range articles {
@@ -250,24 +248,25 @@ func evalCacheEmbeddings(ctx context.Context, pool *pgxpool.Pool, embedder model
 	}
 
 	if len(ids) > 0 {
-		rows, err := pool.Query(ctx, `
-			SELECT article_id, embedding::text
+		rows, err := d.Query(ctx, `
+			SELECT article_id, embedding
 			FROM article_embeddings
-			WHERE model = $1 AND article_id = ANY($2::bigint[])`, embedModel, ids)
+			WHERE model = ? AND article_id IN (SELECT value FROM json_each(?))`,
+			embedModel, db.JSONInt64s(ids))
 		if err != nil {
 			return nil, fmt.Errorf("cluster eval: load cached %s embeddings: %w", embedModel, err)
 		}
 		for rows.Next() {
 			var articleID int64
-			var encoded string
-			if err := rows.Scan(&articleID, &encoded); err != nil {
+			var blob []byte
+			if err := rows.Scan(&articleID, &blob); err != nil {
 				rows.Close()
 				return nil, fmt.Errorf("cluster eval: scan cached embedding: %w", err)
 			}
-			vector, err := evalParseVector(encoded)
+			vector, err := db.DecodeVector(blob)
 			if err != nil {
 				rows.Close()
-				return nil, fmt.Errorf("cluster eval: parse cached embedding %d: %w", articleID, err)
+				return nil, fmt.Errorf("cluster eval: decode cached embedding %d: %w", articleID, err)
 			}
 			cached.vectors[articleID] = vector
 		}
@@ -311,12 +310,7 @@ func evalCacheEmbeddings(ctx context.Context, pool *pgxpool.Pool, embedder model
 				return nil, fmt.Errorf("cluster eval: embed with %s returned an empty vector", embedModel)
 			}
 			article := missing[start+i]
-			if _, err := pool.Exec(ctx, `
-				INSERT INTO article_embeddings (article_id, model, dims, embedding)
-				VALUES ($1, $2, $3, $4)
-				ON CONFLICT (article_id, model) DO UPDATE
-				SET dims = EXCLUDED.dims, embedding = EXCLUDED.embedding`,
-				article.ID, embedModel, len(vector), pgvector.NewVector(vector)); err != nil {
+			if err := db.UpsertArticleEmbedding(ctx, d, article.ID, embedModel, vector); err != nil {
 				return nil, fmt.Errorf("cluster eval: cache %s embedding for article %d: %w", embedModel, article.ID, err)
 			}
 			cached.vectors[article.ID] = vector
@@ -678,25 +672,6 @@ func evalCosine(a, b []float32) float64 {
 		return 0
 	}
 	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
-}
-
-func evalParseVector(encoded string) ([]float32, error) {
-	encoded = strings.TrimSpace(encoded)
-	encoded = strings.TrimPrefix(encoded, "[")
-	encoded = strings.TrimSuffix(encoded, "]")
-	if encoded == "" {
-		return nil, nil
-	}
-	parts := strings.Split(encoded, ",")
-	vector := make([]float32, len(parts))
-	for i, part := range parts {
-		value, err := strconv.ParseFloat(strings.TrimSpace(part), 32)
-		if err != nil {
-			return nil, fmt.Errorf("parse component %d: %w", i, err)
-		}
-		vector[i] = float32(value)
-	}
-	return vector, nil
 }
 
 func evalExcerpt(text string, limit int) string {

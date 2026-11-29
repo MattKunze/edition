@@ -11,15 +11,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pgvector/pgvector-go"
-
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 )
 
 const (
-	// coverageVectorLimit bounds the HNSW neighbor scan.
+	// coverageVectorLimit bounds the vector-index neighbor scan.
 	coverageVectorLimit = 40
 	// coverageCandidateLimit bounds distinct prior stories after collapsing
 	// duplicate clusters.
@@ -42,11 +39,11 @@ const (
 )
 
 // CoverageService finds earlier coverage for a story cluster or standalone
-// article. Results are computed on demand from the HNSW-indexed
+// article. Results are computed on demand from the vector-indexed
 // article_embeddings archive, filtered by a System One decider, and cached in
-// Postgres for a day.
+// SQLite for a day.
 type CoverageService struct {
-	pool         *pgxpool.Pool
+	db           *db.DB
 	embedder     model.Embedder
 	decider      model.Decider
 	embedModel   string
@@ -56,9 +53,9 @@ type CoverageService struct {
 // NewCoverageService returns a CoverageService. embedder and decider may be
 // nil: a missing decider falls back to the vector similarity floor, and a
 // missing embedder leaves unembedded articles with empty coverage.
-func NewCoverageService(pool *pgxpool.Pool, embedder model.Embedder, decider model.Decider, embedModel, deciderModel string) *CoverageService {
+func NewCoverageService(d *db.DB, embedder model.Embedder, decider model.Decider, embedModel, deciderModel string) *CoverageService {
 	return &CoverageService{
-		pool:         pool,
+		db:           d,
 		embedder:     embedder,
 		decider:      decider,
 		embedModel:   embedModel,
@@ -144,13 +141,14 @@ func (s *CoverageService) cachedCoverage(ctx context.Context, targetType string,
 		return nil, nil
 	}
 	var raw []byte
-	err := s.pool.QueryRow(ctx, `
+	err := s.db.QueryRow(ctx, `
 		SELECT items_json
 		FROM previous_coverage_cache
-		WHERE target_type = $1 AND target_id = $2 AND embedding_model = $3
-			AND generated_at >= now() - interval '24 hours'`,
-		targetType, targetID, s.embedModel).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
+		WHERE target_type = ? AND target_id = ? AND embedding_model = ?
+			AND generated_at >= ?`,
+		targetType, targetID, s.embedModel,
+		db.FormatTime(time.Now().UTC().Add(-24*time.Hour))).Scan(&raw)
+	if errors.Is(err, db.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -180,21 +178,21 @@ func (s *CoverageService) cachedCoverage(ctx context.Context, targetType string,
 func (s *CoverageService) clusterTarget(ctx context.Context, clusterID int64) (coverageTarget, error) {
 	var (
 		storedModel    string
-		centroidText   string
+		centroidBlob   []byte
 		centroidDims   int
 		firstPublished time.Time
 		headline       string
 		overviewMD     string
 	)
-	err := s.pool.QueryRow(ctx, `
-		SELECT COALESCE(embedding_model, ''), COALESCE(centroid::text, ''),
+	err := s.db.QueryRow(ctx, `
+		SELECT COALESCE(embedding_model, ''), centroid,
 			COALESCE(centroid_dims, 0), first_published_at, headline,
 			COALESCE(overview_md, '')
 		FROM story_clusters
-		WHERE id = $1`, clusterID).Scan(
-		&storedModel, &centroidText, &centroidDims, &firstPublished,
+		WHERE id = ?`, clusterID).Scan(
+		&storedModel, &centroidBlob, &centroidDims, db.ScanTime(&firstPublished),
 		&headline, &overviewMD)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, db.ErrNoRows) {
 		return coverageTarget{}, ErrNotFound
 	}
 	if err != nil {
@@ -207,13 +205,13 @@ func (s *CoverageService) clusterTarget(ctx context.Context, clusterID int64) (c
 		excerpt: coverageTruncate(overviewMD, coverageExcerptRunes),
 	}
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT sca.article_id, COALESCE(e.embedding::text, '')
+	rows, err := s.db.Query(ctx, `
+		SELECT sca.article_id, e.embedding
 		FROM story_cluster_articles sca
 		LEFT JOIN article_embeddings e
-			ON e.article_id = sca.article_id AND e.model = $2
-		WHERE sca.cluster_id = $1
-		ORDER BY sca.article_id`, clusterID, s.embedModel)
+			ON e.article_id = sca.article_id AND e.model = ?
+		WHERE sca.cluster_id = ?
+		ORDER BY sca.article_id`, s.embedModel, clusterID)
 	if err != nil {
 		return coverageTarget{}, fmt.Errorf("load cluster %d member embeddings: %w", clusterID, err)
 	}
@@ -223,13 +221,17 @@ func (s *CoverageService) clusterTarget(ctx context.Context, clusterID int64) (c
 	for rows.Next() {
 		var (
 			articleID int64
-			embedding string
+			embedding []byte
 		)
 		if err := rows.Scan(&articleID, &embedding); err != nil {
 			return coverageTarget{}, fmt.Errorf("scan cluster %d member embedding: %w", clusterID, err)
 		}
 		target.exclude = append(target.exclude, articleID)
-		if vec := coverageParseVector(embedding); len(vec) > 0 {
+		vec, err := db.DecodeVector(embedding)
+		if err != nil {
+			return coverageTarget{}, fmt.Errorf("decode cluster %d member embedding: %w", clusterID, err)
+		}
+		if len(vec) > 0 {
 			vectors = append(vectors, vec)
 		}
 	}
@@ -237,8 +239,11 @@ func (s *CoverageService) clusterTarget(ctx context.Context, clusterID int64) (c
 		return coverageTarget{}, fmt.Errorf("iterate cluster %d member embeddings: %w", clusterID, err)
 	}
 
-	if storedModel == s.embedModel && centroidText != "" {
-		centroid := coverageParseVector(centroidText)
+	if storedModel == s.embedModel && len(centroidBlob) > 0 {
+		centroid, err := db.DecodeVector(centroidBlob)
+		if err != nil {
+			return coverageTarget{}, fmt.Errorf("decode cluster %d centroid: %w", clusterID, err)
+		}
 		if len(centroid) > 0 && (centroidDims == 0 || centroidDims == len(centroid)) {
 			target.vector = centroid
 			return target, nil
@@ -259,13 +264,13 @@ func (s *CoverageService) articleTarget(ctx context.Context, articleID int64) (c
 		extractedText string
 		publishedAt   time.Time
 	)
-	err := s.pool.QueryRow(ctx, `
+	err := s.db.QueryRow(ctx, `
 		SELECT title, COALESCE(content_text, ''), COALESCE(extracted_text, ''),
 			published_at
 		FROM articles
-		WHERE id = $1`, articleID).Scan(
-		&title, &contentText, &extractedText, &publishedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
+		WHERE id = ?`, articleID).Scan(
+		&title, &contentText, &extractedText, db.ScanTime(&publishedAt))
+	if errors.Is(err, db.ErrNoRows) {
 		return coverageTarget{}, ErrNotFound
 	}
 	if err != nil {
@@ -279,16 +284,19 @@ func (s *CoverageService) articleTarget(ctx context.Context, articleID int64) (c
 		exclude: []int64{articleID},
 	}
 
-	var embeddingText string
-	err = s.pool.QueryRow(ctx, `
-		SELECT embedding::text
+	var embeddingBlob []byte
+	err = s.db.QueryRow(ctx, `
+		SELECT embedding
 		FROM article_embeddings
-		WHERE article_id = $1 AND model = $2`,
-		articleID, s.embedModel).Scan(&embeddingText)
+		WHERE article_id = ? AND model = ?`,
+		articleID, s.embedModel).Scan(&embeddingBlob)
 	switch {
 	case err == nil:
-		target.vector = coverageParseVector(embeddingText)
-	case !errors.Is(err, pgx.ErrNoRows):
+		target.vector, err = db.DecodeVector(embeddingBlob)
+		if err != nil {
+			return coverageTarget{}, fmt.Errorf("decode article %d embedding: %w", articleID, err)
+		}
+	case !errors.Is(err, db.ErrNoRows):
 		return coverageTarget{}, fmt.Errorf("load article %d embedding: %w", articleID, err)
 	case s.embedder != nil:
 		inputs := []string{title + "\n" + target.excerpt}
@@ -298,16 +306,10 @@ func (s *CoverageService) articleTarget(ctx context.Context, articleID int64) (c
 		}
 		if len(vectors) > 0 && len(vectors[0]) > 0 {
 			target.vector = vectors[0]
-			if _, upsertErr := s.pool.Exec(ctx, `
-				INSERT INTO article_embeddings (article_id, model, dims, embedding)
-				VALUES ($1, $2, $3, $4)
-				ON CONFLICT (article_id, model) DO UPDATE
-				SET dims = EXCLUDED.dims, embedding = EXCLUDED.embedding,
-					created_at = now()`,
-				articleID, s.embedModel, len(target.vector),
-				pgvector.NewVector(target.vector)); upsertErr != nil {
+			if upsertErr := db.UpsertArticleEmbedding(ctx, s.db, articleID, s.embedModel, target.vector); upsertErr != nil {
 				return coverageTarget{}, fmt.Errorf("store article %d embedding: %w", articleID, upsertErr)
 			}
+			s.db.Vectors().Upsert(articleID, s.embedModel, target.vector, publishedAt)
 		}
 	}
 
@@ -324,11 +326,11 @@ func (s *CoverageService) articleTarget(ctx context.Context, articleID int64) (c
 // clusterSiblings returns every article in the same cluster as articleID,
 // including articleID itself.
 func (s *CoverageService) clusterSiblings(ctx context.Context, articleID int64) ([]int64, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		SELECT article_id
 		FROM story_cluster_articles
 		WHERE cluster_id = (
-			SELECT cluster_id FROM story_cluster_articles WHERE article_id = $1
+			SELECT cluster_id FROM story_cluster_articles WHERE article_id = ?
 		)`, articleID)
 	if err != nil {
 		return nil, fmt.Errorf("load cluster siblings for article %d: %w", articleID, err)
@@ -368,9 +370,9 @@ func (s *CoverageService) buildCoverage(ctx context.Context, targetType string, 
 		// An empty answer is not cached: the archive backfill may embed a
 		// matching article moments later, and the UI already reports progress.
 		// Drop any older cached answer so it cannot contradict this result.
-		if _, err := s.pool.Exec(ctx, `
+		if _, err := s.db.Exec(ctx, `
 			DELETE FROM previous_coverage_cache
-			WHERE target_type = $1 AND target_id = $2`,
+			WHERE target_type = ? AND target_id = ?`,
 			targetType, targetID); err != nil {
 			return nil, fmt.Errorf("clear %s %d previous coverage cache: %w", targetType, targetID, err)
 		}
@@ -381,15 +383,15 @@ func (s *CoverageService) buildCoverage(ctx context.Context, targetType string, 
 	if err != nil {
 		return nil, fmt.Errorf("encode %s %d previous coverage: %w", targetType, targetID, err)
 	}
-	if _, err := s.pool.Exec(ctx, `
+	if _, err := s.db.Exec(ctx, `
 		INSERT INTO previous_coverage_cache (
 			target_type, target_id, embedding_model, items_json, generated_at
-		) VALUES ($1, $2, $3, $4::jsonb, now())
+		) VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (target_type, target_id) DO UPDATE
 		SET embedding_model = EXCLUDED.embedding_model,
 			items_json = EXCLUDED.items_json,
-			generated_at = now()`,
-		targetType, targetID, s.embedModel, string(encoded)); err != nil {
+			generated_at = EXCLUDED.generated_at`,
+		targetType, targetID, s.embedModel, string(encoded), db.Now()); err != nil {
 		return nil, fmt.Errorf("cache %s %d previous coverage: %w", targetType, targetID, err)
 	}
 
@@ -400,86 +402,76 @@ func (s *CoverageService) buildCoverage(ctx context.Context, targetType string, 
 	return &model.PreviousCoverage{Items: items, Cached: false, EmbeddedCoveragePct: pct}, nil
 }
 
-// neighborHits scans the top nearest earlier neighbors using the exact
-// partial HNSW index expression for the vector's dimension. The 3584-dim
-// model uses halfvec because pgvector's float32 HNSW index tops out at 2000
-// dimensions.
+// neighborHits finds earlier article embeddings near target through the
+// process-local vector index, then loads their display metadata in one query.
+// The 24-hour cutoff keeps same-day coverage out, and excluded ids (the
+// target itself plus its cluster siblings and members) never surface.
 func (s *CoverageService) neighborHits(ctx context.Context, target coverageTarget) ([]coverageHit, error) {
-	query, args := coverageNeighborQuery(len(target.vector), s.embedModel, target.vector, target.refTime, target.exclude)
-	rows, err := s.pool.Query(ctx, query, args...)
+	before := target.refTime.Add(-24 * time.Hour)
+	excludeMap := make(map[int64]struct{}, len(target.exclude))
+	for _, id := range target.exclude {
+		excludeMap[id] = struct{}{}
+	}
+	matches, err := s.db.Vectors().SearchArticles(ctx, db.VectorSearchQuery{
+		Model:            s.embedModel,
+		Query:            target.vector,
+		Limit:            coverageVectorLimit,
+		HasMinSimilarity: true,
+		MinSimilarity:    0.50,
+		PublishedBefore:  &before,
+		ExclusiveBefore:  true,
+		ExcludeIDs:       excludeMap,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("query previous coverage neighbors: %w", err)
+		return nil, fmt.Errorf("search previous coverage neighbors: %w", err)
+	}
+	if len(matches) == 0 {
+		return nil, nil
+	}
+
+	matchedIDs := make([]int64, len(matches))
+	for i, match := range matches {
+		matchedIDs[i] = match.ArticleID
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT a.id, COALESCE(sca.cluster_id, 0), a.title, a.url, COALESCE(f.title, ''),
+			substr(COALESCE(NULLIF(trim(a.content_text), ''), trim(a.extracted_text), ''), 1, 360),
+			a.published_at, a.is_read
+		FROM articles a
+		JOIN feeds f ON f.id = a.feed_id
+		LEFT JOIN story_cluster_articles sca ON sca.article_id = a.id
+		WHERE a.id IN (SELECT value FROM json_each(?))`,
+		db.JSONInt64s(matchedIDs))
+	if err != nil {
+		return nil, fmt.Errorf("load previous coverage neighbor metadata: %w", err)
 	}
 	defer rows.Close()
 
-	hits := make([]coverageHit, 0, coverageVectorLimit)
+	byID := make(map[int64]coverageHit, len(matches))
 	for rows.Next() {
 		var hit coverageHit
 		if err := rows.Scan(
 			&hit.articleID, &hit.clusterID, &hit.title, &hit.url, &hit.feedTitle,
-			&hit.snippet, &hit.publishedAt, &hit.isRead, &hit.similarity,
+			&hit.snippet, db.ScanTime(&hit.publishedAt), &hit.isRead,
 		); err != nil {
 			return nil, fmt.Errorf("scan previous coverage neighbor: %w", err)
 		}
-		hits = append(hits, hit)
+		byID[hit.articleID] = hit
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate previous coverage neighbors: %w", err)
 	}
+
+	hits := make([]coverageHit, 0, len(matches))
+	for _, match := range matches {
+		hit, ok := byID[match.ArticleID]
+		if !ok {
+			continue
+		}
+		hit.similarity = match.Similarity
+		hits = append(hits, hit)
+	}
 	return hits, nil
-}
-
-// coverageNeighborQuery builds the HNSW-backed neighbor lookup. Each standard
-// dimension uses the same cast expression as its partial index so the planner
-// can walk the index in cosine order. The fallback keeps small test vectors
-// working without a cast.
-func coverageNeighborQuery(dims int, modelName string, vec []float32, refTime time.Time, exclude []int64) (string, []any) {
-	const selectPrefix = `
-SELECT a.id, COALESCE(sca.cluster_id, 0), a.title, a.url, COALESCE(f.title, ''),
-	LEFT(COALESCE(NULLIF(btrim(a.content_text), ''), btrim(a.extracted_text), ''), 360),
-	a.published_at, a.is_read, `
-	const fromClause = `
-FROM article_embeddings e
-JOIN articles a ON a.id = e.article_id
-JOIN feeds f ON f.id = a.feed_id
-LEFT JOIN story_cluster_articles sca ON sca.article_id = a.id
-WHERE e.model = $1`
-
-	earlierFor := func(refParam, excludeParam string) string {
-		return " AND a.published_at < " + refParam + "::timestamptz - interval '24 hours'" +
-			" AND NOT (a.id = ANY(" + excludeParam + "::bigint[]))"
-	}
-
-	switch dims {
-	case 1024:
-		const expr = `(e.embedding::vector(1024)) <=> $2::vector(1024)`
-		return selectPrefix + `1 - (` + expr + `)` + fromClause +
-				` AND e.dims = 1024` + earlierFor("$3", "$4") +
-				` AND ` + expr + ` <= 0.50` +
-				` ORDER BY ` + expr + ` LIMIT 40`,
-			[]any{modelName, pgvector.NewVector(vec), refTime, exclude}
-	case 768:
-		const expr = `(e.embedding::vector(768)) <=> $2::vector(768)`
-		return selectPrefix + `1 - (` + expr + `)` + fromClause +
-				` AND e.dims = 768` + earlierFor("$3", "$4") +
-				` AND ` + expr + ` <= 0.50` +
-				` ORDER BY ` + expr + ` LIMIT 40`,
-			[]any{modelName, pgvector.NewVector(vec), refTime, exclude}
-	case 3584:
-		const expr = `(e.embedding::halfvec(3584)) <=> $2::halfvec(3584)`
-		return selectPrefix + `1 - (` + expr + `)` + fromClause +
-				` AND e.dims = 3584` + earlierFor("$3", "$4") +
-				` AND ` + expr + ` <= 0.50` +
-				` ORDER BY ` + expr + ` LIMIT 40`,
-			[]any{modelName, pgvector.NewHalfVector(vec), refTime, exclude}
-	default:
-		const expr = `e.embedding <=> $3`
-		return selectPrefix + `1 - (` + expr + `)` + fromClause +
-				` AND e.dims = $2` + earlierFor("$4", "$5") +
-				` AND ` + expr + ` <= 0.50` +
-				` ORDER BY ` + expr + ` LIMIT 40`,
-			[]any{modelName, dims, pgvector.NewVector(vec), refTime, exclude}
-	}
 }
 
 // collapseHits keeps up to 20 distinct prior stories. Article hits from the
@@ -565,9 +557,9 @@ func (s *CoverageService) loadCoverageClusters(ctx context.Context, clusterIDs [
 		return clusters, nil
 	}
 
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		SELECT sc.id, sc.headline, sc.last_published_at,
-			(SELECT count(DISTINCT a.feed_id)::int
+			(SELECT count(DISTINCT a.feed_id)
 			 FROM story_cluster_articles sca
 			 JOIN articles a ON a.id = sca.article_id
 			 WHERE sca.cluster_id = sc.id),
@@ -578,7 +570,7 @@ func (s *CoverageService) loadCoverageClusters(ctx context.Context, clusterIDs [
 				WHERE sca.cluster_id = sc.id AND NOT a.is_read
 			)
 		FROM story_clusters sc
-		WHERE sc.id = ANY($1::bigint[])`, clusterIDs)
+		WHERE sc.id IN (SELECT value FROM json_each(?))`, db.JSONInt64s(clusterIDs))
 	if err != nil {
 		return nil, fmt.Errorf("load previous coverage clusters: %w", err)
 	}
@@ -589,7 +581,7 @@ func (s *CoverageService) loadCoverageClusters(ctx context.Context, clusterIDs [
 			id      int64
 			cluster coverageCluster
 		)
-		if err := rows.Scan(&id, &cluster.headline, &cluster.lastPublishedAt,
+		if err := rows.Scan(&id, &cluster.headline, db.ScanTime(&cluster.lastPublishedAt),
 			&cluster.sourceCount, &cluster.isRead); err != nil {
 			return nil, fmt.Errorf("scan previous coverage cluster: %w", err)
 		}
@@ -731,10 +723,10 @@ func coverageDecisionState(target coverageTarget, candidate model.PreviousCovera
 // configured model, rounded to a whole percent.
 func (s *CoverageService) embeddedCoveragePct(ctx context.Context) (int, error) {
 	var total, embedded int64
-	err := s.pool.QueryRow(ctx, `
+	err := s.db.QueryRow(ctx, `
 		SELECT
 			(SELECT count(*) FROM articles),
-			(SELECT count(DISTINCT article_id) FROM article_embeddings WHERE model = $1)`,
+			(SELECT count(DISTINCT article_id) FROM article_embeddings WHERE model = ?)`,
 		s.embedModel).Scan(&total, &embedded)
 	if err != nil {
 		return 0, fmt.Errorf("count embedded archive coverage: %w", err)
@@ -762,20 +754,6 @@ func (s *CoverageService) emptyCoverage(ctx context.Context) (*model.PreviousCov
 		Cached:              false,
 		EmbeddedCoveragePct: pct,
 	}, nil
-}
-
-// coverageParseVector parses pgvector's text representation. An empty or
-// malformed value yields nil so callers can fall back safely.
-func coverageParseVector(text string) []float32 {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
-	}
-	var vec pgvector.Vector
-	if err := vec.Parse(text); err != nil {
-		return nil
-	}
-	return vec.Slice()
 }
 
 // coverageMeanVector averages same-dimension vectors and L2-normalizes the

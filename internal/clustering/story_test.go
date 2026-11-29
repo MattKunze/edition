@@ -8,9 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/obra/edition/internal/db"
-	"github.com/pgvector/pgvector-go"
 )
 
 type storyFakeDecider struct {
@@ -50,70 +48,70 @@ type storyTestClusterRow struct {
 	Centroid             []float32
 }
 
-func storyTestInsertCluster(t *testing.T, pool *pgxpool.Pool, headline string, articleCount int, first, last time.Time) int64 {
+func storyTestInsertCluster(t *testing.T, pool *db.DB, headline string, articleCount int, first, last time.Time) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(context.Background(), `
+	if err := pool.WriteQueryRow(context.Background(), `
 		INSERT INTO story_clusters (
 			headline, first_published_at, last_published_at, article_count, distinct_feed_count
-		) VALUES ($1, $2, $3, $4, $5)
+		) VALUES (?, ?, ?, ?, ?)
 		RETURNING id`,
-		headline, first, last, articleCount, articleCount,
+		headline, db.FormatTime(first), db.FormatTime(last), articleCount, articleCount,
 	).Scan(&id); err != nil {
 		t.Fatalf("insert cluster %q: %v", headline, err)
 	}
 	return id
 }
 
-func storyTestAttachClusterArticle(t *testing.T, pool *pgxpool.Pool, clusterID, articleID int64, score float64) {
+func storyTestAttachClusterArticle(t *testing.T, pool *db.DB, clusterID, articleID int64, score float64) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `
 		INSERT INTO story_cluster_articles (cluster_id, article_id, match_score)
-		VALUES ($1, $2, $3)`,
+		VALUES (?, ?, ?)`,
 		clusterID, articleID, score,
 	); err != nil {
 		t.Fatalf("attach article %d to cluster %d: %v", articleID, clusterID, err)
 	}
 }
 
-func storyTestLoadCluster(t *testing.T, pool *pgxpool.Pool, clusterID int64) storyTestClusterRow {
+func storyTestLoadCluster(t *testing.T, pool *db.DB, clusterID int64) storyTestClusterRow {
 	t.Helper()
 	var (
 		row          storyTestClusterRow
-		centroidText string
+		centroidBlob []byte
 	)
 	if err := pool.QueryRow(context.Background(), `
 		SELECT headline, article_count, distinct_feed_count,
 			first_published_at, last_published_at, overview_article_count,
-			COALESCE(centroid::text, '')
+			centroid
 		FROM story_clusters
-		WHERE id = $1`, clusterID).Scan(
+		WHERE id = ?`, clusterID).Scan(
 		&row.Headline,
 		&row.ArticleCount,
 		&row.DistinctFeedCount,
-		&row.FirstPublishedAt,
-		&row.LastPublishedAt,
+		db.ScanTime(&row.FirstPublishedAt),
+		db.ScanTime(&row.LastPublishedAt),
 		&row.OverviewArticleCount,
-		&centroidText,
+		&centroidBlob,
 	); err != nil {
 		t.Fatalf("load cluster %d: %v", clusterID, err)
 	}
-	if centroidText != "" {
-		var vec pgvector.Vector
-		if err := vec.Parse(centroidText); err != nil {
-			t.Fatalf("parse centroid %q: %v", centroidText, err)
+	if len(centroidBlob) > 0 {
+		vec, err := db.DecodeVector(centroidBlob)
+		if err != nil {
+			t.Fatalf("decode centroid for cluster %d: %v", clusterID, err)
 		}
-		row.Centroid = vec.Slice()
+		row.Centroid = vec
 	}
 	return row
 }
 
-func storyTestMatchScore(t *testing.T, pool *pgxpool.Pool, clusterID, articleID int64) float64 {
+func storyTestMatchScore(t *testing.T, pool *db.DB, clusterID, articleID int64) float64 {
 	t.Helper()
 	var score float64
 	if err := pool.QueryRow(context.Background(), `
 		SELECT match_score FROM story_cluster_articles
-		WHERE cluster_id = $1 AND article_id = $2`,
+		WHERE cluster_id = ? AND article_id = ?`,
 		clusterID, articleID).Scan(&score); err != nil {
 		t.Fatalf("load match score for article %d: %v", articleID, err)
 	}
@@ -134,7 +132,7 @@ func storyTestPayloadClusterID(t *testing.T, payload any) int64 {
 }
 
 func TestStoryClustererLinkOverlapAndVectorMatch(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	t0 := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	sharedLink := "https://news.example.com/acme-rocket"
@@ -363,7 +361,7 @@ func TestStoryClustererLinkOverlapAndVectorMatch(t *testing.T) {
 	}
 	var linked int
 	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM story_cluster_articles WHERE article_id = $1`, articleE).Scan(&linked); err != nil {
+		`SELECT count(*) FROM story_cluster_articles WHERE article_id = ?`, articleE).Scan(&linked); err != nil {
 		t.Fatalf("count out-of-window membership: %v", err)
 	}
 	if linked != 0 {
@@ -372,7 +370,7 @@ func TestStoryClustererLinkOverlapAndVectorMatch(t *testing.T) {
 }
 
 func TestStoryClustererNoMatchLeavesStandalone(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	t0 := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
@@ -431,6 +429,84 @@ func TestStoryClustererNoMatchLeavesStandalone(t *testing.T) {
 	}
 }
 
+// TestStoryClustererFindsUnclusteredMatchBeyondClusteredWindow proves that
+// clustered neighbors in the window cannot crowd an unclustered vector match
+// out of the candidate search. The 25 clustered articles all match at 1.0,
+// filling the old 20-row search limit, while the unclustered article matches
+// at 0.85 and must still be found and clustered.
+func TestStoryClustererFindsUnclusteredMatchBeyondClusteredWindow(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	targetFeed := storyTestFeed(t, pool, "Target Feed", "https://target.example/rss")
+	crowdFeed := storyTestFeed(t, pool, "Crowd Feed", "https://crowd.example/rss")
+
+	target := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      targetFeed,
+		Title:       "Fresh rocket launch report",
+		URL:         "https://target.example/fresh",
+		ContentText: "A new report on the rocket launch.",
+		PublishedAt: t0,
+	})
+	storyTestInsertEmbedding(t, pool, target, "test-embed", []float32{1, 0, 0})
+
+	for i := 0; i < 25; i++ {
+		articleID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+			FeedID:      crowdFeed,
+			Title:       fmt.Sprintf("Clustered rocket report %d", i),
+			URL:         fmt.Sprintf("https://crowd.example/clustered-%d", i),
+			ContentText: "Older coverage of the same launch.",
+			PublishedAt: t0.Add(-time.Hour),
+		})
+		storyTestInsertEmbedding(t, pool, articleID, "test-embed", []float32{1, 0, 0})
+		clusterID := storyTestInsertCluster(t, pool,
+			fmt.Sprintf("Clustered launch %d", i), 1, t0.Add(-time.Hour), t0.Add(-time.Hour))
+		storyTestAttachClusterArticle(t, pool, clusterID, articleID, 1.0)
+	}
+
+	candidate := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      crowdFeed,
+		Title:       "Unclustered match behind the crowd",
+		URL:         "https://crowd.example/match",
+		ContentText: "The same event, reported again.",
+		PublishedAt: t0.Add(-2 * time.Hour),
+	})
+	storyTestInsertEmbedding(t, pool, candidate, "test-embed",
+		[]float32{0.85, float32(math.Sqrt(1 - 0.85*0.85)), 0})
+
+	decider := &storyFakeDecider{scoresByCall: []map[string]float64{{"cand_1": 0.95}}}
+	enqueuer := &storyFakeEnqueuer{}
+	clusterer := NewStoryClusterer(pool, decider, enqueuer, StoryConfig{
+		EmbedModel:   "test-embed",
+		DeciderModel: "test-decider",
+	})
+
+	clusterID, err := clusterer.ClusterArticle(ctx, target)
+	if err != nil {
+		t.Fatalf("ClusterArticle(target): %v", err)
+	}
+	if clusterID == 0 {
+		t.Fatal("ClusterArticle(target) returned 0, want the unclustered 0.85-similarity candidate to be found")
+	}
+	if decider.calls != 1 {
+		t.Fatalf("decider calls = %d, want 1", decider.calls)
+	}
+	if len(decider.states) != 1 || !strings.Contains(decider.states[0], "Unclustered match behind the crowd") {
+		t.Fatalf("decider state missing the unclustered candidate: %#v", decider.states)
+	}
+	row := storyTestLoadCluster(t, pool, clusterID)
+	if row.ArticleCount != 2 {
+		t.Fatalf("article count = %d, want 2", row.ArticleCount)
+	}
+	if score := storyTestMatchScore(t, pool, clusterID, candidate); math.Abs(score-1.0) > 1e-5 {
+		t.Fatalf("candidate match score = %v, want 1.0", score)
+	}
+	if score := storyTestMatchScore(t, pool, clusterID, target); math.Abs(score-0.95) > 1e-5 {
+		t.Fatalf("target match score = %v, want 0.95", score)
+	}
+}
+
 func TestShouldRefreshOverviewThrottle(t *testing.T) {
 	cases := []struct {
 		articleCount  int
@@ -456,7 +532,7 @@ func TestShouldRefreshOverviewThrottle(t *testing.T) {
 }
 
 func TestStoryClustererZeroNormCentroidStaysNull(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	t0 := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	sharedLink := "https://news.example.com/opposite-vectors"
@@ -499,7 +575,7 @@ func TestStoryClustererZeroNormCentroidStaysNull(t *testing.T) {
 
 	var centroidIsNull bool
 	if err := pool.QueryRow(ctx,
-		`SELECT centroid IS NULL FROM story_clusters WHERE id = $1`, clusterID).Scan(&centroidIsNull); err != nil {
+		`SELECT centroid IS NULL FROM story_clusters WHERE id = ?`, clusterID).Scan(&centroidIsNull); err != nil {
 		t.Fatalf("read centroid nullability: %v", err)
 	}
 	if !centroidIsNull {
@@ -508,7 +584,7 @@ func TestStoryClustererZeroNormCentroidStaysNull(t *testing.T) {
 }
 
 func TestStoryClustererChoosesHighestScoringCandidate(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	t0 := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 
@@ -583,7 +659,7 @@ func TestStoryClustererChoosesHighestScoringCandidate(t *testing.T) {
 	}
 	var closestMemberships int
 	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM story_cluster_articles WHERE article_id = $1`, articleB).Scan(&closestMemberships); err != nil {
+		`SELECT count(*) FROM story_cluster_articles WHERE article_id = ?`, articleB).Scan(&closestMemberships); err != nil {
 		t.Fatalf("count closest candidate memberships: %v", err)
 	}
 	if closestMemberships != 0 {
@@ -634,7 +710,7 @@ func TestStoryCombineCandidatesReservesSlotsForVectorClusters(t *testing.T) {
 }
 
 func TestStoryClustererIgnoresHomepageLinksAndCrossMatchesCanonicalToLinked(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
 

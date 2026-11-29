@@ -6,9 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/jobs"
 	"github.com/obra/edition/internal/model"
 )
@@ -23,15 +21,15 @@ const (
 // joined in at read time so a historical edition still renders after its topic
 // is renamed, archived, or deleted.
 type EditionService struct {
-	pool      *pgxpool.Pool
+	db        *db.DB
 	queue     model.JobEnqueuer
 	aiEnabled bool
 }
 
 // NewEditionService returns an EditionService. queue may be nil when background
 // generation is not wired; RequestRefresh then reports ErrUnavailable.
-func NewEditionService(pool *pgxpool.Pool, queue model.JobEnqueuer, aiEnabled bool) *EditionService {
-	return &EditionService{pool: pool, queue: queue, aiEnabled: aiEnabled}
+func NewEditionService(d *db.DB, queue model.JobEnqueuer, aiEnabled bool) *EditionService {
+	return &EditionService{db: d, queue: queue, aiEnabled: aiEnabled}
 }
 
 const editionSelectSQL = `
@@ -45,10 +43,10 @@ FROM editions`
 const editionBriefsSQL = `
 SELECT b.id, b.edition_id, b.topic_id, b.topic_name, b.topic_slug, b.topic_source,
 	b.sort_order, b.summary_md, b.summary_html, b.cited_article_ids, b.story_count,
-	b.created_at, COALESCE(fb.value, 0)::int,
+	b.created_at, COALESCE(fb.value, 0),
 	COALESCE((
 		(
-			SELECT count(*)::int
+			SELECT count(*)
 			FROM story_clusters sc
 			WHERE EXISTS (
 				SELECT 1
@@ -63,7 +61,7 @@ SELECT b.id, b.edition_id, b.topic_id, b.topic_name, b.topic_slug, b.topic_sourc
 				WHERE sca.cluster_id = sc.id AND at.topic_id = t.id
 			)
 		) + (
-			SELECT count(*)::int
+			SELECT count(*)
 			FROM articles a
 			WHERE NOT a.is_read
 				AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id)
@@ -73,7 +71,7 @@ SELECT b.id, b.edition_id, b.topic_id, b.topic_name, b.topic_slug, b.topic_sourc
 FROM edition_topic_briefs b
 LEFT JOIN topics t ON t.id = b.topic_id AND t.status = 'active'
 LEFT JOIN feedback fb ON fb.target_type = 'topic' AND fb.target_id = t.id
-WHERE b.edition_id = $1
+WHERE b.edition_id = ?
 ORDER BY b.sort_order, b.id`
 
 // GetLatest returns the uniform latest-edition envelope: the newest edition or
@@ -122,12 +120,12 @@ func (s *EditionService) ListEditions(ctx context.Context, limit int) ([]model.E
 		limit = editionListMaxLimit
 	}
 
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		SELECT id, cadence, title, period_start, period_end, source_article_count, created_at
 		FROM editions
 		WHERE cadence = 'edition'
 		ORDER BY period_end DESC, id DESC
-		LIMIT $1`, limit)
+		LIMIT ?`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list editions: %w", err)
 	}
@@ -137,8 +135,8 @@ func (s *EditionService) ListEditions(ctx context.Context, limit int) ([]model.E
 	for rows.Next() {
 		var edition model.EditionSummary
 		if err := rows.Scan(&edition.ID, &edition.Cadence, &edition.Title,
-			&edition.PeriodStart, &edition.PeriodEnd, &edition.SourceArticleCount,
-			&edition.CreatedAt); err != nil {
+			db.ScanTime(&edition.PeriodStart), db.ScanTime(&edition.PeriodEnd), &edition.SourceArticleCount,
+			db.ScanTime(&edition.CreatedAt)); err != nil {
 			return nil, fmt.Errorf("scan edition summary: %w", err)
 		}
 		editions = append(editions, edition)
@@ -152,9 +150,9 @@ func (s *EditionService) ListEditions(ctx context.Context, limit int) ([]model.E
 // GetEdition returns one dated edition with its topic briefs. ErrNotFound
 // reports a missing edition.
 func (s *EditionService) GetEdition(ctx context.Context, id int64) (*model.Edition, error) {
-	edition, err := scanEdition(s.pool.QueryRow(ctx, editionSelectSQL+`
-		WHERE id = $1`, id))
-	if errors.Is(err, pgx.ErrNoRows) {
+	edition, err := scanEdition(s.db.QueryRow(ctx, editionSelectSQL+`
+		WHERE id = ?`, id))
+	if errors.Is(err, db.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
@@ -188,10 +186,10 @@ func (s *EditionService) RequestRefresh(ctx context.Context) (string, error) {
 
 func (s *EditionService) editionGenerating(ctx context.Context) (bool, error) {
 	var generating bool
-	if err := s.pool.QueryRow(ctx, `
+	if err := s.db.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM jobs
-			WHERE kind = $1 AND status IN ('pending', 'running')
+			WHERE kind = ? AND status IN ('pending', 'running')
 		)`, jobs.KindEditionGenerate).Scan(&generating); err != nil {
 		return false, fmt.Errorf("check edition generation job: %w", err)
 	}
@@ -199,11 +197,11 @@ func (s *EditionService) editionGenerating(ctx context.Context) (bool, error) {
 }
 
 func (s *EditionService) loadLatestEdition(ctx context.Context) (*model.Edition, error) {
-	edition, err := scanEdition(s.pool.QueryRow(ctx, editionSelectSQL+`
+	edition, err := scanEdition(s.db.QueryRow(ctx, editionSelectSQL+`
 		WHERE cadence = 'edition'
 		ORDER BY period_end DESC, id DESC
 		LIMIT 1`))
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, db.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -218,15 +216,15 @@ func (s *EditionService) loadLatestEdition(ctx context.Context) (*model.Edition,
 func scanEdition(row rowScanner) (*model.Edition, error) {
 	var edition model.Edition
 	if err := row.Scan(&edition.ID, &edition.Cadence, &edition.Title,
-		&edition.PeriodStart, &edition.PeriodEnd, &edition.SummaryMD,
-		&edition.SummaryHTML, &edition.SourceArticleCount, &edition.CreatedAt); err != nil {
+		db.ScanTime(&edition.PeriodStart), db.ScanTime(&edition.PeriodEnd), &edition.SummaryMD,
+		&edition.SummaryHTML, &edition.SourceArticleCount, db.ScanTime(&edition.CreatedAt)); err != nil {
 		return nil, err
 	}
 	return &edition, nil
 }
 
 func (s *EditionService) loadEditionBriefs(ctx context.Context, edition *model.Edition) error {
-	rows, err := s.pool.Query(ctx, editionBriefsSQL, edition.ID)
+	rows, err := s.db.Query(ctx, editionBriefsSQL, edition.ID)
 	if err != nil {
 		return fmt.Errorf("load edition %d topic briefs: %w", edition.ID, err)
 	}
@@ -240,7 +238,7 @@ func (s *EditionService) loadEditionBriefs(ctx context.Context, edition *model.E
 		)
 		if err := rows.Scan(&brief.ID, &brief.EditionID, &brief.TopicID, &brief.TopicName,
 			&brief.TopicSlug, &brief.TopicSource, &brief.SortOrder, &brief.SummaryMD,
-			&brief.SummaryHTML, &brief.CitedArticleIDs, &brief.StoryCount, &brief.CreatedAt,
+			&brief.SummaryHTML, db.ScanInt64Slice(&brief.CitedArticleIDs), &brief.StoryCount, db.ScanTime(&brief.CreatedAt),
 			&feedback, &brief.UnreadCount); err != nil {
 			return fmt.Errorf("scan edition %d topic brief: %w", edition.ID, err)
 		}

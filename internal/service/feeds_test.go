@@ -9,9 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pgvector/pgvector-go"
-
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 	"github.com/obra/edition/internal/service"
@@ -87,10 +84,10 @@ func (c *fakeOPMLCodec) ExportOPML(ctx context.Context, w io.Writer) error {
 	return err
 }
 
-func queryID(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) int64 {
+func queryID(t *testing.T, ctx context.Context, d *db.DB, sql string, args ...any) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(ctx, sql, args...).Scan(&id); err != nil {
+	if err := d.WriteQueryRow(ctx, sql, args...).Scan(&id); err != nil {
 		t.Fatalf("query %q: %v", sql, err)
 	}
 	return id
@@ -100,9 +97,9 @@ func TestCreateUpdateDeleteFeedAndHealth(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	poller := newRecordingPoller()
-	svc := service.NewFeedService(pool, nil, poller, nil)
+	svc := service.NewFeedService(d, nil, poller, nil)
 
 	feed, err := svc.CreateFeed(ctx, "  https://example.com/feed.xml  ", "  Example Feed  ", nil)
 	if err != nil {
@@ -175,18 +172,18 @@ func TestCreateUpdateDeleteFeedAndHealth(t *testing.T) {
 		t.Errorf("empty-pipeline LastClusterRun = %v, want nil", health.LastClusterRun)
 	}
 
-	queryID(t, ctx, pool, `
-		INSERT INTO jobs (kind, payload) VALUES ('poll_feed', '{}'::jsonb)
+	queryID(t, ctx, d, `
+		INSERT INTO jobs (kind, payload) VALUES ('poll_feed', '{}')
 		RETURNING id`)
-	queryID(t, ctx, pool, `
+	queryID(t, ctx, d, `
 		INSERT INTO articles (feed_id, guid, url, title, published_at)
-		VALUES ($1, 'guid-1', 'https://example.com/article-1', 'First article', now())
-		RETURNING id`, feed.ID)
+		VALUES (?, 'guid-1', 'https://example.com/article-1', 'First article', ?)
+		RETURNING id`, feed.ID, db.FormatTime(time.Now().UTC()))
 	clusterTime := time.Date(2026, 5, 6, 7, 8, 9, 0, time.UTC)
-	queryID(t, ctx, pool, `
+	queryID(t, ctx, d, `
 		INSERT INTO story_clusters (headline, first_published_at, last_published_at, updated_at)
-		VALUES ('Cluster headline', $1, $1, $1)
-		RETURNING id`, clusterTime)
+		VALUES ('Cluster headline', ?, ?, ?)
+		RETURNING id`, db.FormatTime(clusterTime), db.FormatTime(clusterTime), db.FormatTime(clusterTime))
 
 	health, err = svc.GetHealth(ctx)
 	if err != nil {
@@ -262,8 +259,8 @@ func TestGetHealthEmbeddedArticleCount(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
-	svc := service.NewFeedService(pool, nil, nil, nil)
+	d := db.NewTestDB(t)
+	svc := service.NewFeedService(d, nil, nil, nil)
 
 	health, err := svc.GetHealth(ctx)
 	if err != nil {
@@ -273,18 +270,18 @@ func TestGetHealthEmbeddedArticleCount(t *testing.T) {
 		t.Fatalf("empty-pipeline EmbeddedArticleCount = %d, want 0", health.EmbeddedArticleCount)
 	}
 
-	feedID := queryID(t, ctx, pool, `
+	feedID := queryID(t, ctx, d, `
 		INSERT INTO feeds (kind, url, title)
 		VALUES ('rss', 'https://example.com/embedded.xml', 'Embedded Feed')
 		RETURNING id`)
-	firstID := queryID(t, ctx, pool, `
+	firstID := queryID(t, ctx, d, `
 		INSERT INTO articles (feed_id, guid, url, title, published_at)
-		VALUES ($1, 'embedded-1', 'https://example.com/embedded-1', 'First embedded', now())
-		RETURNING id`, feedID)
-	secondID := queryID(t, ctx, pool, `
+		VALUES (?, 'embedded-1', 'https://example.com/embedded-1', 'First embedded', ?)
+		RETURNING id`, feedID, db.FormatTime(time.Now().UTC()))
+	secondID := queryID(t, ctx, d, `
 		INSERT INTO articles (feed_id, guid, url, title, published_at)
-		VALUES ($1, 'embedded-2', 'https://example.com/embedded-2', 'Second embedded', now())
-		RETURNING id`, feedID)
+		VALUES (?, 'embedded-2', 'https://example.com/embedded-2', 'Second embedded', ?)
+		RETURNING id`, feedID, db.FormatTime(time.Now().UTC()))
 
 	for _, embedding := range []struct {
 		articleID int64
@@ -295,10 +292,10 @@ func TestGetHealthEmbeddedArticleCount(t *testing.T) {
 		{firstID, "model-b", []float32{0, 1, 0}},
 		{secondID, "model-b", []float32{0, 0, 1}},
 	} {
-		if _, err := pool.Exec(ctx, `
+		if _, err := d.Exec(ctx, `
 			INSERT INTO article_embeddings (article_id, model, dims, embedding)
-			VALUES ($1, $2, $3, $4)`,
-			embedding.articleID, embedding.model, len(embedding.vector), pgvector.NewVector(embedding.vector),
+			VALUES (?, ?, ?, ?)`,
+			embedding.articleID, embedding.model, len(embedding.vector), db.EncodeVector(embedding.vector),
 		); err != nil {
 			t.Fatalf("insert %s embedding for article %d: %v", embedding.model, embedding.articleID, err)
 		}
@@ -332,8 +329,8 @@ func TestFeedValidationAndCategoryUpdate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
-	svc := service.NewFeedService(pool, nil, nil, nil)
+	d := db.NewTestDB(t)
+	svc := service.NewFeedService(d, nil, nil, nil)
 
 	if _, err := svc.CreateFeed(ctx, "   ", "Blank", nil); !errors.Is(err, service.ErrInvalidInput) {
 		t.Errorf("CreateFeed with blank URL error = %v, want ErrInvalidInput", err)
@@ -344,7 +341,7 @@ func TestFeedValidationAndCategoryUpdate(t *testing.T) {
 		t.Errorf("CreateFeed with unknown category error = %v, want ErrInvalidInput", err)
 	}
 
-	categoryID := queryID(t, ctx, pool, `INSERT INTO categories (name) VALUES ('Tech') RETURNING id`)
+	categoryID := queryID(t, ctx, d, `INSERT INTO categories (name) VALUES ('Tech') RETURNING id`)
 	feed, err := svc.CreateFeed(ctx, "https://example.com/tech.xml", "   ", &categoryID)
 	if err != nil {
 		t.Fatalf("CreateFeed with category: %v", err)
@@ -407,9 +404,9 @@ func TestUpdateFeedURLAndCategoryName(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	poller := newRecordingPoller()
-	svc := service.NewFeedService(pool, nil, poller, nil)
+	svc := service.NewFeedService(d, nil, poller, nil)
 
 	feed, err := svc.CreateFeed(ctx, "https://old.example/rss.xml", "Example", nil)
 	if err != nil {
@@ -425,11 +422,11 @@ func TestUpdateFeedURLAndCategoryName(t *testing.T) {
 
 	// Seed HTTP cache and error state to verify changing URL resets them, while
 	// submitting the unchanged URL preserves them.
-	if _, err := pool.Exec(ctx, `
+	if _, err := d.Exec(ctx, `
 		UPDATE feeds
 		SET etag = '"v1"', last_modified = 'Mon, 01 Jan 2026 00:00:00 GMT',
 		    last_error = 'timeout', error_count = 3
-		WHERE id = $1`, feed.ID); err != nil {
+		WHERE id = ?`, feed.ID); err != nil {
 		t.Fatalf("seed feed cache state: %v", err)
 	}
 
@@ -496,7 +493,7 @@ func TestUpdateFeedURLAndCategoryName(t *testing.T) {
 		t.Errorf("UpdateFeed missing feed with CategoryName error = %v, want ErrNotFound", err)
 	}
 	var orphanCount int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM categories WHERE name = $1`, orphanCat).Scan(&orphanCount); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM categories WHERE name = ?`, orphanCat).Scan(&orphanCount); err != nil {
 		t.Fatalf("count orphan categories: %v", err)
 	}
 	if orphanCount != 0 {
@@ -518,8 +515,8 @@ func TestCreateFeedRejectsNonHTTPURLs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
-	svc := service.NewFeedService(pool, nil, nil, nil)
+	d := db.NewTestDB(t)
+	svc := service.NewFeedService(d, nil, nil, nil)
 
 	for _, rawURL := range []string{
 		"javascript:alert(1)",
@@ -533,7 +530,7 @@ func TestCreateFeedRejectsNonHTTPURLs(t *testing.T) {
 	}
 
 	var count int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM feeds`).Scan(&count); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM feeds`).Scan(&count); err != nil {
 		t.Fatalf("count feeds: %v", err)
 	}
 	if count != 0 {
@@ -545,14 +542,14 @@ func TestDiscoverAndOPMLDelegation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	discovered := []model.DiscoveredFeed{
 		{URL: "https://example.com/feed.xml", Title: "Example", Type: "rss"},
 		{URL: "https://example.com/atom.xml", Title: "Atom", Type: "atom"},
 	}
 	discoverer := &fakeDiscoverer{feeds: discovered}
 	codec := &fakeOPMLCodec{importCount: 2, exported: "<opml>out</opml>"}
-	svc := service.NewFeedService(pool, discoverer, nil, codec)
+	svc := service.NewFeedService(d, discoverer, nil, codec)
 
 	got, err := svc.DiscoverFeeds(ctx, "https://example.com")
 	if err != nil {
@@ -577,7 +574,7 @@ func TestDiscoverAndOPMLDelegation(t *testing.T) {
 		t.Errorf("discoverer calls after blank URL = %d, want 1", discoverer.calls)
 	}
 
-	noDiscoverer := service.NewFeedService(pool, nil, nil, codec)
+	noDiscoverer := service.NewFeedService(d, nil, nil, codec)
 	if _, err := noDiscoverer.DiscoverFeeds(ctx, "https://example.com"); !errors.Is(err, service.ErrInvalidInput) {
 		t.Errorf("DiscoverFeeds with nil discoverer error = %v, want ErrInvalidInput", err)
 	}
@@ -606,7 +603,7 @@ func TestDiscoverAndOPMLDelegation(t *testing.T) {
 		t.Errorf("codec export calls = %d, stream = %q, want 1 call writing %q", codec.exportCalls, exported.String(), codec.exported)
 	}
 
-	noCodec := service.NewFeedService(pool, discoverer, nil, nil)
+	noCodec := service.NewFeedService(d, discoverer, nil, nil)
 	if _, err := noCodec.ImportOPML(ctx, strings.NewReader("x")); !errors.Is(err, service.ErrInvalidInput) {
 		t.Errorf("ImportOPML with nil codec error = %v, want ErrInvalidInput", err)
 	}

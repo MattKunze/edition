@@ -8,9 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 	"github.com/obra/edition/internal/service"
@@ -21,11 +18,11 @@ func testContext(t *testing.T) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), 2*time.Minute)
 }
 
-func insertFeed(t *testing.T, ctx context.Context, pool *pgxpool.Pool, url string) int64 {
+func insertFeed(t *testing.T, ctx context.Context, d *db.DB, url string) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (kind, url, title) VALUES ('rss', $1, $2) RETURNING id`,
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (kind, url, title) VALUES ('rss', ?, ?) RETURNING id`,
 		url, "Feed "+url).Scan(&id); err != nil {
 		t.Fatalf("insert feed %q: %v", url, err)
 	}
@@ -38,15 +35,15 @@ type articleSeed struct {
 	isRead      bool
 }
 
-func insertArticle(t *testing.T, ctx context.Context, pool *pgxpool.Pool, feedID int64, seed articleSeed) int64 {
+func insertArticle(t *testing.T, ctx context.Context, d *db.DB, feedID int64, seed articleSeed) int64 {
 	t.Helper()
 	var id int64
-	err := pool.QueryRow(ctx, `
+	err := d.WriteQueryRow(ctx, `
 		INSERT INTO articles (feed_id, guid, url, title, published_at, is_read, read_at)
-		VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 THEN now() ELSE NULL END)
+		VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? THEN ? ELSE NULL END)
 		RETURNING id`,
 		feedID, seed.guid, "https://example.com/"+seed.guid, "Article "+seed.guid,
-		seed.publishedAt, seed.isRead).Scan(&id)
+		db.FormatTime(seed.publishedAt), seed.isRead, seed.isRead, db.Now()).Scan(&id)
 	if err != nil {
 		t.Fatalf("insert article %q: %v", seed.guid, err)
 	}
@@ -61,30 +58,31 @@ type articleState struct {
 	stateUpdatedAt time.Time
 }
 
-func loadArticleState(t *testing.T, ctx context.Context, pool *pgxpool.Pool, articleID int64) articleState {
+func loadArticleState(t *testing.T, ctx context.Context, d *db.DB, articleID int64) articleState {
 	t.Helper()
 	var state articleState
-	if err := pool.QueryRow(ctx, `
+	if err := d.QueryRow(ctx, `
 		SELECT is_read, read_at, is_saved, saved_at, state_updated_at
-		FROM articles WHERE id = $1`, articleID).
-		Scan(&state.isRead, &state.readAt, &state.isSaved, &state.savedAt, &state.stateUpdatedAt); err != nil {
+		FROM articles WHERE id = ?`, articleID).
+		Scan(&state.isRead, db.ScanNullTime(&state.readAt), &state.isSaved,
+			db.ScanNullTime(&state.savedAt), db.ScanTime(&state.stateUpdatedAt)); err != nil {
 		t.Fatalf("load article %d state: %v", articleID, err)
 	}
 	return state
 }
 
-func insertCluster(t *testing.T, ctx context.Context, pool *pgxpool.Pool, memberIDs []int64) int64 {
+func insertCluster(t *testing.T, ctx context.Context, d *db.DB, memberIDs []int64) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(ctx, `
+	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO story_clusters (headline, first_published_at, last_published_at, article_count)
-		VALUES ('Test cluster', now(), now(), $1)
-		RETURNING id`, len(memberIDs)).Scan(&id); err != nil {
+		VALUES ('Test cluster', ?, ?, ?)
+		RETURNING id`, db.Now(), db.Now(), len(memberIDs)).Scan(&id); err != nil {
 		t.Fatalf("insert cluster: %v", err)
 	}
 	for _, articleID := range memberIDs {
-		if _, err := pool.Exec(ctx, `
-			INSERT INTO story_cluster_articles (cluster_id, article_id) VALUES ($1, $2)`,
+		if _, err := d.Exec(ctx, `
+			INSERT INTO story_cluster_articles (cluster_id, article_id) VALUES (?, ?)`,
 			id, articleID); err != nil {
 			t.Fatalf("add article %d to cluster %d: %v", articleID, id, err)
 		}
@@ -92,33 +90,33 @@ func insertCluster(t *testing.T, ctx context.Context, pool *pgxpool.Pool, member
 	return id
 }
 
-func insertTopic(t *testing.T, ctx context.Context, pool *pgxpool.Pool, slug string) int64 {
+func insertTopic(t *testing.T, ctx context.Context, d *db.DB, slug string) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(ctx, `
-		INSERT INTO topics (slug, name, description) VALUES ($1, $2, 'Test topic') RETURNING id`,
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO topics (slug, name, description) VALUES (?, ?, 'Test topic') RETURNING id`,
 		slug, "Topic "+slug).Scan(&id); err != nil {
 		t.Fatalf("insert topic %q: %v", slug, err)
 	}
 	return id
 }
 
-func assignTopic(t *testing.T, ctx context.Context, pool *pgxpool.Pool, articleID, topicID int64) {
+func assignTopic(t *testing.T, ctx context.Context, d *db.DB, articleID, topicID int64) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO article_topics (article_id, topic_id, confidence) VALUES ($1, $2, 0.9)`,
+	if _, err := d.Exec(ctx, `
+		INSERT INTO article_topics (article_id, topic_id, confidence) VALUES (?, ?, 0.9)`,
 		articleID, topicID); err != nil {
 		t.Fatalf("assign article %d to topic %d: %v", articleID, topicID, err)
 	}
 }
 
-func feedbackValue(t *testing.T, ctx context.Context, pool *pgxpool.Pool, targetType string, targetID int64) (int16, bool) {
+func feedbackValue(t *testing.T, ctx context.Context, d *db.DB, targetType string, targetID int64) (int16, bool) {
 	t.Helper()
 	var value int16
-	err := pool.QueryRow(ctx,
-		`SELECT value FROM feedback WHERE target_type = $1 AND target_id = $2`,
+	err := d.QueryRow(ctx,
+		`SELECT value FROM feedback WHERE target_type = ? AND target_id = ?`,
 		targetType, targetID).Scan(&value)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, db.ErrNoRows) {
 		return 0, false
 	}
 	if err != nil {
@@ -130,26 +128,26 @@ func feedbackValue(t *testing.T, ctx context.Context, pool *pgxpool.Pool, target
 func TestClusterReadUpdatesAllMembersAndStateUpdatedAt(t *testing.T) {
 	ctx, cancel := testContext(t)
 	defer cancel()
-	pool := db.NewTestPool(t)
-	svc := service.NewMutationService(pool, nil)
+	d := db.NewTestDB(t)
+	svc := service.NewMutationService(d, nil)
 
-	feedID := insertFeed(t, ctx, pool, "https://cluster.example/feed")
+	feedID := insertFeed(t, ctx, d, "https://cluster.example/feed")
 	base := time.Now().UTC().Add(-2 * time.Hour)
 	articleIDs := []int64{
-		insertArticle(t, ctx, pool, feedID, articleSeed{guid: "cluster-a", publishedAt: base, isRead: false}),
-		insertArticle(t, ctx, pool, feedID, articleSeed{guid: "cluster-b", publishedAt: base.Add(time.Minute), isRead: false}),
-		insertArticle(t, ctx, pool, feedID, articleSeed{guid: "cluster-c", publishedAt: base.Add(2 * time.Minute), isRead: false}),
+		insertArticle(t, ctx, d, feedID, articleSeed{guid: "cluster-a", publishedAt: base, isRead: false}),
+		insertArticle(t, ctx, d, feedID, articleSeed{guid: "cluster-b", publishedAt: base.Add(time.Minute), isRead: false}),
+		insertArticle(t, ctx, d, feedID, articleSeed{guid: "cluster-c", publishedAt: base.Add(2 * time.Minute), isRead: false}),
 	}
-	clusterID := insertCluster(t, ctx, pool, articleIDs)
+	clusterID := insertCluster(t, ctx, d, articleIDs)
 
-	if _, err := pool.Exec(ctx,
-		`UPDATE articles SET state_updated_at = now() - interval '1 hour' WHERE id = ANY($1)`,
-		articleIDs); err != nil {
+	if _, err := d.Exec(ctx,
+		`UPDATE articles SET state_updated_at = ? WHERE id IN (SELECT value FROM json_each(?))`,
+		db.FormatTime(time.Now().UTC().Add(-time.Hour)), db.JSONInt64s(articleIDs)); err != nil {
 		t.Fatalf("age state_updated_at: %v", err)
 	}
 	before := make(map[int64]time.Time, len(articleIDs))
 	for _, id := range articleIDs {
-		before[id] = loadArticleState(t, ctx, pool, id).stateUpdatedAt
+		before[id] = loadArticleState(t, ctx, d, id).stateUpdatedAt
 	}
 
 	want := slices.Clone(articleIDs)
@@ -163,7 +161,7 @@ func TestClusterReadUpdatesAllMembersAndStateUpdatedAt(t *testing.T) {
 		t.Fatalf("SetClusterRead(true) ids = %v, want %v", got, want)
 	}
 	for _, id := range want {
-		state := loadArticleState(t, ctx, pool, id)
+		state := loadArticleState(t, ctx, d, id)
 		if !state.isRead {
 			t.Errorf("article %d is_read = false after SetClusterRead(true), want true", id)
 		}
@@ -183,7 +181,7 @@ func TestClusterReadUpdatesAllMembersAndStateUpdatedAt(t *testing.T) {
 		t.Fatalf("SetClusterRead(false) ids = %v, want %v", got, want)
 	}
 	for _, id := range want {
-		state := loadArticleState(t, ctx, pool, id)
+		state := loadArticleState(t, ctx, d, id)
 		if state.isRead {
 			t.Errorf("article %d is_read = true after SetClusterRead(false), want false", id)
 		}
@@ -196,7 +194,7 @@ func TestClusterReadUpdatesAllMembersAndStateUpdatedAt(t *testing.T) {
 		t.Fatalf("SetClusterRead(unknown cluster) error = %v, want ErrNotFound", err)
 	}
 
-	emptyClusterID := insertCluster(t, ctx, pool, nil)
+	emptyClusterID := insertCluster(t, ctx, d, nil)
 	emptyIDs, err := svc.SetClusterRead(ctx, emptyClusterID, true)
 	if err != nil {
 		t.Fatalf("SetClusterRead(empty cluster): %v", err)
@@ -212,30 +210,30 @@ func TestClusterReadUpdatesAllMembersAndStateUpdatedAt(t *testing.T) {
 func TestMarkStreamReadReturnsOnlyNewlyReadIDsForUndo(t *testing.T) {
 	ctx, cancel := testContext(t)
 	defer cancel()
-	pool := db.NewTestPool(t)
-	svc := service.NewMutationService(pool, nil)
+	d := db.NewTestDB(t)
+	svc := service.NewMutationService(d, nil)
 
-	feedID := insertFeed(t, ctx, pool, "https://topic.example/feed")
+	feedID := insertFeed(t, ctx, d, "https://topic.example/feed")
 	before := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	old := before.Add(-time.Hour)
 	after := before.Add(time.Hour)
 
 	readIDs := []int64{
-		insertArticle(t, ctx, pool, feedID, articleSeed{guid: "read-1", publishedAt: old, isRead: true}),
-		insertArticle(t, ctx, pool, feedID, articleSeed{guid: "read-2", publishedAt: old, isRead: true}),
+		insertArticle(t, ctx, d, feedID, articleSeed{guid: "read-1", publishedAt: old, isRead: true}),
+		insertArticle(t, ctx, d, feedID, articleSeed{guid: "read-2", publishedAt: old, isRead: true}),
 	}
-	directUnreadID := insertArticle(t, ctx, pool, feedID, articleSeed{guid: "unread-direct", publishedAt: old, isRead: false})
-	taggedClusterMemberID := insertArticle(t, ctx, pool, feedID, articleSeed{guid: "cluster-tagged", publishedAt: old, isRead: false})
-	untaggedClusterMemberID := insertArticle(t, ctx, pool, feedID, articleSeed{guid: "cluster-untagged", publishedAt: old, isRead: false})
-	untaggedOtherClusterID := insertArticle(t, ctx, pool, feedID, articleSeed{guid: "other-cluster", publishedAt: old, isRead: false})
-	afterID := insertArticle(t, ctx, pool, feedID, articleSeed{guid: "after-before", publishedAt: after, isRead: false})
+	directUnreadID := insertArticle(t, ctx, d, feedID, articleSeed{guid: "unread-direct", publishedAt: old, isRead: false})
+	taggedClusterMemberID := insertArticle(t, ctx, d, feedID, articleSeed{guid: "cluster-tagged", publishedAt: old, isRead: false})
+	untaggedClusterMemberID := insertArticle(t, ctx, d, feedID, articleSeed{guid: "cluster-untagged", publishedAt: old, isRead: false})
+	untaggedOtherClusterID := insertArticle(t, ctx, d, feedID, articleSeed{guid: "other-cluster", publishedAt: old, isRead: false})
+	afterID := insertArticle(t, ctx, d, feedID, articleSeed{guid: "after-before", publishedAt: after, isRead: false})
 
-	topicID := insertTopic(t, ctx, pool, "mark-stream-topic")
+	topicID := insertTopic(t, ctx, d, "mark-stream-topic")
 	for _, id := range []int64{readIDs[0], readIDs[1], directUnreadID, taggedClusterMemberID, afterID} {
-		assignTopic(t, ctx, pool, id, topicID)
+		assignTopic(t, ctx, d, id, topicID)
 	}
-	insertCluster(t, ctx, pool, []int64{taggedClusterMemberID, untaggedClusterMemberID})
-	insertCluster(t, ctx, pool, []int64{untaggedOtherClusterID})
+	insertCluster(t, ctx, d, []int64{taggedClusterMemberID, untaggedClusterMemberID})
+	insertCluster(t, ctx, d, []int64{untaggedOtherClusterID})
 
 	want := []int64{directUnreadID, taggedClusterMemberID, untaggedClusterMemberID}
 	slices.Sort(want)
@@ -248,7 +246,7 @@ func TestMarkStreamReadReturnsOnlyNewlyReadIDsForUndo(t *testing.T) {
 		t.Fatalf("MarkStreamRead(topic) ids = %v, want %v", got, want)
 	}
 	for _, id := range want {
-		state := loadArticleState(t, ctx, pool, id)
+		state := loadArticleState(t, ctx, d, id)
 		if !state.isRead {
 			t.Errorf("article %d is_read = false after MarkStreamRead, want true", id)
 		}
@@ -257,13 +255,13 @@ func TestMarkStreamReadReturnsOnlyNewlyReadIDsForUndo(t *testing.T) {
 		}
 	}
 	for _, id := range readIDs {
-		state := loadArticleState(t, ctx, pool, id)
+		state := loadArticleState(t, ctx, d, id)
 		if !state.isRead {
 			t.Errorf("already-read article %d became unread after MarkStreamRead", id)
 		}
 	}
 	for _, id := range []int64{afterID, untaggedOtherClusterID} {
-		state := loadArticleState(t, ctx, pool, id)
+		state := loadArticleState(t, ctx, d, id)
 		if state.isRead {
 			t.Errorf("article %d is_read = true after MarkStreamRead, want false", id)
 		}
@@ -280,7 +278,7 @@ func TestMarkStreamReadReturnsOnlyNewlyReadIDsForUndo(t *testing.T) {
 		t.Fatalf("SetArticlesReadBulk(undo) restored %d articles, want %d", restored, len(want))
 	}
 	for _, id := range want {
-		state := loadArticleState(t, ctx, pool, id)
+		state := loadArticleState(t, ctx, d, id)
 		if state.isRead {
 			t.Errorf("article %d is_read = true after undo, want false", id)
 		}
@@ -289,12 +287,12 @@ func TestMarkStreamReadReturnsOnlyNewlyReadIDsForUndo(t *testing.T) {
 		}
 	}
 	for _, id := range readIDs {
-		if state := loadArticleState(t, ctx, pool, id); !state.isRead {
+		if state := loadArticleState(t, ctx, d, id); !state.isRead {
 			t.Errorf("originally read article %d is_read = false after undo, want true", id)
 		}
 	}
 	for _, id := range []int64{afterID, untaggedOtherClusterID} {
-		if state := loadArticleState(t, ctx, pool, id); state.isRead {
+		if state := loadArticleState(t, ctx, d, id); state.isRead {
 			t.Errorf("article %d is_read = true after undo, want false", id)
 		}
 	}
@@ -321,19 +319,19 @@ func TestMarkStreamReadReturnsOnlyNewlyReadIDsForUndo(t *testing.T) {
 func TestMarkStreamReadAllAndFeedScopes(t *testing.T) {
 	ctx, cancel := testContext(t)
 	defer cancel()
-	pool := db.NewTestPool(t)
-	svc := service.NewMutationService(pool, nil)
+	d := db.NewTestDB(t)
+	svc := service.NewMutationService(d, nil)
 
-	feedA := insertFeed(t, ctx, pool, "https://all-feed-a.example/feed")
-	feedB := insertFeed(t, ctx, pool, "https://all-feed-b.example/feed")
+	feedA := insertFeed(t, ctx, d, "https://all-feed-a.example/feed")
+	feedB := insertFeed(t, ctx, d, "https://all-feed-b.example/feed")
 	before := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	old := before.Add(-time.Hour)
 	future := time.Now().UTC().Add(time.Hour)
 
-	feedAUnread := insertArticle(t, ctx, pool, feedA, articleSeed{guid: "feed-a-unread", publishedAt: old, isRead: false})
-	feedARead := insertArticle(t, ctx, pool, feedA, articleSeed{guid: "feed-a-read", publishedAt: old, isRead: true})
-	feedBUnread := insertArticle(t, ctx, pool, feedB, articleSeed{guid: "feed-b-unread", publishedAt: old, isRead: false})
-	feedBFuture := insertArticle(t, ctx, pool, feedB, articleSeed{guid: "feed-b-future", publishedAt: future, isRead: false})
+	feedAUnread := insertArticle(t, ctx, d, feedA, articleSeed{guid: "feed-a-unread", publishedAt: old, isRead: false})
+	feedARead := insertArticle(t, ctx, d, feedA, articleSeed{guid: "feed-a-read", publishedAt: old, isRead: true})
+	feedBUnread := insertArticle(t, ctx, d, feedB, articleSeed{guid: "feed-b-unread", publishedAt: old, isRead: false})
+	feedBFuture := insertArticle(t, ctx, d, feedB, articleSeed{guid: "feed-b-future", publishedAt: future, isRead: false})
 
 	got, err := svc.MarkStreamRead(ctx, "feed", feedB, before)
 	if err != nil {
@@ -342,13 +340,13 @@ func TestMarkStreamReadAllAndFeedScopes(t *testing.T) {
 	if want := []int64{feedBUnread}; !slices.Equal(got, want) {
 		t.Fatalf("MarkStreamRead(feed) ids = %v, want %v", got, want)
 	}
-	if state := loadArticleState(t, ctx, pool, feedAUnread); state.isRead {
+	if state := loadArticleState(t, ctx, d, feedAUnread); state.isRead {
 		t.Error("MarkStreamRead(feed) marked an article in another feed")
 	}
-	if state := loadArticleState(t, ctx, pool, feedBFuture); state.isRead {
+	if state := loadArticleState(t, ctx, d, feedBFuture); state.isRead {
 		t.Error("MarkStreamRead(feed) marked an article published after before")
 	}
-	if state := loadArticleState(t, ctx, pool, feedARead); !state.isRead {
+	if state := loadArticleState(t, ctx, d, feedARead); !state.isRead {
 		t.Error("MarkStreamRead(feed) changed an already-read article")
 	}
 
@@ -359,13 +357,13 @@ func TestMarkStreamReadAllAndFeedScopes(t *testing.T) {
 	if want := []int64{feedAUnread}; !slices.Equal(got, want) {
 		t.Fatalf("MarkStreamRead(all) ids = %v, want %v", got, want)
 	}
-	if state := loadArticleState(t, ctx, pool, feedBFuture); state.isRead {
+	if state := loadArticleState(t, ctx, d, feedBFuture); state.isRead {
 		t.Error("MarkStreamRead(all) marked an article published after before")
 	}
 
-	nowOld := insertArticle(t, ctx, pool, feedA, articleSeed{
+	nowOld := insertArticle(t, ctx, d, feedA, articleSeed{
 		guid: "now-old", publishedAt: time.Now().UTC().Add(-time.Minute), isRead: false})
-	nowFuture := insertArticle(t, ctx, pool, feedB, articleSeed{
+	nowFuture := insertArticle(t, ctx, d, feedB, articleSeed{
 		guid: "now-future", publishedAt: time.Now().UTC().Add(time.Hour), isRead: false})
 
 	got, err = svc.MarkStreamRead(ctx, "all", 0, time.Time{})
@@ -375,13 +373,13 @@ func TestMarkStreamReadAllAndFeedScopes(t *testing.T) {
 	if want := []int64{nowOld}; !slices.Equal(got, want) {
 		t.Fatalf("MarkStreamRead(all, zero before) ids = %v, want %v", got, want)
 	}
-	if state := loadArticleState(t, ctx, pool, nowFuture); state.isRead {
+	if state := loadArticleState(t, ctx, d, nowFuture); state.isRead {
 		t.Error("MarkStreamRead(all, zero before) marked an article published in the future")
 	}
 }
 
 type recordingRanker struct {
-	pool         *pgxpool.Pool
+	store        *db.DB
 	dimArticleID int64
 	calls        int
 	failWith     error
@@ -397,14 +395,15 @@ func (r *recordingRanker) RecomputeRecent(ctx context.Context) error {
 	if r.dimArticleID == 0 {
 		return nil
 	}
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := r.store.Exec(ctx, `
 		INSERT INTO article_scores (article_id, is_dimmed)
-		VALUES ($1, EXISTS (
+		VALUES (?, EXISTS (
 			SELECT 1 FROM feedback
-			WHERE target_type = 'article' AND target_id = $1 AND value = -1
+			WHERE target_type = 'article' AND target_id = ? AND value = -1
 		))
 		ON CONFLICT (article_id) DO UPDATE
-		SET is_dimmed = EXCLUDED.is_dimmed, updated_at = now()`, r.dimArticleID); err != nil {
+		SET is_dimmed = EXCLUDED.is_dimmed, updated_at = ?`,
+		r.dimArticleID, r.dimArticleID, db.Now()); err != nil {
 		return fmt.Errorf("recompute article score: %w", err)
 	}
 	return nil
@@ -413,19 +412,19 @@ func (r *recordingRanker) RecomputeRecent(ctx context.Context) error {
 func TestSetFeedbackUpsertClearAndSoftDim(t *testing.T) {
 	ctx, cancel := testContext(t)
 	defer cancel()
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 
-	feedID := insertFeed(t, ctx, pool, "https://feedback.example/feed")
-	articleID := insertArticle(t, ctx, pool, feedID,
+	feedID := insertFeed(t, ctx, d, "https://feedback.example/feed")
+	articleID := insertArticle(t, ctx, d, feedID,
 		articleSeed{guid: "feedback-article", publishedAt: time.Now().UTC().Add(-time.Hour), isRead: false})
-	memberID := insertArticle(t, ctx, pool, feedID,
+	memberID := insertArticle(t, ctx, d, feedID,
 		articleSeed{guid: "feedback-cluster-member", publishedAt: time.Now().UTC().Add(-time.Hour), isRead: false})
-	clusterID := insertCluster(t, ctx, pool, []int64{memberID})
-	topicID := insertTopic(t, ctx, pool, "feedback-topic")
+	clusterID := insertCluster(t, ctx, d, []int64{memberID})
+	topicID := insertTopic(t, ctx, d, "feedback-topic")
 
 	errRankerDown := errors.New("ranker down")
-	ranker := &recordingRanker{pool: pool, dimArticleID: articleID}
-	svc := service.NewMutationService(pool, ranker)
+	ranker := &recordingRanker{store: d, dimArticleID: articleID}
+	svc := service.NewMutationService(d, ranker)
 
 	assertCalls := func(want int) {
 		t.Helper()
@@ -442,10 +441,10 @@ func TestSetFeedbackUpsertClearAndSoftDim(t *testing.T) {
 		t.Error("SetFeedback(article, -1) isDimmed = false, want true")
 	}
 	assertCalls(1)
-	if value, ok := feedbackValue(t, ctx, pool, "article", articleID); !ok || value != -1 {
+	if value, ok := feedbackValue(t, ctx, d, "article", articleID); !ok || value != -1 {
 		t.Errorf("article feedback = (%d, %t), want (-1, true)", value, ok)
 	}
-	if state := loadArticleState(t, ctx, pool, articleID); state.isRead {
+	if state := loadArticleState(t, ctx, d, articleID); state.isRead {
 		t.Error("SetFeedback(article, -1) set articles.is_read = true, want it untouched")
 	}
 
@@ -457,10 +456,10 @@ func TestSetFeedbackUpsertClearAndSoftDim(t *testing.T) {
 		t.Error("SetFeedback(article, 0) isDimmed = true, want false after score dimming clears")
 	}
 	assertCalls(2)
-	if _, ok := feedbackValue(t, ctx, pool, "article", articleID); ok {
+	if _, ok := feedbackValue(t, ctx, d, "article", articleID); ok {
 		t.Error("SetFeedback(article, 0) left the feedback row in place, want it deleted")
 	}
-	if state := loadArticleState(t, ctx, pool, articleID); state.isRead {
+	if state := loadArticleState(t, ctx, d, articleID); state.isRead {
 		t.Error("SetFeedback(article, 0) set articles.is_read = true, want it untouched")
 	}
 
@@ -472,10 +471,10 @@ func TestSetFeedbackUpsertClearAndSoftDim(t *testing.T) {
 		t.Error("SetFeedback(cluster, -1) isDimmed = false, want true from explicit cluster feedback")
 	}
 	assertCalls(3)
-	if value, ok := feedbackValue(t, ctx, pool, "cluster", clusterID); !ok || value != -1 {
+	if value, ok := feedbackValue(t, ctx, d, "cluster", clusterID); !ok || value != -1 {
 		t.Errorf("cluster feedback = (%d, %t), want (-1, true)", value, ok)
 	}
-	if state := loadArticleState(t, ctx, pool, memberID); state.isRead {
+	if state := loadArticleState(t, ctx, d, memberID); state.isRead {
 		t.Error("SetFeedback(cluster, -1) set a member articles.is_read = true, want it untouched")
 	}
 
@@ -487,7 +486,7 @@ func TestSetFeedbackUpsertClearAndSoftDim(t *testing.T) {
 		t.Error("SetFeedback(cluster, 0) isDimmed = true, want false with no remaining dimming")
 	}
 	assertCalls(4)
-	if _, ok := feedbackValue(t, ctx, pool, "cluster", clusterID); ok {
+	if _, ok := feedbackValue(t, ctx, d, "cluster", clusterID); ok {
 		t.Error("SetFeedback(cluster, 0) left the feedback row in place, want it deleted")
 	}
 
@@ -512,7 +511,7 @@ func TestSetFeedbackUpsertClearAndSoftDim(t *testing.T) {
 	assertCalls(6)
 
 	// Topic dimming works without a ranker, and value 0 clears it.
-	plain := service.NewMutationService(pool, nil)
+	plain := service.NewMutationService(d, nil)
 	isDimmed, err = plain.SetFeedback(ctx, "topic", topicID, -1)
 	if err != nil {
 		t.Fatalf("SetFeedback(topic, -1) without ranker: %v", err)
@@ -582,7 +581,7 @@ func TestSetFeedbackUpsertClearAndSoftDim(t *testing.T) {
 	}
 
 	// An article with neither a score row nor feedback is not dimmed.
-	freshID := insertArticle(t, ctx, pool, feedID,
+	freshID := insertArticle(t, ctx, d, feedID,
 		articleSeed{guid: "feedback-fresh", publishedAt: time.Now().UTC().Add(-time.Hour), isRead: false})
 	isDimmed, err = plain.SetFeedback(ctx, "article", freshID, 0)
 	if err != nil {
@@ -596,10 +595,10 @@ func TestSetFeedbackUpsertClearAndSoftDim(t *testing.T) {
 	if _, err := plain.SetFeedback(ctx, "article", memberID, 0); err != nil {
 		t.Fatalf("SetFeedback(member article, 0): %v", err)
 	}
-	if _, err := pool.Exec(ctx, `
-		INSERT INTO article_scores (article_id, is_dimmed) VALUES ($1, true)
-		ON CONFLICT (article_id) DO UPDATE SET is_dimmed = true, updated_at = now()`,
-		memberID); err != nil {
+	if _, err := d.Exec(ctx, `
+		INSERT INTO article_scores (article_id, is_dimmed) VALUES (?, true)
+		ON CONFLICT (article_id) DO UPDATE SET is_dimmed = true, updated_at = ?`,
+		memberID, db.Now()); err != nil {
 		t.Fatalf("dim member article score: %v", err)
 	}
 	isDimmed, err = plain.SetFeedback(ctx, "cluster", clusterID, 0)
@@ -614,27 +613,28 @@ func TestSetFeedbackUpsertClearAndSoftDim(t *testing.T) {
 func TestSetArticleReadAndSaved(t *testing.T) {
 	ctx, cancel := testContext(t)
 	defer cancel()
-	pool := db.NewTestPool(t)
-	svc := service.NewMutationService(pool, nil)
+	d := db.NewTestDB(t)
+	svc := service.NewMutationService(d, nil)
 
-	feedID := insertFeed(t, ctx, pool, "https://article-state.example/feed")
-	firstID := insertArticle(t, ctx, pool, feedID,
+	feedID := insertFeed(t, ctx, d, "https://article-state.example/feed")
+	firstID := insertArticle(t, ctx, d, feedID,
 		articleSeed{guid: "state-a", publishedAt: time.Now().UTC().Add(-time.Hour), isRead: false})
-	secondID := insertArticle(t, ctx, pool, feedID,
+	secondID := insertArticle(t, ctx, d, feedID,
 		articleSeed{guid: "state-b", publishedAt: time.Now().UTC().Add(-time.Hour), isRead: false})
-	untouchedID := insertArticle(t, ctx, pool, feedID,
+	untouchedID := insertArticle(t, ctx, d, feedID,
 		articleSeed{guid: "state-c", publishedAt: time.Now().UTC().Add(-time.Hour), isRead: false})
 
-	if _, err := pool.Exec(ctx,
-		`UPDATE articles SET state_updated_at = now() - interval '1 hour' WHERE id = $1`, firstID); err != nil {
+	if _, err := d.Exec(ctx,
+		`UPDATE articles SET state_updated_at = ? WHERE id = ?`,
+		db.FormatTime(time.Now().UTC().Add(-time.Hour)), firstID); err != nil {
 		t.Fatalf("age state_updated_at: %v", err)
 	}
-	before := loadArticleState(t, ctx, pool, firstID).stateUpdatedAt
+	before := loadArticleState(t, ctx, d, firstID).stateUpdatedAt
 
 	if err := svc.SetArticleRead(ctx, firstID, true); err != nil {
 		t.Fatalf("SetArticleRead(true): %v", err)
 	}
-	state := loadArticleState(t, ctx, pool, firstID)
+	state := loadArticleState(t, ctx, d, firstID)
 	if !state.isRead {
 		t.Error("SetArticleRead(true) left is_read = false")
 	}
@@ -648,7 +648,7 @@ func TestSetArticleReadAndSaved(t *testing.T) {
 	if err := svc.SetArticleSaved(ctx, firstID, true); err != nil {
 		t.Fatalf("SetArticleSaved(true): %v", err)
 	}
-	state = loadArticleState(t, ctx, pool, firstID)
+	state = loadArticleState(t, ctx, d, firstID)
 	if !state.isSaved {
 		t.Error("SetArticleSaved(true) left is_saved = false")
 	}
@@ -662,7 +662,7 @@ func TestSetArticleReadAndSaved(t *testing.T) {
 	if err := svc.SetArticleSaved(ctx, firstID, false); err != nil {
 		t.Fatalf("SetArticleSaved(false): %v", err)
 	}
-	state = loadArticleState(t, ctx, pool, firstID)
+	state = loadArticleState(t, ctx, d, firstID)
 	if state.isSaved {
 		t.Error("SetArticleSaved(false) left is_saved = true")
 	}
@@ -682,7 +682,7 @@ func TestSetArticleReadAndSaved(t *testing.T) {
 	if err := svc.SetArticleRead(ctx, secondID, false); err != nil {
 		t.Fatalf("SetArticleRead(second, false): %v", err)
 	}
-	state = loadArticleState(t, ctx, pool, secondID)
+	state = loadArticleState(t, ctx, d, secondID)
 	if state.isRead {
 		t.Error("SetArticleRead(false) left is_read = true")
 	}
@@ -715,13 +715,13 @@ func TestSetArticleReadAndSaved(t *testing.T) {
 	if count != 2 {
 		t.Fatalf("SetArticlesReadBulk(both, true) affected %d articles, want 2", count)
 	}
-	if state := loadArticleState(t, ctx, pool, firstID); !state.isRead {
+	if state := loadArticleState(t, ctx, d, firstID); !state.isRead {
 		t.Error("SetArticlesReadBulk(both, true) left the first article unread")
 	}
-	if state := loadArticleState(t, ctx, pool, secondID); !state.isRead {
+	if state := loadArticleState(t, ctx, d, secondID); !state.isRead {
 		t.Error("SetArticlesReadBulk(both, true) left the second article unread")
 	}
-	if state := loadArticleState(t, ctx, pool, untouchedID); state.isRead {
+	if state := loadArticleState(t, ctx, d, untouchedID); state.isRead {
 		t.Error("SetArticlesReadBulk(both, true) marked an article outside the id list")
 	}
 
@@ -732,14 +732,14 @@ func TestSetArticleReadAndSaved(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("SetArticlesReadBulk(one, false) affected %d articles, want 1", count)
 	}
-	state = loadArticleState(t, ctx, pool, firstID)
+	state = loadArticleState(t, ctx, d, firstID)
 	if state.isRead {
 		t.Error("SetArticlesReadBulk(one, false) left the article read")
 	}
 	if state.readAt != nil {
 		t.Error("SetArticlesReadBulk(one, false) left read_at set")
 	}
-	if state := loadArticleState(t, ctx, pool, secondID); !state.isRead {
+	if state := loadArticleState(t, ctx, d, secondID); !state.isRead {
 		t.Error("SetArticlesReadBulk(one, false) changed an article outside the id list")
 	}
 }

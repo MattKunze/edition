@@ -9,41 +9,39 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 	"github.com/obra/edition/internal/service"
 )
 
-func insertID(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) int64 {
+func insertID(t *testing.T, d *db.DB, sql string, args ...any) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(context.Background(), sql, args...).Scan(&id); err != nil {
+	if err := d.WriteQueryRow(context.Background(), sql, args...).Scan(&id); err != nil {
 		t.Fatalf("insert seed row: %v\nSQL: %s", err, sql)
 	}
 	return id
 }
 
-func execSeed(t *testing.T, pool *pgxpool.Pool, sql string, args ...any) {
+func execSeed(t *testing.T, d *db.DB, sql string, args ...any) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(), sql, args...); err != nil {
+	if _, err := d.Exec(context.Background(), sql, args...); err != nil {
 		t.Fatalf("exec seed statement: %v\nSQL: %s", err, sql)
 	}
 }
 
-func seedFeed(t *testing.T, pool *pgxpool.Pool, title string) int64 {
+func seedFeed(t *testing.T, d *db.DB, title string) int64 {
 	t.Helper()
 	slug := strings.ToLower(strings.ReplaceAll(title, " ", "-"))
-	return insertID(t, pool,
-		`INSERT INTO feeds (url, title) VALUES ($1, $2) RETURNING id`,
+	return insertID(t, d,
+		`INSERT INTO feeds (url, title) VALUES (?, ?) RETURNING id`,
 		"https://example.com/"+slug+".xml", title)
 }
 
-func seedTopic(t *testing.T, pool *pgxpool.Pool, slug, name string) int64 {
+func seedTopic(t *testing.T, d *db.DB, slug, name string) int64 {
 	t.Helper()
-	return insertID(t, pool,
-		`INSERT INTO topics (slug, name, description) VALUES ($1, $2, $3) RETURNING id`,
+	return insertID(t, d,
+		`INSERT INTO topics (slug, name, description) VALUES (?, ?, ?) RETURNING id`,
 		slug, name, name+" description")
 }
 
@@ -60,50 +58,50 @@ type articleSpec struct {
 	SavedAt       *time.Time
 }
 
-func seedArticle(t *testing.T, pool *pgxpool.Pool, feedID int64, spec articleSpec) int64 {
+func seedArticle(t *testing.T, d *db.DB, feedID int64, spec articleSpec) int64 {
 	t.Helper()
 	slug := strings.ToLower(strings.ReplaceAll(spec.Title, " ", "-"))
-	return insertID(t, pool, `
+	return insertID(t, d, `
 		INSERT INTO articles (feed_id, guid, url, title, author, content_html, content_text, extracted_html, extracted_text, published_at, is_read, is_saved, saved_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		RETURNING id`,
 		feedID, spec.Title, "https://example.com/articles/"+slug,
 		spec.Title, spec.Author, spec.ContentHTML, spec.ContentText,
 		spec.ExtractedHTML, spec.ExtractedText,
-		spec.PublishedAt, spec.IsRead, spec.IsSaved, spec.SavedAt)
+		db.FormatTime(spec.PublishedAt), spec.IsRead, spec.IsSaved, db.FormatNullTime(spec.SavedAt))
 }
 
-func addArticleTopic(t *testing.T, pool *pgxpool.Pool, articleID, topicID int64, confidence float32) {
+func addArticleTopic(t *testing.T, d *db.DB, articleID, topicID int64, confidence float32) {
 	t.Helper()
-	execSeed(t, pool,
-		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES ($1, $2, $3)`,
+	execSeed(t, d,
+		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES (?, ?, ?)`,
 		articleID, topicID, confidence)
 }
 
-func setArticleScore(t *testing.T, pool *pgxpool.Pool, articleID int64, affinity float32, dimmed bool) {
+func setArticleScore(t *testing.T, d *db.DB, articleID int64, affinity float32, dimmed bool) {
 	t.Helper()
-	execSeed(t, pool,
-		`INSERT INTO article_scores (article_id, affinity_score, is_dimmed) VALUES ($1, $2, $3)`,
+	execSeed(t, d,
+		`INSERT INTO article_scores (article_id, affinity_score, is_dimmed) VALUES (?, ?, ?)`,
 		articleID, affinity, dimmed)
 }
 
-func addFeedback(t *testing.T, pool *pgxpool.Pool, targetType string, targetID int64, value int16) {
+func addFeedback(t *testing.T, d *db.DB, targetType string, targetID int64, value int16) {
 	t.Helper()
-	execSeed(t, pool,
-		`INSERT INTO feedback (target_type, target_id, value) VALUES ($1, $2, $3)`,
+	execSeed(t, d,
+		`INSERT INTO feedback (target_type, target_id, value) VALUES (?, ?, ?)`,
 		targetType, targetID, value)
 }
 
-func seedCluster(t *testing.T, pool *pgxpool.Pool, headline string, lastPublished time.Time, articleIDs ...int64) int64 {
+func seedCluster(t *testing.T, d *db.DB, headline string, lastPublished time.Time, articleIDs ...int64) int64 {
 	t.Helper()
-	clusterID := insertID(t, pool, `
+	clusterID := insertID(t, d, `
 		INSERT INTO story_clusters (headline, overview_html, first_published_at, last_published_at)
-		VALUES ($1, $2, $3, $4)
+		VALUES (?, ?, ?, ?)
 		RETURNING id`,
-		headline, "<p>"+headline+"</p>", lastPublished.Add(-time.Hour), lastPublished)
+		headline, "<p>"+headline+"</p>", db.FormatTime(lastPublished.Add(-time.Hour)), db.FormatTime(lastPublished))
 	for _, articleID := range articleIDs {
-		execSeed(t, pool,
-			`INSERT INTO story_cluster_articles (cluster_id, article_id) VALUES ($1, $2)`,
+		execSeed(t, d,
+			`INSERT INTO story_cluster_articles (cluster_id, article_id) VALUES (?, ?)`,
 			clusterID, articleID)
 	}
 	return clusterID
@@ -162,47 +160,47 @@ func requireItemIDs(t *testing.T, page *model.StreamPage, want []int64) {
 // member article still counts it, and that cluster unread state only clears
 // when every member is read.
 func TestStreamMultiTopicClusterAndSharedUnreadCounts(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
-	svc := service.NewStreamService(pool)
+	svc := service.NewStreamService(d)
 
 	now := time.Now().UTC()
-	feedA := seedFeed(t, pool, "Alpha Feed")
-	feedB := seedFeed(t, pool, "Beta Feed")
-	feedC := seedFeed(t, pool, "Gamma Feed")
-	feedD := seedFeed(t, pool, "Delta Feed")
+	feedA := seedFeed(t, d, "Alpha Feed")
+	feedB := seedFeed(t, d, "Beta Feed")
+	feedC := seedFeed(t, d, "Gamma Feed")
+	feedD := seedFeed(t, d, "Delta Feed")
 
-	topic1 := seedTopic(t, pool, "topic-one", "Topic One")
-	topic2 := seedTopic(t, pool, "topic-two", "Topic Two")
+	topic1 := seedTopic(t, d, "topic-one", "Topic One")
+	topic2 := seedTopic(t, d, "topic-two", "Topic Two")
 
-	articleA := seedArticle(t, pool, feedA, articleSpec{
+	articleA := seedArticle(t, d, feedA, articleSpec{
 		Title:       "Cluster article A",
 		ContentText: "Deep coverage of the shared event.",
 		PublishedAt: now.Add(-3 * time.Hour),
 	})
-	articleB := seedArticle(t, pool, feedB, articleSpec{
+	articleB := seedArticle(t, d, feedB, articleSpec{
 		Title:       "Cluster article B",
 		ContentText: "A second outlet reports on the shared event.",
 		PublishedAt: now.Add(-2 * time.Hour),
 	})
-	articleC := seedArticle(t, pool, feedC, articleSpec{
+	articleC := seedArticle(t, d, feedC, articleSpec{
 		Title:       "Cluster article C",
 		ContentText: "A third outlet covers the shared event too.",
 		PublishedAt: now.Add(-time.Hour),
 	})
-	standalone := seedArticle(t, pool, feedD, articleSpec{
+	standalone := seedArticle(t, d, feedD, articleSpec{
 		Title:       "Standalone topic article",
 		ContentText: "Only one feed carried this item.",
 		PublishedAt: now.Add(-30 * time.Minute),
 	})
 
-	clusterID := seedCluster(t, pool, "Shared event", now.Add(-time.Hour), articleA, articleB, articleC)
+	clusterID := seedCluster(t, d, "Shared event", now.Add(-time.Hour), articleA, articleB, articleC)
 
-	addArticleTopic(t, pool, articleA, topic1, 0.9)
-	addArticleTopic(t, pool, articleB, topic2, 0.8)
-	addArticleTopic(t, pool, articleC, topic1, 0.7)
-	addArticleTopic(t, pool, articleC, topic2, 0.6)
-	addArticleTopic(t, pool, standalone, topic1, 0.95)
+	addArticleTopic(t, d, articleA, topic1, 0.9)
+	addArticleTopic(t, d, articleB, topic2, 0.8)
+	addArticleTopic(t, d, articleC, topic1, 0.7)
+	addArticleTopic(t, d, articleC, topic2, 0.6)
+	addArticleTopic(t, d, standalone, topic1, 0.95)
 
 	sidebar, err := svc.GetSidebar(ctx)
 	if err != nil {
@@ -229,8 +227,8 @@ func TestStreamMultiTopicClusterAndSharedUnreadCounts(t *testing.T) {
 		t.Errorf("Topic Two SortScore = %v, want 1", topicTwo.SortScore)
 	}
 
-	rows, err := pool.Query(ctx,
-		`SELECT feed_id, count(*)::int FROM articles WHERE NOT is_read GROUP BY feed_id`)
+	rows, err := d.Query(ctx,
+		`SELECT feed_id, count(*) FROM articles WHERE NOT is_read GROUP BY feed_id`)
 	if err != nil {
 		t.Fatalf("query raw feed unread counts: %v", err)
 	}
@@ -279,7 +277,7 @@ func TestStreamMultiTopicClusterAndSharedUnreadCounts(t *testing.T) {
 
 	// Marking a single member read must leave the cluster unread and must not
 	// change the cluster's contribution to either topic.
-	execSeed(t, pool, `UPDATE articles SET is_read = true WHERE id = $1`, articleC)
+	execSeed(t, d, `UPDATE articles SET is_read = true WHERE id = ?`, articleC)
 
 	sidebar, err = svc.GetSidebar(ctx)
 	if err != nil {
@@ -304,8 +302,8 @@ func TestStreamMultiTopicClusterAndSharedUnreadCounts(t *testing.T) {
 	}
 
 	// With every member read, the cluster stops contributing entirely.
-	execSeed(t, pool, `UPDATE articles SET is_read = true WHERE id = ANY($1)`,
-		[]int64{articleA, articleB, articleC})
+	execSeed(t, d, `UPDATE articles SET is_read = true WHERE id IN (SELECT value FROM json_each(?))`,
+		db.JSONInt64s([]int64{articleA, articleB, articleC}))
 
 	sidebar, err = svc.GetSidebar(ctx)
 	if err != nil {
@@ -351,40 +349,40 @@ func TestStreamMultiTopicClusterAndSharedUnreadCounts(t *testing.T) {
 // higher raw rank score, while chrono mode is a strict published_at ordering
 // that leaves dimmed items in place.
 func TestStreamRankedVsChronoAndDimmedOrdering(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
-	svc := service.NewStreamService(pool)
+	svc := service.NewStreamService(d)
 
 	now := time.Now().UTC()
-	feed := seedFeed(t, pool, "Ordering Feed")
+	feed := seedFeed(t, d, "Ordering Feed")
 
-	plainRecent := seedArticle(t, pool, feed, articleSpec{
+	plainRecent := seedArticle(t, d, feed, articleSpec{
 		Title:       "Plain recent",
 		ContentText: "No affinity boost.",
 		PublishedAt: now.Add(-2 * time.Hour),
 	})
-	setArticleScore(t, pool, plainRecent, 0, false)
+	setArticleScore(t, d, plainRecent, 0, false)
 
-	affinityOlder := seedArticle(t, pool, feed, articleSpec{
+	affinityOlder := seedArticle(t, d, feed, articleSpec{
 		Title:       "Affinity older",
 		ContentText: "High affinity but older.",
 		PublishedAt: now.Add(-10 * time.Hour),
 	})
-	setArticleScore(t, pool, affinityOlder, 0.5, false)
+	setArticleScore(t, d, affinityOlder, 0.5, false)
 
-	dimmedTop := seedArticle(t, pool, feed, articleSpec{
+	dimmedTop := seedArticle(t, d, feed, articleSpec{
 		Title:       "Dimmed top",
 		ContentText: "Highest raw score but dimmed.",
 		PublishedAt: now,
 	})
-	setArticleScore(t, pool, dimmedTop, 0.9, true)
+	setArticleScore(t, d, dimmedTop, 0.9, true)
 
-	dimmedOld := seedArticle(t, pool, feed, articleSpec{
+	dimmedOld := seedArticle(t, d, feed, articleSpec{
 		Title:       "Dimmed old",
 		ContentText: "Dimmed and old.",
 		PublishedAt: now.Add(-30 * time.Hour),
 	})
-	setArticleScore(t, pool, dimmedOld, 0.1, true)
+	setArticleScore(t, d, dimmedOld, 0.1, true)
 
 	ranked, err := svc.GetStream(ctx, model.StreamQuery{Scope: "all", Filter: "all", Sort: "ranked"})
 	if err != nil {
@@ -442,24 +440,24 @@ func TestStreamRankedVsChronoAndDimmedOrdering(t *testing.T) {
 // content_text and extracted_text, and that the saved scope is a flat saved
 // article list ordered by saved_at when sorted chrono.
 func TestStreamFullTextSearchAndSavedScope(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
-	svc := service.NewStreamService(pool)
+	svc := service.NewStreamService(d)
 
 	now := time.Now().UTC()
-	feed := seedFeed(t, pool, "Search Feed")
+	feed := seedFeed(t, d, "Search Feed")
 
-	contentMatch := seedArticle(t, pool, feed, articleSpec{
+	contentMatch := seedArticle(t, d, feed, articleSpec{
 		Title:       "Nixie story",
 		ContentText: "A restored nixie tube display glows on the shelf.",
 		PublishedAt: now.Add(-time.Hour),
 	})
-	extractedMatch := seedArticle(t, pool, feed, articleSpec{
+	extractedMatch := seedArticle(t, d, feed, articleSpec{
 		Title:         "Clock build",
 		ExtractedText: "The nixie driver board arrived today.",
 		PublishedAt:   now.Add(-2 * time.Hour),
 	})
-	nonMatch := seedArticle(t, pool, feed, articleSpec{
+	nonMatch := seedArticle(t, d, feed, articleSpec{
 		Title:       "Garden notes",
 		ContentText: "Tomatoes and basil are thriving.",
 		PublishedAt: now.Add(-3 * time.Hour),
@@ -481,14 +479,14 @@ func TestStreamFullTextSearchAndSavedScope(t *testing.T) {
 	savedNewAt := now.Add(-time.Hour)
 	savedMidAt := now.Add(-2 * time.Hour)
 	savedOldAt := now.Add(-3 * time.Hour)
-	savedNew := seedArticle(t, pool, feed, articleSpec{
+	savedNew := seedArticle(t, d, feed, articleSpec{
 		Title:       "Saved newest",
 		ContentText: "Saved most recently.",
 		PublishedAt: now.Add(-30 * time.Hour),
 		IsSaved:     true,
 		SavedAt:     &savedNewAt,
 	})
-	savedMid := seedArticle(t, pool, feed, articleSpec{
+	savedMid := seedArticle(t, d, feed, articleSpec{
 		Title:       "Saved middle",
 		ContentText: "Saved in the middle and already read.",
 		PublishedAt: now.Add(-20 * time.Hour),
@@ -496,14 +494,14 @@ func TestStreamFullTextSearchAndSavedScope(t *testing.T) {
 		IsSaved:     true,
 		SavedAt:     &savedMidAt,
 	})
-	savedOld := seedArticle(t, pool, feed, articleSpec{
+	savedOld := seedArticle(t, d, feed, articleSpec{
 		Title:       "Saved oldest",
 		ContentText: "Saved first.",
 		PublishedAt: now.Add(-10 * time.Hour),
 		IsSaved:     true,
 		SavedAt:     &savedOldAt,
 	})
-	unsaved := seedArticle(t, pool, feed, articleSpec{
+	unsaved := seedArticle(t, d, feed, articleSpec{
 		Title:       "Unsaved",
 		ContentText: "Never saved.",
 		PublishedAt: now.Add(-40 * time.Hour),
@@ -526,68 +524,164 @@ func TestStreamFullTextSearchAndSavedScope(t *testing.T) {
 	}
 }
 
+// TestStreamClusterSearchMatchesMemberFields proves full-text search in the
+// all scope matches a clustered member's title, content_text, and
+// extracted_text, returning the cluster rather than splitting out its members.
+func TestStreamClusterSearchMatchesMemberFields(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	svc := service.NewStreamService(d)
+
+	now := time.Now().UTC()
+	feedA := seedFeed(t, d, "Cluster Search A")
+	feedB := seedFeed(t, d, "Cluster Search B")
+	feedC := seedFeed(t, d, "Cluster Search C")
+
+	titleMatch := seedArticle(t, d, feedA, articleSpec{
+		Title:       "Zorblax probe returns",
+		ContentText: "Routine coverage.",
+		PublishedAt: now.Add(-time.Hour),
+	})
+	contentMatch := seedArticle(t, d, feedB, articleSpec{
+		Title:       "Second outlet report",
+		ContentText: "The quibble array finally powered on.",
+		PublishedAt: now.Add(-2 * time.Hour),
+	})
+	extractedMatch := seedArticle(t, d, feedC, articleSpec{
+		Title:         "Third outlet analysis",
+		ExtractedText: "Engineers described a flarn cascade in detail.",
+		PublishedAt:   now.Add(-3 * time.Hour),
+	})
+	clusterID := seedCluster(t, d, "Member field cluster", now.Add(-time.Hour), titleMatch, contentMatch, extractedMatch)
+
+	seedArticle(t, d, feedA, articleSpec{
+		Title:       "Unsearchable post",
+		ContentText: "No matching terms here.",
+		PublishedAt: now.Add(-4 * time.Hour),
+	})
+
+	for _, query := range []string{"zorblax", "quibble", "flarn"} {
+		page, err := svc.GetStream(ctx, model.StreamQuery{Scope: "all", Filter: "all", Query: query})
+		if err != nil {
+			t.Fatalf("GetStream cluster search %q: %v", query, err)
+		}
+		if len(page.Items) != 1 {
+			t.Fatalf("cluster search %q items = %+v, want only the matching cluster", query, page.Items)
+		}
+		item := page.Items[0]
+		if item.Kind != "cluster" || item.ID != clusterID {
+			t.Errorf("cluster search %q item = %s %d, want cluster %d", query, item.Kind, item.ID, clusterID)
+		}
+		if item.ArticleCount != 3 {
+			t.Errorf("cluster search %q ArticleCount = %d, want 3", query, item.ArticleCount)
+		}
+	}
+}
+
+// TestStreamPunctuationOnlySearchReturnsEmpty proves punctuation-only queries
+// yield an empty page with no FTS5 syntax error on both the cluster path (all
+// scope) and the flat article path (feed scope), even though matching rows
+// exist.
+func TestStreamPunctuationOnlySearchReturnsEmpty(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	svc := service.NewStreamService(d)
+
+	now := time.Now().UTC()
+	feed := seedFeed(t, d, "Punctuation Feed")
+	member := seedArticle(t, d, feed, articleSpec{
+		Title:       "Punctuation cluster member",
+		ContentText: "Body text with punctuation.",
+		PublishedAt: now.Add(-time.Hour),
+	})
+	seedCluster(t, d, "Punctuation cluster", now.Add(-time.Hour), member)
+	seedArticle(t, d, feed, articleSpec{
+		Title:       "Punctuation standalone",
+		ContentText: "Another body with punctuation.",
+		PublishedAt: now.Add(-2 * time.Hour),
+	})
+
+	for _, query := range []string{"!!!", "---"} {
+		allPage, err := svc.GetStream(ctx, model.StreamQuery{Scope: "all", Filter: "all", Query: query})
+		if err != nil {
+			t.Fatalf("GetStream all scope with query %q: %v", query, err)
+		}
+		if len(allPage.Items) != 0 {
+			t.Errorf("all scope with query %q returned %d items, want 0: %+v", query, len(allPage.Items), allPage.Items)
+		}
+
+		feedPage, err := svc.GetStream(ctx, model.StreamQuery{Scope: "feed", ScopeID: feed, Filter: "all", Query: query})
+		if err != nil {
+			t.Fatalf("GetStream feed scope with query %q: %v", query, err)
+		}
+		if len(feedPage.Items) != 0 {
+			t.Errorf("feed scope with query %q returned %d items, want 0: %+v", query, len(feedPage.Items), feedPage.Items)
+		}
+	}
+}
+
 // TestStreamFeedScopeAndClusterFeedback covers the feed scope's flat article
 // list and explicit cluster feedback overriding the member mean.
 func TestStreamFeedScopeAndClusterFeedback(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
-	svc := service.NewStreamService(pool)
+	svc := service.NewStreamService(d)
 
 	now := time.Now().UTC()
-	categoryID := insertID(t, pool, `INSERT INTO categories (name) VALUES ($1) RETURNING id`, "News")
-	feedOne := seedFeed(t, pool, "Feed One")
-	feedTwo := seedFeed(t, pool, "Feed Two")
-	execSeed(t, pool,
-		`UPDATE feeds SET category_id = $1, last_error = 'boom', error_count = 2, paused = true WHERE id = $2`,
+	categoryID := insertID(t, d, `INSERT INTO categories (name) VALUES (?) RETURNING id`, "News")
+	feedOne := seedFeed(t, d, "Feed One")
+	feedTwo := seedFeed(t, d, "Feed Two")
+	execSeed(t, d,
+		`UPDATE feeds SET category_id = ?, last_error = 'boom', error_count = 2, paused = true WHERE id = ?`,
 		categoryID, feedOne)
 
-	topicOne := seedTopic(t, pool, "topic-one", "Topic One")
-	topicTwo := seedTopic(t, pool, "topic-two", "Topic Two")
+	topicOne := seedTopic(t, d, "topic-one", "Topic One")
+	topicTwo := seedTopic(t, d, "topic-two", "Topic Two")
 
-	clusterOneA := seedArticle(t, pool, feedOne, articleSpec{
+	clusterOneA := seedArticle(t, d, feedOne, articleSpec{
 		Title:       "Cluster one A",
 		ContentText: "A substantial report from the first outlet.",
 		PublishedAt: now.Add(-2 * time.Hour),
 	})
-	clusterOneB := seedArticle(t, pool, feedOne, articleSpec{
+	clusterOneB := seedArticle(t, d, feedOne, articleSpec{
 		Title:       "Cluster one B",
 		ContentText: "A shorter report from the same feed.",
 		PublishedAt: now.Add(-3 * time.Hour),
 	})
-	standaloneUnread := seedArticle(t, pool, feedOne, articleSpec{
+	standaloneUnread := seedArticle(t, d, feedOne, articleSpec{
 		Title:       "Standalone unread",
 		ContentText: "Only this feed carried it.",
 		PublishedAt: now.Add(-4 * time.Hour),
 	})
-	standaloneRead := seedArticle(t, pool, feedOne, articleSpec{
+	standaloneRead := seedArticle(t, d, feedOne, articleSpec{
 		Title:       "Standalone read",
 		ContentText: "Already read.",
 		PublishedAt: now.Add(-5 * time.Hour),
 		IsRead:      true,
 	})
-	otherFeedArticle := seedArticle(t, pool, feedTwo, articleSpec{
+	otherFeedArticle := seedArticle(t, d, feedTwo, articleSpec{
 		Title:       "Other feed article",
 		ContentText: "Not part of feed one.",
 		PublishedAt: now.Add(-6 * time.Hour),
 	})
-	dimmedMember := seedArticle(t, pool, feedTwo, articleSpec{
+	dimmedMember := seedArticle(t, d, feedTwo, articleSpec{
 		Title:       "Dimmed cluster member",
 		ContentText: "Member of a dimmed cluster.",
 		PublishedAt: now.Add(-7 * time.Hour),
 	})
 
-	clusterOne := seedCluster(t, pool, "Cluster one", now.Add(-2*time.Hour), clusterOneA, clusterOneB)
-	clusterTwo := seedCluster(t, pool, "Cluster two", now.Add(-7*time.Hour), dimmedMember)
+	clusterOne := seedCluster(t, d, "Cluster one", now.Add(-2*time.Hour), clusterOneA, clusterOneB)
+	clusterTwo := seedCluster(t, d, "Cluster two", now.Add(-7*time.Hour), dimmedMember)
 
-	addArticleTopic(t, pool, clusterOneA, topicOne, 0.9)
-	addArticleTopic(t, pool, standaloneUnread, topicOne, 0.8)
-	addArticleTopic(t, pool, standaloneRead, topicOne, 0.7)
-	addArticleTopic(t, pool, otherFeedArticle, topicTwo, 0.6)
-	addArticleTopic(t, pool, dimmedMember, topicTwo, 0.5)
-	setArticleScore(t, pool, clusterOneA, 0.5, false)
-	setArticleScore(t, pool, clusterOneB, 0.1, false)
-	addFeedback(t, pool, "cluster", clusterOne, 1)
-	addFeedback(t, pool, "cluster", clusterTwo, -1)
+	addArticleTopic(t, d, clusterOneA, topicOne, 0.9)
+	addArticleTopic(t, d, standaloneUnread, topicOne, 0.8)
+	addArticleTopic(t, d, standaloneRead, topicOne, 0.7)
+	addArticleTopic(t, d, otherFeedArticle, topicTwo, 0.6)
+	addArticleTopic(t, d, dimmedMember, topicTwo, 0.5)
+	setArticleScore(t, d, clusterOneA, 0.5, false)
+	setArticleScore(t, d, clusterOneB, 0.1, false)
+	addFeedback(t, d, "cluster", clusterOne, 1)
+	addFeedback(t, d, "cluster", clusterTwo, -1)
 
 	feedUnread, err := svc.GetStream(ctx, model.StreamQuery{Scope: "feed", ScopeID: feedOne, Filter: "unread"})
 	if err != nil {
@@ -620,8 +714,8 @@ func TestStreamFeedScopeAndClusterFeedback(t *testing.T) {
 
 	// Once every member of cluster one is read, topic scope filter=all still
 	// includes it because a member is assigned to the topic.
-	execSeed(t, pool, `UPDATE articles SET is_read = true WHERE id = ANY($1)`,
-		[]int64{clusterOneA, clusterOneB})
+	execSeed(t, d, `UPDATE articles SET is_read = true WHERE id IN (SELECT value FROM json_each(?))`,
+		db.JSONInt64s([]int64{clusterOneA, clusterOneB}))
 
 	topicAll, err := svc.GetStream(ctx, model.StreamQuery{Scope: "topic", ScopeID: topicOne, Filter: "all"})
 	if err != nil {
@@ -693,25 +787,25 @@ func TestStreamFeedScopeAndClusterFeedback(t *testing.T) {
 // TestStreamCursorAndGetArticle covers cursor pagination, request validation,
 // and the single-article view with derived scoring state.
 func TestStreamCursorAndGetArticle(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
-	svc := service.NewStreamService(pool)
+	svc := service.NewStreamService(d)
 
 	now := time.Now().UTC()
-	feed := seedFeed(t, pool, "Cursor Feed")
-	topic := seedTopic(t, pool, "topic-cursor", "Cursor Topic")
+	feed := seedFeed(t, d, "Cursor Feed")
+	topic := seedTopic(t, d, "topic-cursor", "Cursor Topic")
 
 	articleIDs := make([]int64, 0, 5)
 	for i := 0; i < 5; i++ {
-		articleIDs = append(articleIDs, seedArticle(t, pool, feed, articleSpec{
+		articleIDs = append(articleIDs, seedArticle(t, d, feed, articleSpec{
 			Title:       fmt.Sprintf("Cursor article %d", i),
 			ContentText: fmt.Sprintf("Body text for cursor article %d.", i),
 			PublishedAt: now.Add(-time.Duration(i+1) * time.Hour),
 		}))
 	}
-	setArticleScore(t, pool, articleIDs[0], 0.4, false)
-	addArticleTopic(t, pool, articleIDs[0], topic, 0.9)
-	addFeedback(t, pool, "article", articleIDs[1], -1)
+	setArticleScore(t, d, articleIDs[0], 0.4, false)
+	addArticleTopic(t, d, articleIDs[0], topic, 0.9)
+	addFeedback(t, d, "article", articleIDs[1], -1)
 
 	query := model.StreamQuery{Scope: "all", Filter: "all", Sort: "chrono", Limit: 2}
 	firstPage, err := svc.GetStream(ctx, query)
@@ -807,23 +901,23 @@ func TestStreamCursorAndGetArticle(t *testing.T) {
 // rows carry a bounded snippet rather than the whole article body, and that
 // filter=all pagination walks a flat stream in order.
 func TestStreamListingUsesCompactSnippetsAndFilterAllPagination(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
-	svc := service.NewStreamService(pool)
+	svc := service.NewStreamService(d)
 
 	now := time.Now().UTC()
-	feed := seedFeed(t, pool, "Snippet Feed")
+	feed := seedFeed(t, d, "Snippet Feed")
 
 	longText := strings.Repeat("Long article body sentence. ", 300)
-	longArticle := insertID(t, pool, `
+	longArticle := insertID(t, d, `
 		INSERT INTO articles (feed_id, guid, url, title, content_html, content_text, published_at)
-		VALUES ($1, 'long-guid', 'https://example.com/long', 'Long article', $2, $2, $3)
+		VALUES (?, 'long-guid', 'https://example.com/long', 'Long article', ?, ?, ?)
 		RETURNING id`,
-		feed, longText, now.Add(-time.Hour))
+		feed, longText, longText, db.FormatTime(now.Add(-time.Hour)))
 
 	wantOrder := []int64{longArticle}
 	for i := 0; i < 6; i++ {
-		id := seedArticle(t, pool, feed, articleSpec{
+		id := seedArticle(t, d, feed, articleSpec{
 			Title:       fmt.Sprintf("Short article %d", i),
 			ContentText: fmt.Sprintf("Short body %d.", i),
 			PublishedAt: now.Add(-time.Duration(i+2) * time.Hour),
@@ -869,37 +963,37 @@ func TestStreamListingUsesCompactSnippetsAndFilterAllPagination(t *testing.T) {
 // payload carries member snippets, inline previews for short posts, and lead
 // images for the final page without exposing full article bodies.
 func TestStreamClusterMemberSnippetsPreviewHTMLAndLeadImage(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx := context.Background()
-	svc := service.NewStreamService(pool)
+	svc := service.NewStreamService(d)
 
 	now := time.Now().UTC()
-	feed := seedFeed(t, pool, "River Feed")
+	feed := seedFeed(t, d, "River Feed")
 
 	pixelURL := "https://cdn.example.com/tracking-pixel.gif"
 	memberOneHTML := `<p>First outlet coverage.</p><img src="` + pixelURL + `" width="1" height="1">`
 	heroURL := "https://cdn.example.com/cluster-hero.jpg"
 	memberTwoHTML := `<p>Second outlet coverage with a hero photo.</p><img src="` + heroURL + `" width="800" height="450" alt="hero">`
 
-	memberOne := seedArticle(t, pool, feed, articleSpec{
+	memberOne := seedArticle(t, d, feed, articleSpec{
 		Title:       "Cluster member with a pixel",
 		ContentText: "The first outlet covers the shared event with a tracking pixel.",
 		ContentHTML: memberOneHTML,
 		PublishedAt: now.Add(-2 * time.Hour),
 	})
-	memberTwo := seedArticle(t, pool, feed, articleSpec{
+	memberTwo := seedArticle(t, d, feed, articleSpec{
 		Title:       "Cluster member with a hero image",
 		ContentText: "The second outlet covers the shared event with a real hero photograph.",
 		ContentHTML: memberTwoHTML,
 		PublishedAt: now.Add(-90 * time.Minute),
 	})
-	clusterID := seedCluster(t, pool, "Shared event", now.Add(-90*time.Minute), memberOne, memberTwo)
+	clusterID := seedCluster(t, d, "Shared event", now.Add(-90*time.Minute), memberOne, memberTwo)
 
 	shortText := strings.Repeat("Linkblog. ", 19) + "Last link." // exactly 200 characters
 	thumbURL := "https://cdn.example.com/linkblog-thumb.jpg"
 	shortHTML := `<p>Quick link: <a href="https://example.net/story">this story</a>.</p>` +
 		`<img src="` + thumbURL + `" width="640" height="360">`
-	shortID := seedArticle(t, pool, feed, articleSpec{
+	shortID := seedArticle(t, d, feed, articleSpec{
 		Title:       "Short linkblog",
 		ContentText: shortText,
 		ContentHTML: shortHTML,
@@ -910,7 +1004,7 @@ func TestStreamClusterMemberSnippetsPreviewHTMLAndLeadImage(t *testing.T) {
 	essayURL := "https://cdn.example.com/essay-hero.jpg"
 	longHTML := strings.Repeat("<p>"+strings.Repeat("x", 90)+"</p>", 85) +
 		`<img src="` + essayURL + `" width="1200" height="630">`
-	longID := seedArticle(t, pool, feed, articleSpec{
+	longID := seedArticle(t, d, feed, articleSpec{
 		Title:       "Long essay",
 		ContentText: longText,
 		ContentHTML: longHTML,

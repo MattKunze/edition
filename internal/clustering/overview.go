@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/microcosm-cc/bluemonday"
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 	"github.com/yuin/goldmark"
 )
@@ -26,7 +26,7 @@ Write in a clean, direct, neutral journalistic voice. No filler, no hype, and no
 
 // OverviewGenerator renders neutral multi-source overviews for story clusters.
 type OverviewGenerator struct {
-	pool         *pgxpool.Pool
+	db           *db.DB
 	llm          model.TextGenerator
 	modelName    string
 	sanitizeHTML func(string) string
@@ -34,14 +34,14 @@ type OverviewGenerator struct {
 
 // NewOverviewGenerator returns a generator. A nil sanitizer installs the
 // default allowlist policy with target="_blank" on fully qualified links.
-func NewOverviewGenerator(pool *pgxpool.Pool, llm model.TextGenerator, modelName string, sanitizeHTML func(string) string) *OverviewGenerator {
+func NewOverviewGenerator(d *db.DB, llm model.TextGenerator, modelName string, sanitizeHTML func(string) string) *OverviewGenerator {
 	if sanitizeHTML == nil {
 		policy := bluemonday.UGCPolicy()
 		policy.AddTargetBlankToFullyQualifiedLinks(true)
 		sanitizeHTML = policy.Sanitize
 	}
 	return &OverviewGenerator{
-		pool:         pool,
+		db:           d,
 		llm:          llm,
 		modelName:    modelName,
 		sanitizeHTML: sanitizeHTML,
@@ -58,8 +58,8 @@ type storyOverviewOutput struct {
 // generation or validation error.
 func (g *OverviewGenerator) GenerateOverview(ctx context.Context, clusterID int64) error {
 	var exists bool
-	if err := g.pool.QueryRow(ctx,
-		`SELECT EXISTS (SELECT 1 FROM story_clusters WHERE id = $1)`,
+	if err := g.db.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM story_clusters WHERE id = ?)`,
 		clusterID).Scan(&exists); err != nil {
 		return fmt.Errorf("load cluster %d: %w", clusterID, err)
 	}
@@ -67,13 +67,13 @@ func (g *OverviewGenerator) GenerateOverview(ctx context.Context, clusterID int6
 		return fmt.Errorf("cluster %d not found", clusterID)
 	}
 
-	rows, err := g.pool.Query(ctx, `
+	rows, err := g.db.Query(ctx, `
 		SELECT f.title, a.published_at, a.title, a.url,
 			COALESCE(a.content_text, ''), COALESCE(a.extracted_text, '')
 		FROM story_cluster_articles sca
 		JOIN articles a ON a.id = sca.article_id
 		JOIN feeds f ON f.id = a.feed_id
-		WHERE sca.cluster_id = $1
+		WHERE sca.cluster_id = ?
 		ORDER BY a.published_at ASC, a.id ASC`, clusterID)
 	if err != nil {
 		return fmt.Errorf("load members of cluster %d: %w", clusterID, err)
@@ -90,7 +90,7 @@ func (g *OverviewGenerator) GenerateOverview(ctx context.Context, clusterID int6
 			contentText   string
 			extractedText string
 		)
-		if err := rows.Scan(&feedTitle, &publishedAt, &title, &articleURL,
+		if err := rows.Scan(&feedTitle, db.ScanTime(&publishedAt), &title, &articleURL,
 			&contentText, &extractedText); err != nil {
 			rows.Close()
 			return fmt.Errorf("scan member of cluster %d: %w", clusterID, err)
@@ -133,16 +133,17 @@ func (g *OverviewGenerator) GenerateOverview(ctx context.Context, clusterID int6
 	}
 	overviewHTML := g.sanitizeHTML(rendered.String())
 
-	if _, err := g.pool.Exec(ctx, `
+	now := db.Now()
+	if _, err := g.db.Exec(ctx, `
 		UPDATE story_clusters
-		SET headline = $2,
-			overview_md = $3,
-			overview_html = $4,
+		SET headline = ?,
+			overview_md = ?,
+			overview_html = ?,
 			overview_article_count = article_count,
-			overview_updated_at = now(),
-			updated_at = now()
-		WHERE id = $1`,
-		clusterID, headline, overviewMD, overviewHTML); err != nil {
+			overview_updated_at = ?,
+			updated_at = ?
+		WHERE id = ?`,
+		headline, overviewMD, overviewHTML, now, now, clusterID); err != nil {
 		return fmt.Errorf("store overview for cluster %d: %w", clusterID, err)
 	}
 	return nil

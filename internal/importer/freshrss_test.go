@@ -11,8 +11,6 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/obra/edition/internal/db"
 )
 
@@ -28,6 +26,32 @@ type recordingEnqueuer struct {
 
 func (r *recordingEnqueuer) Enqueue(_ context.Context, kind, dedupeKey string, payload any) error {
 	r.jobs = append(r.jobs, recordedJob{kind: kind, dedupeKey: dedupeKey, payload: payload})
+	return nil
+}
+
+// commitCheckingEnqueuer records enqueued jobs and verifies each job's article
+// is already visible to the read pool, which fails if a job is enqueued before
+// its batch commits.
+type commitCheckingEnqueuer struct {
+	t    *testing.T
+	d    *db.DB
+	jobs []recordedJob
+}
+
+func (e *commitCheckingEnqueuer) Enqueue(ctx context.Context, kind, dedupeKey string, payload any) error {
+	e.jobs = append(e.jobs, recordedJob{kind: kind, dedupeKey: dedupeKey, payload: payload})
+	payloadMap, ok := payload.(map[string]int64)
+	if !ok {
+		e.t.Fatalf("job payload type = %T, want map[string]int64", payload)
+	}
+	articleID := payloadMap["article_id"]
+	var count int
+	if err := e.d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE id = ?`, articleID).Scan(&count); err != nil {
+		e.t.Fatalf("check committed article %d: %v", articleID, err)
+	}
+	if count != 1 {
+		e.t.Errorf("job for article %d enqueued before the article committed", articleID)
+	}
 	return nil
 }
 
@@ -143,39 +167,48 @@ type articleRecord struct {
 	SavedAt      sql.NullTime
 }
 
-func readArticle(t *testing.T, ctx context.Context, pool *pgxpool.Pool, id int64) articleRecord {
+func readArticle(t *testing.T, ctx context.Context, d *db.DB, id int64) articleRecord {
 	t.Helper()
 
 	var article articleRecord
-	err := pool.QueryRow(ctx, `
-		SELECT id, guid, title, url, canonical_url, content_html, content_text, author,
+	var linkedURLs []string
+	var readAt, savedAt *time.Time
+	err := d.QueryRow(ctx, `
+		SELECT id, guid, title, url, canonical_url, linked_urls, content_html, content_text, author,
 			published_at, is_read, read_at, is_saved, saved_at
-		FROM articles WHERE id = $1`, id,
+		FROM articles WHERE id = ?`, id,
 	).Scan(
 		&article.ID, &article.GUID, &article.Title, &article.URL, &article.CanonicalURL,
-		&article.ContentHTML, &article.ContentText, &article.Author, &article.PublishedAt,
-		&article.IsRead, &article.ReadAt, &article.IsSaved, &article.SavedAt,
+		db.ScanStringSlice(&linkedURLs), &article.ContentHTML, &article.ContentText, &article.Author,
+		db.ScanTime(&article.PublishedAt), &article.IsRead, db.ScanNullTime(&readAt),
+		&article.IsSaved, db.ScanNullTime(&savedAt),
 	)
 	if err != nil {
 		t.Fatalf("read article %d: %v", id, err)
 	}
+	if readAt != nil {
+		article.ReadAt = sql.NullTime{Time: *readAt, Valid: true}
+	}
+	if savedAt != nil {
+		article.SavedAt = sql.NullTime{Time: *savedAt, Valid: true}
+	}
 	return article
 }
 
-func countArticles(t *testing.T, ctx context.Context, pool *pgxpool.Pool) int {
+func countArticles(t *testing.T, ctx context.Context, d *db.DB) int {
 	t.Helper()
 
 	var count int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM articles`).Scan(&count); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles`).Scan(&count); err != nil {
 		t.Fatalf("count articles: %v", err)
 	}
 	return count
 }
 
-func articleIDsByFreshRSSID(t *testing.T, ctx context.Context, pool *pgxpool.Pool) map[int64]int64 {
+func articleIDsByFreshRSSID(t *testing.T, ctx context.Context, d *db.DB) map[int64]int64 {
 	t.Helper()
 
-	rows, err := pool.Query(ctx, `SELECT freshrss_id, id FROM articles WHERE freshrss_id IS NOT NULL`)
+	rows, err := d.Query(ctx, `SELECT freshrss_id, id FROM articles WHERE freshrss_id IS NOT NULL`)
 	if err != nil {
 		t.Fatalf("query article freshrss ids: %v", err)
 	}
@@ -195,16 +228,42 @@ func articleIDsByFreshRSSID(t *testing.T, ctx context.Context, pool *pgxpool.Poo
 	return ids
 }
 
+// TestImportFreshRSSEnqueuesJobsAfterCommit proves each follow-up job is
+// enqueued only after the article it names is visible to the read pool.
+func TestImportFreshRSSEnqueuesJobsAfterCommit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	fixture := newFreshRSSFixture(t)
+	d := db.NewTestDB(t)
+	enqueuer := &commitCheckingEnqueuer{t: t, d: d}
+
+	stats, err := ImportFreshRSS(ctx, d, enqueuer, FreshRSSOptions{
+		DBPath:      fixture.path,
+		ClusterDays: 30,
+		BatchSize:   2,
+	})
+	if err != nil {
+		t.Fatalf("ImportFreshRSS: %v", err)
+	}
+	if stats.JobsEnqueued != 3 {
+		t.Fatalf("jobs enqueued = %d, want 3", stats.JobsEnqueued)
+	}
+	if len(enqueuer.jobs) != 3 {
+		t.Fatalf("recorded jobs = %d, want 3", len(enqueuer.jobs))
+	}
+}
+
 func TestImportFreshRSSSchemaMappingAndIdempotency(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	fixture := newFreshRSSFixture(t)
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	enqueuer := &recordingEnqueuer{}
 	opts := FreshRSSOptions{DBPath: fixture.path, ClusterDays: 30, BatchSize: 2}
 
-	stats, err := ImportFreshRSS(ctx, pool, enqueuer, opts)
+	stats, err := ImportFreshRSS(ctx, d, enqueuer, opts)
 	if err != nil {
 		t.Fatalf("ImportFreshRSS: %v", err)
 	}
@@ -214,11 +273,11 @@ func TestImportFreshRSSSchemaMappingAndIdempotency(t *testing.T) {
 		t.Fatalf("ImportFreshRSS stats = %+v, want %+v", stats, wantStats)
 	}
 
-	if got := countArticles(t, ctx, pool); got != 4 {
+	if got := countArticles(t, ctx, d); got != 4 {
 		t.Fatalf("article count after first import = %d, want 4", got)
 	}
 
-	ids := articleIDsByFreshRSSID(t, ctx, pool)
+	ids := articleIDsByFreshRSSID(t, ctx, d)
 	if len(ids) != 4 {
 		t.Fatalf("articles with a freshrss_id = %d, want 4", len(ids))
 	}
@@ -228,10 +287,10 @@ func TestImportFreshRSSSchemaMappingAndIdempotency(t *testing.T) {
 		}
 	}
 
-	normal := readArticle(t, ctx, pool, ids[100])
-	qa := readArticle(t, ctx, pool, ids[101])
-	old := readArticle(t, ctx, pool, ids[102])
-	recent := readArticle(t, ctx, pool, ids[103])
+	normal := readArticle(t, ctx, d, ids[100])
+	qa := readArticle(t, ctx, d, ids[101])
+	old := readArticle(t, ctx, d, ids[102])
+	recent := readArticle(t, ctx, d, ids[103])
 
 	if normal.Title != "Normal Post" {
 		t.Errorf("entry 100 title = %q, want %q", normal.Title, "Normal Post")
@@ -277,12 +336,12 @@ func TestImportFreshRSSSchemaMappingAndIdempotency(t *testing.T) {
 	}
 
 	var photoCategory string
-	err = pool.QueryRow(ctx, `
+	err = d.QueryRow(ctx, `
 		SELECT c.name
 		FROM articles a
 		JOIN feeds f ON f.id = a.feed_id
 		JOIN categories c ON c.id = f.category_id
-		WHERE a.freshrss_id = 102`,
+		WHERE a.freshrss_id = ?`, 102,
 	).Scan(&photoCategory)
 	if err != nil {
 		t.Fatalf("query category for entry 102's feed: %v", err)
@@ -328,7 +387,7 @@ func TestImportFreshRSSSchemaMappingAndIdempotency(t *testing.T) {
 	}
 
 	secondEnqueuer := &recordingEnqueuer{}
-	secondStats, err := ImportFreshRSS(ctx, pool, secondEnqueuer, opts)
+	secondStats, err := ImportFreshRSS(ctx, d, secondEnqueuer, opts)
 	if err != nil {
 		t.Fatalf("second ImportFreshRSS: %v", err)
 	}
@@ -337,14 +396,14 @@ func TestImportFreshRSSSchemaMappingAndIdempotency(t *testing.T) {
 	if secondStats != wantSecondStats {
 		t.Fatalf("second ImportFreshRSS stats = %+v, want %+v", secondStats, wantSecondStats)
 	}
-	if got := countArticles(t, ctx, pool); got != 4 {
+	if got := countArticles(t, ctx, d); got != 4 {
 		t.Fatalf("article count after second import = %d, want 4", got)
 	}
 	if len(secondEnqueuer.jobs) != 0 {
 		t.Fatalf("second import enqueued %d jobs, want 0", len(secondEnqueuer.jobs))
 	}
 
-	secondIDs := articleIDsByFreshRSSID(t, ctx, pool)
+	secondIDs := articleIDsByFreshRSSID(t, ctx, d)
 	if len(secondIDs) != 4 {
 		t.Fatalf("articles with a freshrss_id after second import = %d, want 4", len(secondIDs))
 	}
@@ -354,7 +413,7 @@ func TestImportFreshRSSSchemaMappingAndIdempotency(t *testing.T) {
 		}
 	}
 
-	qaAfter := readArticle(t, ctx, pool, ids[101])
+	qaAfter := readArticle(t, ctx, d, ids[101])
 	if qaAfter.Title != "Q&A & deals" || !qaAfter.IsRead || !qaAfter.IsSaved {
 		t.Errorf("entry 101 after second import = title %q read %v saved %v, want %q true true",
 			qaAfter.Title, qaAfter.IsRead, qaAfter.IsSaved, "Q&A & deals")
@@ -373,11 +432,11 @@ func TestStageRowRejectsUnsafeArticleURLs(t *testing.T) {
 		feedID: sql.NullInt64{Int64: 1, Valid: true},
 	}
 	row := stageRow(entry, 1, "https://example.com/feed.xml")
-	entryURL := row[2].(string)
+	entryURL := row.args[2].(string)
 	if entryURL != "https://example.com/feed.xml" {
 		t.Errorf("staged url = %q, want the http feed URL fallback", entryURL)
 	}
-	canonicalURL := row[3].(string)
+	canonicalURL := row.args[3].(string)
 	if canonicalURL == "" || !strings.HasPrefix(canonicalURL, "https://") {
 		t.Errorf("staged canonical_url = %q, want the canonical feed URL", canonicalURL)
 	}

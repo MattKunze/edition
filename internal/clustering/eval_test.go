@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 )
@@ -82,7 +80,7 @@ func (f *evalTestLLM) GenerateJSON(ctx context.Context, modelName, instructions,
 
 func TestRunClusterEvalWritesComparisonReportWithoutMutatingLiveTables(t *testing.T) {
 	ctx := context.Background()
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 
 	feeds := []int64{
 		evalTestSeedFeed(t, ctx, pool, "https://example.com/one.xml", "Feed One"),
@@ -108,7 +106,7 @@ func TestRunClusterEvalWritesComparisonReportWithoutMutatingLiveTables(t *testin
 	evalTestSeedFeedback(t, ctx, pool, "article", articleIDs[3], 1)
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO article_scores (article_id, affinity_score, is_dimmed)
-		VALUES ($1, 0.5, false)`, articleIDs[4]); err != nil {
+		VALUES (?, 0.5, 0)`, articleIDs[4]); err != nil {
 		t.Fatalf("seed article_scores: %v", err)
 	}
 
@@ -257,103 +255,123 @@ func TestRunClusterEvalValidation(t *testing.T) {
 	}
 }
 
-func evalTestSeedFeed(t *testing.T, ctx context.Context, pool *pgxpool.Pool, url, title string) int64 {
+func evalTestSeedFeed(t *testing.T, ctx context.Context, pool *db.DB, url, title string) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (kind, url, title) VALUES ('rss', $1, $2) RETURNING id`,
+	if err := pool.WriteQueryRow(ctx,
+		`INSERT INTO feeds (kind, url, title) VALUES ('rss', ?, ?) RETURNING id`,
 		url, title).Scan(&id); err != nil {
 		t.Fatalf("seed feed %q: %v", title, err)
 	}
 	return id
 }
 
-func evalTestSeedArticle(t *testing.T, ctx context.Context, pool *pgxpool.Pool, feedID int64, guid, title, content string, publishedAt time.Time) int64 {
+func evalTestSeedArticle(t *testing.T, ctx context.Context, pool *db.DB, feedID int64, guid, title, content string, publishedAt time.Time) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(ctx, `
+	if err := pool.WriteQueryRow(ctx, `
 		INSERT INTO articles (feed_id, guid, url, title, content_text, published_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		VALUES (?, ?, ?, ?, ?, ?)
 		RETURNING id`,
-		feedID, guid, "https://example.com/"+guid, title, content, publishedAt).Scan(&id); err != nil {
+		feedID, guid, "https://example.com/"+guid, title, content, db.FormatTime(publishedAt)).Scan(&id); err != nil {
 		t.Fatalf("seed article %q: %v", title, err)
 	}
 	return id
 }
 
-func evalTestSeedCluster(t *testing.T, ctx context.Context, pool *pgxpool.Pool, headline string, distinctFeedCount int, articleIDs ...int64) int64 {
+func evalTestSeedCluster(t *testing.T, ctx context.Context, pool *db.DB, headline string, distinctFeedCount int, articleIDs ...int64) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(ctx, `
+	if err := pool.WriteQueryRow(ctx, `
 		INSERT INTO story_clusters (headline, first_published_at, last_published_at, article_count, distinct_feed_count)
-		VALUES ($1, now(), now(), $2, $3)
+		VALUES (?, ?, ?, ?, ?)
 		RETURNING id`,
-		headline, len(articleIDs), distinctFeedCount).Scan(&id); err != nil {
+		headline, db.Now(), db.Now(), len(articleIDs), distinctFeedCount).Scan(&id); err != nil {
 		t.Fatalf("seed cluster %q: %v", headline, err)
 	}
 	for _, articleID := range articleIDs {
 		if _, err := pool.Exec(ctx,
-			`INSERT INTO story_cluster_articles (cluster_id, article_id) VALUES ($1, $2)`, id, articleID); err != nil {
+			`INSERT INTO story_cluster_articles (cluster_id, article_id) VALUES (?, ?)`, id, articleID); err != nil {
 			t.Fatalf("seed cluster member %d: %v", articleID, err)
 		}
 	}
 	return id
 }
 
-func evalTestSeedTopic(t *testing.T, ctx context.Context, pool *pgxpool.Pool, slug, name string) int64 {
+func evalTestSeedTopic(t *testing.T, ctx context.Context, pool *db.DB, slug, name string) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO topics (slug, name, description) VALUES ($1, $2, $3) RETURNING id`,
+	if err := pool.WriteQueryRow(ctx,
+		`INSERT INTO topics (slug, name, description) VALUES (?, ?, ?) RETURNING id`,
 		slug, name, name+" description").Scan(&id); err != nil {
 		t.Fatalf("seed topic %q: %v", slug, err)
 	}
 	return id
 }
 
-func evalTestSeedArticleTopic(t *testing.T, ctx context.Context, pool *pgxpool.Pool, articleID, topicID int64, confidence float64) {
+func evalTestSeedArticleTopic(t *testing.T, ctx context.Context, pool *db.DB, articleID, topicID int64, confidence float64) {
 	t.Helper()
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES ($1, $2, $3)`,
+		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES (?, ?, ?)`,
 		articleID, topicID, confidence); err != nil {
 		t.Fatalf("seed article topic: %v", err)
 	}
 }
 
-func evalTestSeedFeedback(t *testing.T, ctx context.Context, pool *pgxpool.Pool, targetType string, targetID int64, value int16) {
+func evalTestSeedFeedback(t *testing.T, ctx context.Context, pool *db.DB, targetType string, targetID int64, value int16) {
 	t.Helper()
 	if _, err := pool.Exec(ctx,
-		`INSERT INTO feedback (target_type, target_id, value) VALUES ($1, $2, $3)`,
+		`INSERT INTO feedback (target_type, target_id, value) VALUES (?, ?, ?)`,
 		targetType, targetID, value); err != nil {
 		t.Fatalf("seed feedback %s/%d: %v", targetType, targetID, err)
 	}
 }
 
-func evalTestSnapshot(t *testing.T, ctx context.Context, pool *pgxpool.Pool) map[string]string {
+func evalTestSnapshot(t *testing.T, ctx context.Context, pool *db.DB) map[string]string {
 	t.Helper()
 	queries := map[string]string{
-		"articles": `SELECT coalesce(string_agg(row_to_json(x)::text, E'\n' ORDER BY x.id), '')
-			FROM articles x`,
-		"story_clusters": `SELECT coalesce(string_agg(row_to_json(x)::text, E'\n' ORDER BY x.id), '')
-			FROM story_clusters x`,
-		"story_cluster_articles": `SELECT coalesce(string_agg(row_to_json(x)::text, E'\n' ORDER BY x.cluster_id, x.article_id), '')
-			FROM story_cluster_articles x`,
-		"topics": `SELECT coalesce(string_agg(row_to_json(x)::text, E'\n' ORDER BY x.id), '')
-			FROM topics x`,
-		"article_topics": `SELECT coalesce(string_agg(row_to_json(x)::text, E'\n' ORDER BY x.article_id, x.topic_id), '')
-			FROM article_topics x`,
-		"feedback": `SELECT coalesce(string_agg(row_to_json(x)::text, E'\n' ORDER BY x.id), '')
-			FROM feedback x`,
-		"article_scores": `SELECT coalesce(string_agg(row_to_json(x)::text, E'\n' ORDER BY x.article_id), '')
-			FROM article_scores x`,
+		"articles":               `SELECT * FROM articles ORDER BY id`,
+		"story_clusters":         `SELECT * FROM story_clusters ORDER BY id`,
+		"story_cluster_articles": `SELECT * FROM story_cluster_articles ORDER BY cluster_id, article_id`,
+		"topics":                 `SELECT * FROM topics ORDER BY id`,
+		"article_topics":         `SELECT * FROM article_topics ORDER BY article_id, topic_id`,
+		"feedback":               `SELECT * FROM feedback ORDER BY id`,
+		"article_scores":         `SELECT * FROM article_scores ORDER BY article_id`,
 	}
 	snapshot := make(map[string]string, len(queries))
 	for table, query := range queries {
-		var value string
-		if err := pool.QueryRow(ctx, query).Scan(&value); err != nil {
+		rows, err := pool.Query(ctx, query)
+		if err != nil {
 			t.Fatalf("snapshot %s: %v", table, err)
 		}
-		snapshot[table] = value
+		columns, err := rows.Columns()
+		if err != nil {
+			rows.Close()
+			t.Fatalf("snapshot %s columns: %v", table, err)
+		}
+		var lines []string
+		for rows.Next() {
+			values := make([]any, len(columns))
+			dest := make([]any, len(columns))
+			for i := range values {
+				dest[i] = &values[i]
+			}
+			if err := rows.Scan(dest...); err != nil {
+				rows.Close()
+				t.Fatalf("snapshot %s scan: %v", table, err)
+			}
+			parts := make([]string, len(columns))
+			for i, value := range values {
+				parts[i] = fmt.Sprintf("%s=%v", columns[i], value)
+			}
+			lines = append(lines, strings.Join(parts, ","))
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			t.Fatalf("snapshot %s rows: %v", table, err)
+		}
+		rows.Close()
+		snapshot[table] = strings.Join(lines, "\n")
 	}
 	return snapshot
 }

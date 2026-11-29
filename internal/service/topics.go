@@ -8,10 +8,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
-
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/jobs"
 	"github.com/obra/edition/internal/model"
 )
@@ -29,15 +26,15 @@ type TopicPreviewer interface {
 
 // TopicService manages user-defined prompt-driven topics and lists active topics.
 type TopicService struct {
-	pool      *pgxpool.Pool
+	db        *db.DB
 	queue     model.JobEnqueuer
 	previewer TopicPreviewer
 }
 
 // NewTopicService builds a TopicService. queue may be nil when background
 // backfill is not configured (for example in unit tests without a worker loop).
-func NewTopicService(pool *pgxpool.Pool, queue model.JobEnqueuer) *TopicService {
-	return &TopicService{pool: pool, queue: queue}
+func NewTopicService(d *db.DB, queue model.JobEnqueuer) *TopicService {
+	return &TopicService{db: d, queue: queue}
 }
 
 // WithPreviewer attaches a TopicPreviewer used by PreviewTopic.
@@ -71,7 +68,7 @@ type TopicUpdate struct {
 // ListTopics returns all active topics ordered with manual topics first, then
 // alphabetically by name.
 func (s *TopicService) ListTopics(ctx context.Context) ([]model.Topic, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db.Query(ctx, `
 		SELECT id, slug, name, description, source, prompt, status, created_at, updated_at
 		FROM topics
 		WHERE status = 'active'
@@ -87,7 +84,7 @@ func (s *TopicService) ListTopics(ctx context.Context) ([]model.Topic, error) {
 		if err := rows.Scan(
 			&topic.ID, &topic.Slug, &topic.Name, &topic.Description,
 			&topic.Source, &topic.Prompt, &topic.Status,
-			&topic.CreatedAt, &topic.UpdatedAt,
+			db.ScanTime(&topic.CreatedAt), db.ScanTime(&topic.UpdatedAt),
 		); err != nil {
 			return nil, fmt.Errorf("scan topic: %w", err)
 		}
@@ -115,20 +112,19 @@ func (s *TopicService) CreateTopic(ctx context.Context, name, prompt string) (*m
 		if attempt > 0 {
 			candidateSlug = fmt.Sprintf("%s-%d", baseSlug, attempt+1)
 		}
-		err := s.pool.QueryRow(ctx, `
+		err := s.db.WriteQueryRow(ctx, `
 			INSERT INTO topics (slug, name, description, source, prompt, status)
-			VALUES ($1, $2, $3, 'manual', $3, 'active')
+			VALUES (?, ?, ?, 'manual', ?, 'active')
 			RETURNING id, slug, name, description, source, prompt, status, created_at, updated_at`,
-			candidateSlug, name, prompt).Scan(
+			candidateSlug, name, prompt, prompt).Scan(
 			&topic.ID, &topic.Slug, &topic.Name, &topic.Description,
 			&topic.Source, &topic.Prompt, &topic.Status,
-			&topic.CreatedAt, &topic.UpdatedAt,
+			db.ScanTime(&topic.CreatedAt), db.ScanTime(&topic.UpdatedAt),
 		)
 		if err == nil {
 			break
 		}
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		if db.IsUniqueViolation(err) {
 			continue
 		}
 		return nil, fmt.Errorf("create custom topic: %w", err)
@@ -165,17 +161,17 @@ func (s *TopicService) UpdateTopic(ctx context.Context, id int64, patch TopicUpd
 		}
 	}
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin topic update: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback() }()
 
 	var currentSource, currentPrompt string
 	if err := tx.QueryRow(ctx,
-		`SELECT source, prompt FROM topics WHERE id = $1 FOR UPDATE`, id).
+		`SELECT source, prompt FROM topics WHERE id = ?`, id).
 		Scan(&currentSource, &currentPrompt); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, db.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("lock topic %d: %w", id, err)
@@ -187,23 +183,23 @@ func (s *TopicService) UpdateTopic(ctx context.Context, id int64, patch TopicUpd
 	promptChanged := promptSet && newPrompt != currentPrompt
 
 	var topic model.Topic
-	if err := tx.QueryRow(ctx, `
+	if err := tx.WriteQueryRow(ctx, `
 		UPDATE topics SET
-			name = CASE WHEN $2 THEN $3 ELSE name END,
-			prompt = CASE WHEN $4 THEN $5 ELSE prompt END,
-			description = CASE WHEN $4 THEN $5 ELSE description END,
-			updated_at = now()
-		WHERE id = $1
+			name = CASE WHEN ? THEN ? ELSE name END,
+			prompt = CASE WHEN ? THEN ? ELSE prompt END,
+			description = CASE WHEN ? THEN ? ELSE description END,
+			updated_at = ?
+		WHERE id = ?
 		RETURNING id, slug, name, description, source, prompt, status, created_at, updated_at`,
-		id, nameSet, newName, promptSet, newPrompt).Scan(
+		nameSet, newName, promptSet, newPrompt, promptSet, newPrompt, db.Now(), id).Scan(
 		&topic.ID, &topic.Slug, &topic.Name, &topic.Description,
 		&topic.Source, &topic.Prompt, &topic.Status,
-		&topic.CreatedAt, &topic.UpdatedAt,
+		db.ScanTime(&topic.CreatedAt), db.ScanTime(&topic.UpdatedAt),
 	); err != nil {
 		return nil, fmt.Errorf("update topic %d: %w", id, err)
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit topic update %d: %w", id, err)
 	}
 
@@ -218,15 +214,15 @@ func (s *TopicService) UpdateTopic(ctx context.Context, id int64, patch TopicUpd
 // DeleteTopic permanently deletes a user-defined topic along with its topic
 // assignments (by cascade) and any topic feedback rows.
 func (s *TopicService) DeleteTopic(ctx context.Context, id int64) error {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin topic delete: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback() }()
 
 	var source string
-	if err := tx.QueryRow(ctx, `SELECT source FROM topics WHERE id = $1 FOR UPDATE`, id).Scan(&source); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+	if err := tx.QueryRow(ctx, `SELECT source FROM topics WHERE id = ?`, id).Scan(&source); err != nil {
+		if errors.Is(err, db.ErrNoRows) {
 			return ErrNotFound
 		}
 		return fmt.Errorf("lock topic %d: %w", id, err)
@@ -236,13 +232,13 @@ func (s *TopicService) DeleteTopic(ctx context.Context, id int64) error {
 	}
 
 	if _, err := tx.Exec(ctx,
-		`DELETE FROM feedback WHERE target_type = 'topic' AND target_id = $1`, id); err != nil {
+		`DELETE FROM feedback WHERE target_type = 'topic' AND target_id = ?`, id); err != nil {
 		return fmt.Errorf("delete feedback for topic %d: %w", id, err)
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM topics WHERE id = $1`, id); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM topics WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("delete topic %d: %w", id, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit topic delete %d: %w", id, err)
 	}
 	return nil
@@ -255,12 +251,12 @@ func (s *TopicService) enqueueBackfill(ctx context.Context, topicID int64) error
 	// Coalesce rapid prompt edits when a backfill for this topic is already pending,
 	// while using a NULL dedupe key so future edits after completion still re-run.
 	var alreadyPending bool
-	if err := s.pool.QueryRow(ctx, `
+	if err := s.db.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM jobs
-			WHERE kind = $1
+			WHERE kind = ?
 			  AND status = 'pending'
-			  AND (payload->>'topic_id')::bigint = $2
+			  AND CAST(json_extract(payload, '$.topic_id') AS INTEGER) = ?
 		)`, jobs.KindTopicBackfill, topicID).Scan(&alreadyPending); err != nil {
 		return fmt.Errorf("check pending backfill for topic %d: %w", topicID, err)
 	}

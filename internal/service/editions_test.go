@@ -13,13 +13,13 @@ import (
 )
 
 func TestEditionServiceLatestEnrichmentListAndRefreshDedupe(t *testing.T) {
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
 	// AI disabled and no queue: GetLatest still returns a clean envelope and
 	// refresh reports the capability as unavailable.
-	disabled := service.NewEditionService(pool, nil, false)
+	disabled := service.NewEditionService(d, nil, false)
 	resp, err := disabled.GetLatest(ctx)
 	if err != nil {
 		t.Fatalf("GetLatest with AI disabled: %v", err)
@@ -32,12 +32,12 @@ func TestEditionServiceLatestEnrichmentListAndRefreshDedupe(t *testing.T) {
 	}
 
 	// AI enabled but no queue is also unavailable.
-	if _, err := service.NewEditionService(pool, nil, true).RequestRefresh(ctx); !errors.Is(err, service.ErrUnavailable) {
+	if _, err := service.NewEditionService(d, nil, true).RequestRefresh(ctx); !errors.Is(err, service.ErrUnavailable) {
 		t.Fatalf("RequestRefresh without a queue error = %v, want ErrUnavailable", err)
 	}
 
-	queue := jobs.NewQueue(pool)
-	enabled := service.NewEditionService(pool, queue, true)
+	queue := jobs.NewQueue(d)
+	enabled := service.NewEditionService(d, queue, true)
 
 	status, err := enabled.RequestRefresh(ctx)
 	if err != nil {
@@ -47,8 +47,8 @@ func TestEditionServiceLatestEnrichmentListAndRefreshDedupe(t *testing.T) {
 		t.Fatalf("first RequestRefresh status = %q, want queued", status)
 	}
 	var pending int
-	if err := pool.QueryRow(ctx,
-		`SELECT count(*) FROM jobs WHERE kind = $1 AND status = 'pending'`,
+	if err := d.WriteQueryRow(ctx,
+		`SELECT count(*) FROM jobs WHERE kind = ? AND status = 'pending'`,
 		jobs.KindEditionGenerate).Scan(&pending); err != nil {
 		t.Fatalf("count pending edition jobs: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestEditionServiceLatestEnrichmentListAndRefreshDedupe(t *testing.T) {
 	}
 
 	// A finished job no longer blocks a fresh refresh.
-	if _, err := pool.Exec(ctx, `UPDATE jobs SET status = 'done'`); err != nil {
+	if _, err := d.Exec(ctx, `UPDATE jobs SET status = 'done'`); err != nil {
 		t.Fatalf("mark edition jobs done: %v", err)
 	}
 	resp, err = enabled.GetLatest(ctx)
@@ -90,20 +90,20 @@ func TestEditionServiceLatestEnrichmentListAndRefreshDedupe(t *testing.T) {
 	if status != "queued" {
 		t.Fatalf("RequestRefresh after job finishes status = %q, want queued", status)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE jobs SET status = 'done'`); err != nil {
+	if _, err := d.Exec(ctx, `UPDATE jobs SET status = 'done'`); err != nil {
 		t.Fatalf("mark requeued edition jobs done: %v", err)
 	}
 
 	// Seed a topic with two unread standalone articles and a dated edition
 	// snapshot for it.
 	var topicID int64
-	if err := pool.QueryRow(ctx,
+	if err := d.WriteQueryRow(ctx,
 		`INSERT INTO topics (slug, name, description) VALUES ('ai', 'AI', 'AI news') RETURNING id`).
 		Scan(&topicID); err != nil {
 		t.Fatalf("seed topic: %v", err)
 	}
 	var feedID int64
-	if err := pool.QueryRow(ctx,
+	if err := d.WriteQueryRow(ctx,
 		`INSERT INTO feeds (title, url) VALUES ('Alpha News', 'https://alpha.example/rss') RETURNING id`).
 		Scan(&feedID); err != nil {
 		t.Fatalf("seed feed: %v", err)
@@ -111,15 +111,16 @@ func TestEditionServiceLatestEnrichmentListAndRefreshDedupe(t *testing.T) {
 	articleIDs := make([]int64, 0, 2)
 	for _, title := range []string{"First AI story", "Second AI story"} {
 		var articleID int64
-		if err := pool.QueryRow(ctx, `
+		if err := d.WriteQueryRow(ctx, `
 			INSERT INTO articles (feed_id, guid, url, title, content_text, published_at)
-			VALUES ($1, $2, $3, $4, $5, now())
+			VALUES (?, ?, ?, ?, ?, ?)
 			RETURNING id`,
-			feedID, title, "https://alpha.example/"+title, title, "Text for "+title).Scan(&articleID); err != nil {
+			feedID, title, "https://alpha.example/"+title, title, "Text for "+title,
+			db.FormatTime(time.Now().UTC())).Scan(&articleID); err != nil {
 			t.Fatalf("seed article %q: %v", title, err)
 		}
-		if _, err := pool.Exec(ctx,
-			`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES ($1, $2, 0.9)`,
+		if _, err := d.Exec(ctx,
+			`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES (?, ?, 0.9)`,
 			articleID, topicID); err != nil {
 			t.Fatalf("tag article %d: %v", articleID, err)
 		}
@@ -129,23 +130,23 @@ func TestEditionServiceLatestEnrichmentListAndRefreshDedupe(t *testing.T) {
 	periodStart := time.Date(2026, 11, 27, 15, 0, 0, 0, time.UTC)
 	periodEnd := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
 	var editionID int64
-	if err := pool.QueryRow(ctx, `
+	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO editions (
 			cadence, title, period_start, period_end,
 			summary_md, summary_html, source_article_count
-		) VALUES ('edition', 'Sunday, Nov 29 · Afternoon Edition', $1, $2,
+		) VALUES ('edition', 'Sunday, Nov 29 · Afternoon Edition', ?, ?,
 			'The latest edition summary.', '<p>The latest edition summary.</p>', 2)
-		RETURNING id`, periodStart, periodEnd).Scan(&editionID); err != nil {
+		RETURNING id`, db.FormatTime(periodStart), db.FormatTime(periodEnd)).Scan(&editionID); err != nil {
 		t.Fatalf("seed edition: %v", err)
 	}
 	var briefID int64
-	if err := pool.QueryRow(ctx, `
+	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO edition_topic_briefs (
 			edition_id, topic_id, topic_name, topic_slug, topic_source,
 			sort_order, summary_md, summary_html, cited_article_ids, story_count
-		) VALUES ($1, $2, 'AI', 'ai', 'auto', 0,
-			'AI brief markdown.', '<p>AI brief markdown.</p>', $3, 2)
-		RETURNING id`, editionID, topicID, []int64{articleIDs[0]}).Scan(&briefID); err != nil {
+		) VALUES (?, ?, 'AI', 'ai', 'auto', 0,
+			'AI brief markdown.', '<p>AI brief markdown.</p>', ?, 2)
+		RETURNING id`, editionID, topicID, db.JSONInt64s([]int64{articleIDs[0]})).Scan(&briefID); err != nil {
 		t.Fatalf("seed edition brief: %v", err)
 	}
 
@@ -233,8 +234,8 @@ func TestEditionServiceLatestEnrichmentListAndRefreshDedupe(t *testing.T) {
 	}
 
 	// Live dimming is reflected without touching the immutable snapshot.
-	if _, err := pool.Exec(ctx,
-		`INSERT INTO feedback (target_type, target_id, value) VALUES ('topic', $1, -1)`, topicID); err != nil {
+	if _, err := d.Exec(ctx,
+		`INSERT INTO feedback (target_type, target_id, value) VALUES ('topic', ?, -1)`, topicID); err != nil {
 		t.Fatalf("dim topic: %v", err)
 	}
 	resp, err = enabled.GetLatest(ctx)
@@ -251,7 +252,7 @@ func TestEditionServiceLatestEnrichmentListAndRefreshDedupe(t *testing.T) {
 
 	// Deleting the topic must not break historical reads: the brief keeps its
 	// snapshot fields and topic_id becomes NULL.
-	if _, err := pool.Exec(ctx, `DELETE FROM topics WHERE id = $1`, topicID); err != nil {
+	if _, err := d.Exec(ctx, `DELETE FROM topics WHERE id = ?`, topicID); err != nil {
 		t.Fatalf("delete topic: %v", err)
 	}
 	got, err = enabled.GetEdition(ctx, editionID)

@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/obra/edition/internal/db"
 )
 
@@ -52,7 +51,7 @@ type storyTestOverviewRow struct {
 	UpdatedAt            time.Time
 }
 
-func storyTestLoadOverview(t *testing.T, pool *pgxpool.Pool, clusterID int64) storyTestOverviewRow {
+func storyTestLoadOverview(t *testing.T, pool *db.DB, clusterID int64) storyTestOverviewRow {
 	t.Helper()
 	var row storyTestOverviewRow
 	if err := pool.QueryRow(context.Background(), `
@@ -63,13 +62,13 @@ func storyTestLoadOverview(t *testing.T, pool *pgxpool.Pool, clusterID int64) st
 			overview_updated_at,
 			updated_at
 		FROM story_clusters
-		WHERE id = $1`, clusterID).Scan(
+		WHERE id = ?`, clusterID).Scan(
 		&row.Headline,
 		&row.OverviewMD,
 		&row.OverviewHTML,
 		&row.OverviewArticleCount,
-		&row.OverviewUpdatedAt,
-		&row.UpdatedAt,
+		db.ScanNullTime(&row.OverviewUpdatedAt),
+		db.ScanTime(&row.UpdatedAt),
 	); err != nil {
 		t.Fatalf("load overview for cluster %d: %v", clusterID, err)
 	}
@@ -77,7 +76,7 @@ func storyTestLoadOverview(t *testing.T, pool *pgxpool.Pool, clusterID int64) st
 }
 
 func TestOverviewGeneratorSanitizesAndPersists(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	firstPublished := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	secondPublished := firstPublished.Add(2 * time.Hour)
@@ -189,7 +188,7 @@ func TestOverviewGeneratorSanitizesAndPersists(t *testing.T) {
 }
 
 func TestOverviewGeneratorMalformedJSONLeavesExistingUntouched(t *testing.T) {
-	pool := db.NewTestPool(t)
+	pool := db.NewTestDB(t)
 	ctx := context.Background()
 	firstPublished := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
 	secondPublished := firstPublished.Add(time.Hour)
@@ -217,10 +216,11 @@ func TestOverviewGeneratorMalformedJSONLeavesExistingUntouched(t *testing.T) {
 	existingOverviewAt := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
 	if _, err := pool.Exec(ctx, `
 		UPDATE story_clusters
-		SET headline = $2, overview_md = $3, overview_html = $4,
-			overview_article_count = 1, overview_updated_at = $5
-		WHERE id = $1`,
-		clusterID, "Existing headline", "Existing overview", "<p>Existing</p>", existingOverviewAt); err != nil {
+		SET headline = ?, overview_md = ?, overview_html = ?,
+			overview_article_count = 1, overview_updated_at = ?
+		WHERE id = ?`,
+		"Existing headline", "Existing overview", "<p>Existing</p>",
+		db.FormatTime(existingOverviewAt), clusterID); err != nil {
 		t.Fatalf("seed existing overview: %v", err)
 	}
 	before := storyTestLoadOverview(t, pool, clusterID)

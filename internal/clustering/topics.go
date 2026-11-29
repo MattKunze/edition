@@ -2,6 +2,7 @@ package clustering
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,10 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/pgvector/pgvector-go"
-
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 )
 
@@ -51,7 +49,7 @@ type TopicConfig struct {
 // TopicManager discovers high-level topics from article embeddings and
 // assigns articles to the topics that describe them.
 type TopicManager struct {
-	pool     *pgxpool.Pool
+	db       *db.DB
 	embedder model.Embedder
 	decider  model.Decider
 	llm      model.TextGenerator
@@ -60,14 +58,14 @@ type TopicManager struct {
 
 // NewTopicManager builds a TopicManager, applying default thresholds for
 // fields left at their zero values.
-func NewTopicManager(pool *pgxpool.Pool, decider model.Decider, llm model.TextGenerator, cfg TopicConfig) *TopicManager {
+func NewTopicManager(d *db.DB, decider model.Decider, llm model.TextGenerator, cfg TopicConfig) *TopicManager {
 	if cfg.DecideThreshold == 0 {
 		cfg.DecideThreshold = topicDefaultDecideThreshold
 	}
 	if cfg.MaxTopicsPerArticle <= 0 {
 		cfg.MaxTopicsPerArticle = topicDefaultMaxTopicsPerArticle
 	}
-	return &TopicManager{pool: pool, decider: decider, llm: llm, cfg: cfg}
+	return &TopicManager{db: d, decider: decider, llm: llm, cfg: cfg}
 }
 
 // WithEmbedder attaches an Embedder used by PreviewTopic for semantic candidate
@@ -143,6 +141,17 @@ type topicPlan struct {
 	Archive []string         `json:"archive"`
 }
 
+// topicPreviewRow is one candidate article considered by PreviewTopic.
+type topicPreviewRow struct {
+	id          int64
+	title       string
+	feedTitle   string
+	url         string
+	snippet     string
+	excerpt     string
+	publishedAt time.Time
+}
+
 // DiscoverTopics clusters recent article embeddings and asks the LLM to
 // maintain the set of active topics from the discovered raw clusters.
 func (m *TopicManager) DiscoverTopics(ctx context.Context, lookbackDays int) error {
@@ -152,10 +161,10 @@ func (m *TopicManager) DiscoverTopics(ctx context.Context, lookbackDays int) err
 
 	modelName := m.cfg.EmbedModel
 	if modelName == "" {
-		err := m.pool.QueryRow(ctx,
+		err := m.db.QueryRow(ctx,
 			`SELECT model FROM article_embeddings ORDER BY created_at DESC, article_id DESC LIMIT 1`,
 		).Scan(&modelName)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, db.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
@@ -268,15 +277,16 @@ func (m *TopicManager) DiscoverTopics(ctx context.Context, lookbackDays int) err
 // article first. Rows whose dims disagree with the newest row are skipped so
 // mixed-dimension data cannot break clustering.
 func (m *TopicManager) topicLoadRecentArticles(ctx context.Context, modelName string, lookbackDays int) ([]topicLoadedArticle, error) {
-	rows, err := m.pool.Query(ctx,
-		`SELECT e.article_id, a.title, e.dims, e.embedding::text
+	cutoff := time.Now().UTC().Add(-time.Duration(lookbackDays) * 24 * time.Hour)
+	rows, err := m.db.Query(ctx,
+		`SELECT e.article_id, a.title, e.dims, e.embedding
 		 FROM article_embeddings e
 		 JOIN articles a ON a.id = e.article_id
-		 WHERE e.model = $1
-		   AND a.published_at >= now() - ($2::int * interval '1 day')
+		 WHERE e.model = ?
+		   AND a.published_at >= ?
 		 ORDER BY a.published_at DESC, e.article_id DESC
-		 LIMIT $3`,
-		modelName, lookbackDays, topicDiscoveryArticleLimit)
+		 LIMIT ?`,
+		modelName, db.FormatTime(cutoff), topicDiscoveryArticleLimit)
 	if err != nil {
 		return nil, fmt.Errorf("load recent article embeddings: %w", err)
 	}
@@ -289,9 +299,9 @@ func (m *TopicManager) topicLoadRecentArticles(ctx context.Context, modelName st
 			articleID int64
 			title     string
 			rowDims   int
-			rawVector string
+			blob      []byte
 		)
-		if err := rows.Scan(&articleID, &title, &rowDims, &rawVector); err != nil {
+		if err := rows.Scan(&articleID, &title, &rowDims, &blob); err != nil {
 			return nil, fmt.Errorf("scan article embedding: %w", err)
 		}
 		if dims == 0 {
@@ -299,14 +309,14 @@ func (m *TopicManager) topicLoadRecentArticles(ctx context.Context, modelName st
 		} else if rowDims != dims {
 			continue
 		}
-		var vector pgvector.Vector
-		if err := vector.Parse(rawVector); err != nil {
-			return nil, fmt.Errorf("parse article embedding %d: %w", articleID, err)
+		vector, err := db.DecodeVector(blob)
+		if err != nil {
+			return nil, fmt.Errorf("decode article embedding %d: %w", articleID, err)
 		}
 		articles = append(articles, topicLoadedArticle{
 			ID:     articleID,
 			Title:  title,
-			Vector: vector.Slice(),
+			Vector: vector,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -316,7 +326,7 @@ func (m *TopicManager) topicLoadRecentArticles(ctx context.Context, modelName st
 }
 
 func (m *TopicManager) topicLoadActiveTopics(ctx context.Context) ([]topicExistingTopic, error) {
-	rows, err := m.pool.Query(ctx,
+	rows, err := m.db.Query(ctx,
 		`SELECT slug, name, description FROM topics WHERE status = 'active' AND source = 'auto' ORDER BY slug`)
 	if err != nil {
 		return nil, fmt.Errorf("load active topics: %w", err)
@@ -340,17 +350,17 @@ func (m *TopicManager) topicLoadActiveTopics(ctx context.Context) ([]topicExisti
 // topicApplyPlan archives requested slugs and upserts every keep/create entry
 // in one transaction. It preserves existing ids and slugs.
 func (m *TopicManager) topicApplyPlan(ctx context.Context, modelName string, clusters []topicRawCluster, plan topicPlan) error {
-	tx, err := m.pool.Begin(ctx)
+	tx, err := m.db.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin topic plan transaction: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback() }()
 
 	if len(plan.Archive) > 0 {
 		if _, err := tx.Exec(ctx,
-			`UPDATE topics SET status = 'archived', updated_at = now()
-			 WHERE slug = ANY($1::text[]) AND source = 'auto'`,
-			plan.Archive); err != nil {
+			`UPDATE topics SET status = 'archived', updated_at = ?
+			 WHERE slug IN (SELECT value FROM json_each(?)) AND source = 'auto'`,
+			db.Now(), db.JSONStrings(plan.Archive)); err != nil {
 			return fmt.Errorf("archive topics: %w", err)
 		}
 	}
@@ -367,34 +377,34 @@ func (m *TopicManager) topicApplyPlan(ctx context.Context, modelName string, clu
 		if len(centroid) == 0 {
 			if _, err := tx.Exec(ctx,
 				`INSERT INTO topics (slug, name, description, source)
-				 VALUES ($1, $2, $3, 'auto')
+				 VALUES (?, ?, ?, 'auto')
 				 ON CONFLICT (slug) DO UPDATE SET
-				     name = EXCLUDED.name,
-				     description = EXCLUDED.description,
-				     updated_at = now()
+				     name = excluded.name,
+				     description = excluded.description,
+				     updated_at = ?
 				 WHERE topics.source = 'auto'`,
-				slug, entry.Name, entry.Description); err != nil {
+				slug, entry.Name, entry.Description, db.Now()); err != nil {
 				return fmt.Errorf("upsert topic %q without centroid: %w", slug, err)
 			}
 			continue
 		}
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO topics (slug, name, description, source, embedding_model, centroid_dims, centroid)
-			 VALUES ($1, $2, $3, 'auto', $4, $5, $6::vector)
+			 VALUES (?, ?, ?, 'auto', ?, ?, ?)
 			 ON CONFLICT (slug) DO UPDATE SET
-			     name = EXCLUDED.name,
-			     description = EXCLUDED.description,
-			     embedding_model = EXCLUDED.embedding_model,
-			     centroid_dims = EXCLUDED.centroid_dims,
-			     centroid = EXCLUDED.centroid,
-			     updated_at = now()
+			     name = excluded.name,
+			     description = excluded.description,
+			     embedding_model = excluded.embedding_model,
+			     centroid_dims = excluded.centroid_dims,
+			     centroid = excluded.centroid,
+			     updated_at = ?
 			 WHERE topics.source = 'auto'`,
-			slug, entry.Name, entry.Description, modelName, dims, pgvector.NewVector(centroid).String()); err != nil {
+			slug, entry.Name, entry.Description, modelName, dims, db.EncodeVector(centroid), db.Now()); err != nil {
 			return fmt.Errorf("upsert topic %q: %w", slug, err)
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit topic plan: %w", err)
 	}
 	return nil
@@ -470,41 +480,44 @@ func (c topicCandidate) question() string {
 func (m *TopicManager) topicLoadCandidates(ctx context.Context, articleVector []float32) ([]topicCandidate, error) {
 	var autoCandidates []topicCandidate
 	if len(articleVector) > 0 {
-		rows, err := m.pool.Query(ctx,
-			`SELECT id, slug, name, description, centroid::text
+		rows, err := m.db.Query(ctx,
+			`SELECT id, slug, name, description, centroid
 			 FROM topics
 			 WHERE status = 'active'
 			   AND source = 'auto'
-			   AND embedding_model = $1
-			   AND centroid_dims = $2
+			   AND embedding_model = ?
+			   AND centroid_dims = ?
 			   AND centroid IS NOT NULL
 			 ORDER BY slug`,
 			m.cfg.EmbedModel, len(articleVector))
 		if err != nil {
 			return nil, fmt.Errorf("load auto topic candidates: %w", err)
 		}
-		defer rows.Close()
 
 		var allAuto []topicCandidate
 		for rows.Next() {
 			var (
 				candidate topicCandidate
-				rawVector string
+				blob      []byte
 			)
-			if err := rows.Scan(&candidate.ID, &candidate.Slug, &candidate.Name, &candidate.Description, &rawVector); err != nil {
+			if err := rows.Scan(&candidate.ID, &candidate.Slug, &candidate.Name, &candidate.Description, &blob); err != nil {
+				rows.Close()
 				return nil, fmt.Errorf("scan auto topic candidate: %w", err)
 			}
-			var centroid pgvector.Vector
-			if err := centroid.Parse(rawVector); err != nil {
-				return nil, fmt.Errorf("parse centroid for topic %q: %w", candidate.Slug, err)
+			centroid, err := db.DecodeVector(blob)
+			if err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("decode centroid for topic %q: %w", candidate.Slug, err)
 			}
 			candidate.Source = "auto"
-			candidate.Similarity = topicCosine(articleVector, centroid.Slice())
+			candidate.Similarity = topicCosine(articleVector, centroid)
 			allAuto = append(allAuto, candidate)
 		}
 		if err := rows.Err(); err != nil {
+			rows.Close()
 			return nil, fmt.Errorf("iterate auto topic candidates: %w", err)
 		}
+		rows.Close()
 
 		if len(allAuto) > 0 {
 			sort.Slice(allAuto, func(i, j int) bool { return topicCandidateLess(allAuto[i], allAuto[j]) })
@@ -525,7 +538,7 @@ func (m *TopicManager) topicLoadCandidates(ctx context.Context, articleVector []
 
 	// Always include every active user-defined topic so custom prompts never get
 	// dropped by vector similarity cutoffs or missing centroids.
-	manualRows, err := m.pool.Query(ctx,
+	manualRows, err := m.db.Query(ctx,
 		`SELECT id, slug, name, description, prompt
 		 FROM topics
 		 WHERE status = 'active' AND source = 'manual'
@@ -609,27 +622,27 @@ func topicSelectAssignments(candidates []topicCandidate, scores map[string]float
 // topicLoadArticle returns the article text and its embedding for the
 // configured model. An empty vector means the article has no embedding yet.
 func (m *TopicManager) topicLoadArticle(ctx context.Context, articleID int64) (title, contentText, extractedText string, vector []float32, err error) {
-	var rawVector string
-	err = m.pool.QueryRow(ctx,
-		`SELECT a.title, coalesce(a.content_text, ''), coalesce(a.extracted_text, ''), coalesce(e.embedding::text, '')
+	var blob []byte
+	err = m.db.QueryRow(ctx,
+		`SELECT a.title, coalesce(a.content_text, ''), coalesce(a.extracted_text, ''), e.embedding
 		 FROM articles a
-		 LEFT JOIN article_embeddings e ON e.article_id = a.id AND e.model = $2
-		 WHERE a.id = $1`,
-		articleID, m.cfg.EmbedModel).Scan(&title, &contentText, &extractedText, &rawVector)
-	if errors.Is(err, pgx.ErrNoRows) {
+		 LEFT JOIN article_embeddings e ON e.article_id = a.id AND e.model = ?
+		 WHERE a.id = ?`,
+		m.cfg.EmbedModel, articleID).Scan(&title, &contentText, &extractedText, &blob)
+	if errors.Is(err, db.ErrNoRows) {
 		return "", "", "", nil, nil
 	}
 	if err != nil {
 		return "", "", "", nil, fmt.Errorf("load article %d: %w", articleID, err)
 	}
-	if rawVector == "" {
+	if len(blob) == 0 {
 		return title, contentText, extractedText, nil, nil
 	}
-	var parsed pgvector.Vector
-	if err := parsed.Parse(rawVector); err != nil {
-		return "", "", "", nil, fmt.Errorf("parse embedding for article %d: %w", articleID, err)
+	vector, err = db.DecodeVector(blob)
+	if err != nil {
+		return "", "", "", nil, fmt.Errorf("decode embedding for article %d: %w", articleID, err)
 	}
-	return title, contentText, extractedText, parsed.Slice(), nil
+	return title, contentText, extractedText, vector, nil
 }
 
 // AssignArticleTopics scores one article against its candidate topics and
@@ -762,24 +775,25 @@ func (m *TopicManager) BackfillTopic(ctx context.Context, topicID int64, lookbac
 	}
 
 	var candidate topicCandidate
-	err := m.pool.QueryRow(ctx, `
+	err := m.db.QueryRow(ctx, `
 		SELECT id, slug, name, description, source, prompt
 		FROM topics
-		WHERE id = $1 AND status = 'active'`, topicID).
+		WHERE id = ? AND status = 'active'`, topicID).
 		Scan(&candidate.ID, &candidate.Slug, &candidate.Name, &candidate.Description, &candidate.Source, &candidate.Prompt)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, db.ErrNoRows) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, fmt.Errorf("load topic %d for backfill: %w", topicID, err)
 	}
 
-	rows, err := m.pool.Query(ctx, `
+	cutoff := time.Now().UTC().Add(-time.Duration(lookbackDays) * 24 * time.Hour)
+	rows, err := m.db.Query(ctx, `
 		SELECT id, title, coalesce(content_text, ''), coalesce(extracted_text, '')
 		FROM articles
-		WHERE published_at >= now() - ($1::int * interval '1 day')
+		WHERE published_at >= ?
 		ORDER BY published_at DESC, id DESC
-		LIMIT $2`, lookbackDays, topicBackfillArticleLimit)
+		LIMIT ?`, db.FormatTime(cutoff), topicBackfillArticleLimit)
 	if err != nil {
 		return 0, fmt.Errorf("load recent articles for topic %d backfill: %w", topicID, err)
 	}
@@ -814,19 +828,20 @@ func (m *TopicManager) BackfillTopic(ctx context.Context, topicID int64, lookbac
 		return 0, err
 	}
 
-	tx, err := m.pool.Begin(ctx)
+	tx, err := m.db.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin backfill commit for topic %d: %w", topicID, err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback() }()
 
-	// Lock the topic row FOR SHARE so a concurrent DeleteTopic (FOR UPDATE)
-	// cannot commit between this check and the article_topics inserts.
+	// Hold the write transaction while re-checking that the topic is still
+	// active, so a concurrent delete or archive cannot commit underneath the
+	// article_topics inserts.
 	var lockedID int64
 	if err := tx.QueryRow(ctx,
-		`SELECT id FROM topics WHERE id = $1 AND status = 'active' FOR SHARE`,
+		`SELECT id FROM topics WHERE id = ? AND status = 'active'`,
 		topicID).Scan(&lockedID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, db.ErrNoRows) {
 			return 0, nil
 		}
 		return 0, fmt.Errorf("lock topic %d for backfill commit: %w", topicID, err)
@@ -839,11 +854,11 @@ func (m *TopicManager) BackfillTopic(ctx context.Context, topicID int64, lookbac
 			matched++
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO article_topics (article_id, topic_id, confidence, assigned_at)
-				VALUES ($1, $2, $3, now())
+				VALUES (?, ?, ?, ?)
 				ON CONFLICT (article_id, topic_id) DO UPDATE SET
-					confidence = EXCLUDED.confidence,
-					assigned_at = now()`,
-				res.articleID, topicID, float32(res.score)); err != nil {
+					confidence = excluded.confidence,
+					assigned_at = excluded.assigned_at`,
+				res.articleID, topicID, float32(res.score), db.Now()); err != nil {
 				return 0, fmt.Errorf("upsert backfill topic %d article %d: %w", topicID, res.articleID, err)
 			}
 		} else {
@@ -852,13 +867,13 @@ func (m *TopicManager) BackfillTopic(ctx context.Context, topicID int64, lookbac
 	}
 	if len(dropIDs) > 0 {
 		if _, err := tx.Exec(ctx,
-			`DELETE FROM article_topics WHERE topic_id = $1 AND article_id = ANY($2::bigint[])`,
-			topicID, dropIDs); err != nil {
+			`DELETE FROM article_topics WHERE topic_id = ? AND article_id IN (SELECT value FROM json_each(?))`,
+			topicID, db.JSONInt64s(dropIDs)); err != nil {
 			return 0, fmt.Errorf("prune non-matching articles for topic %d: %w", topicID, err)
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit backfill for topic %d: %w", topicID, err)
 	}
 	return matched, nil
@@ -866,20 +881,21 @@ func (m *TopicManager) BackfillTopic(ctx context.Context, topicID int64, lookbac
 
 // PreviewTopic evaluates a draft custom topic name and prompt against recent
 // articles without persisting anything. When an Embedder is attached, it uses
-// pgvector cosine similarity across the lookback window plus the newest posts
+// vector cosine similarity across the lookback window plus the newest posts
 // so niche prompts find matching stories quickly before scoring with the exact
 // same System One decider used by BackfillTopic.
 func (m *TopicManager) PreviewTopic(ctx context.Context, name, prompt string, lookbackDays int) (*model.TopicPreview, error) {
 	if lookbackDays <= 0 {
 		lookbackDays = topicDefaultBackfillDays
 	}
+	cutoff := time.Now().UTC().Add(-time.Duration(lookbackDays) * 24 * time.Hour)
 
 	var totalRecent int
-	if err := m.pool.QueryRow(ctx, `
+	if err := m.db.QueryRow(ctx, `
 		SELECT count(*)
 		FROM articles
-		WHERE published_at >= now() - ($1::int * interval '1 day')`,
-		lookbackDays).Scan(&totalRecent); err != nil {
+		WHERE published_at >= ?`,
+		db.FormatTime(cutoff)).Scan(&totalRecent); err != nil {
 		return nil, fmt.Errorf("count recent articles for topic preview: %w", err)
 	}
 	if totalRecent == 0 {
@@ -891,36 +907,19 @@ func (m *TopicManager) PreviewTopic(ctx context.Context, name, prompt string, lo
 		}, nil
 	}
 
-	type previewRow struct {
-		id          int64
-		title       string
-		feedTitle   string
-		url         string
-		snippet     string
-		excerpt     string
-		publishedAt time.Time
-	}
-
 	seen := make(map[int64]bool, topicPreviewMaxCandidates)
-	candidates := make([]previewRow, 0, topicPreviewMaxCandidates)
-	appendRows := func(rows pgx.Rows) error {
+	candidates := make([]topicPreviewRow, 0, topicPreviewMaxCandidates)
+	appendRows := func(rows *sql.Rows) error {
 		defer rows.Close()
 		for rows.Next() {
-			var (
-				row           previewRow
-				contentText   string
-				extractedText string
-			)
-			if err := rows.Scan(&row.id, &row.title, &row.feedTitle, &row.url, &contentText, &extractedText, &row.publishedAt); err != nil {
+			row, err := scanPreviewRow(rows)
+			if err != nil {
 				return err
 			}
 			if seen[row.id] || len(candidates) >= topicPreviewMaxCandidates {
 				continue
 			}
 			seen[row.id] = true
-			excerpt := topicBestExcerpt(contentText, extractedText, topicExcerptLimit)
-			row.excerpt = excerpt
-			row.snippet = topicCompactSnippet(excerpt, topicPreviewSnippetLimit)
 			candidates = append(candidates, row)
 		}
 		return rows.Err()
@@ -936,24 +935,56 @@ func (m *TopicManager) PreviewTopic(ctx context.Context, name, prompt string, lo
 		if embedErr != nil {
 			slog.Warn("topic preview embedding failed, falling back to recent articles", "error", embedErr)
 		} else if len(vecs) > 0 && len(vecs[0]) > 0 {
-			qVec := pgvector.NewVector(vecs[0])
-			rows, err := m.pool.Query(ctx, `
-				SELECT a.id, a.title, coalesce(f.title, ''), a.url,
-				       coalesce(a.content_text, ''), coalesce(a.extracted_text, ''), a.published_at
-				FROM article_embeddings e
-				JOIN articles a ON a.id = e.article_id
-				JOIN feeds f ON f.id = a.feed_id
-				WHERE e.model = $1
-				  AND e.dims = $2
-				  AND a.published_at >= now() - ($3::int * interval '1 day')
-				ORDER BY e.embedding <=> $4
-				LIMIT $5`,
-				m.cfg.EmbedModel, len(vecs[0]), lookbackDays, qVec, topicPreviewSemanticLimit)
+			matches, err := m.db.Vectors().SearchArticles(ctx, db.VectorSearchQuery{
+				Model:            m.cfg.EmbedModel,
+				Query:            vecs[0],
+				Limit:            topicPreviewSemanticLimit,
+				HasMinSimilarity: false,
+				PublishedAfter:   &cutoff,
+			})
 			if err != nil {
-				return nil, fmt.Errorf("load semantic preview candidates: %w", err)
+				return nil, fmt.Errorf("search semantic preview candidates: %w", err)
 			}
-			if err := appendRows(rows); err != nil {
-				return nil, fmt.Errorf("scan semantic preview candidates: %w", err)
+			if len(matches) > 0 {
+				matchIDs := make([]int64, len(matches))
+				for i, match := range matches {
+					matchIDs[i] = match.ArticleID
+				}
+				rows, err := m.db.Query(ctx, `
+					SELECT a.id, a.title, coalesce(f.title, ''), a.url,
+					       coalesce(a.content_text, ''), coalesce(a.extracted_text, ''), a.published_at
+					FROM articles a
+					JOIN feeds f ON f.id = a.feed_id
+					WHERE a.id IN (SELECT value FROM json_each(?))`,
+					db.JSONInt64s(matchIDs))
+				if err != nil {
+					return nil, fmt.Errorf("load semantic preview candidates: %w", err)
+				}
+				byID := make(map[int64]topicPreviewRow, len(matches))
+				for rows.Next() {
+					row, err := scanPreviewRow(rows)
+					if err != nil {
+						rows.Close()
+						return nil, fmt.Errorf("scan semantic preview candidates: %w", err)
+					}
+					byID[row.id] = row
+				}
+				if err := rows.Err(); err != nil {
+					rows.Close()
+					return nil, fmt.Errorf("read semantic preview candidates: %w", err)
+				}
+				rows.Close()
+				for _, match := range matches {
+					row, ok := byID[match.ArticleID]
+					if !ok {
+						continue
+					}
+					if seen[row.id] || len(candidates) >= topicPreviewMaxCandidates {
+						continue
+					}
+					seen[row.id] = true
+					candidates = append(candidates, row)
+				}
 			}
 		}
 	}
@@ -964,14 +995,14 @@ func (m *TopicManager) PreviewTopic(ctx context.Context, name, prompt string, lo
 		recentLimit = topicPreviewMaxCandidates
 	}
 	if len(candidates) < topicPreviewMaxCandidates {
-		rows, err := m.pool.Query(ctx, `
+		rows, err := m.db.Query(ctx, `
 			SELECT a.id, a.title, coalesce(f.title, ''), a.url,
 			       coalesce(a.content_text, ''), coalesce(a.extracted_text, ''), a.published_at
 			FROM articles a
 			JOIN feeds f ON f.id = a.feed_id
-			WHERE a.published_at >= now() - ($1::int * interval '1 day')
+			WHERE a.published_at >= ?
 			ORDER BY a.published_at DESC, a.id DESC
-			LIMIT $2`, lookbackDays, recentLimit)
+			LIMIT ?`, db.FormatTime(cutoff), recentLimit)
 		if err != nil {
 			return nil, fmt.Errorf("load recent preview candidates: %w", err)
 		}
@@ -981,7 +1012,7 @@ func (m *TopicManager) PreviewTopic(ctx context.Context, name, prompt string, lo
 	}
 
 	scoreInputs := make([]topicScoreArticle, len(candidates))
-	byID := make(map[int64]previewRow, len(candidates))
+	byID := make(map[int64]topicPreviewRow, len(candidates))
 	for i, c := range candidates {
 		scoreInputs[i] = topicScoreArticle{
 			id:      c.id,
@@ -1039,6 +1070,22 @@ func (m *TopicManager) PreviewTopic(ctx context.Context, name, prompt string, lo
 	}, nil
 }
 
+// scanPreviewRow scans one preview candidate and derives its excerpt and
+// snippet.
+func scanPreviewRow(rows *sql.Rows) (topicPreviewRow, error) {
+	var (
+		row           topicPreviewRow
+		contentText   string
+		extractedText string
+	)
+	if err := rows.Scan(&row.id, &row.title, &row.feedTitle, &row.url, &contentText, &extractedText, db.ScanTime(&row.publishedAt)); err != nil {
+		return topicPreviewRow{}, err
+	}
+	row.excerpt = topicBestExcerpt(contentText, extractedText, topicExcerptLimit)
+	row.snippet = topicCompactSnippet(row.excerpt, topicPreviewSnippetLimit)
+	return row, nil
+}
+
 func topicCompactSnippet(text string, limit int) string {
 	collapsed := strings.Join(strings.Fields(text), " ")
 	if limit <= 0 || utf8.RuneCountInString(collapsed) <= limit {
@@ -1086,15 +1133,15 @@ func topicAssignmentState(title, excerpt string, candidates []topicCandidate) st
 // topicReplaceAssignments makes the selected set the article's complete set
 // of topic assignments. An empty selection deletes every existing assignment.
 func (m *TopicManager) topicReplaceAssignments(ctx context.Context, articleID int64, selected []topicAssignment) error {
-	tx, err := m.pool.Begin(ctx)
+	tx, err := m.db.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin article topic transaction: %w", err)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	defer func() { _ = tx.Rollback() }()
 
 	if len(selected) == 0 {
 		if _, err := tx.Exec(ctx,
-			`DELETE FROM article_topics WHERE article_id = $1`, articleID); err != nil {
+			`DELETE FROM article_topics WHERE article_id = ?`, articleID); err != nil {
 			return fmt.Errorf("clear topic assignments for article %d: %w", articleID, err)
 		}
 	} else {
@@ -1104,24 +1151,24 @@ func (m *TopicManager) topicReplaceAssignments(ctx context.Context, articleID in
 		}
 		if _, err := tx.Exec(ctx,
 			`DELETE FROM article_topics
-			 WHERE article_id = $1 AND topic_id <> ALL($2::bigint[])`,
-			articleID, topicIDs); err != nil {
+			 WHERE article_id = ? AND topic_id NOT IN (SELECT value FROM json_each(?))`,
+			articleID, db.JSONInt64s(topicIDs)); err != nil {
 			return fmt.Errorf("replace topic assignments for article %d: %w", articleID, err)
 		}
 		for _, assignment := range selected {
 			if _, err := tx.Exec(ctx,
 				`INSERT INTO article_topics (article_id, topic_id, confidence, assigned_at)
-				 VALUES ($1, $2, $3, now())
+				 VALUES (?, ?, ?, ?)
 				 ON CONFLICT (article_id, topic_id) DO UPDATE SET
-				     confidence = EXCLUDED.confidence,
-				     assigned_at = now()`,
-				articleID, assignment.TopicID, float32(assignment.Confidence)); err != nil {
+				     confidence = excluded.confidence,
+				     assigned_at = excluded.assigned_at`,
+				articleID, assignment.TopicID, float32(assignment.Confidence), db.Now()); err != nil {
 				return fmt.Errorf("upsert topic assignment for article %d topic %q: %w", articleID, assignment.Slug, err)
 			}
 		}
 	}
 
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit topic assignments for article %d: %w", articleID, err)
 	}
 	return nil
