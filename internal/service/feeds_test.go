@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pgvector/pgvector-go"
 
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
@@ -254,6 +255,76 @@ func TestCreateUpdateDeleteFeedAndHealth(t *testing.T) {
 	}
 	if err := svc.DeleteFeed(ctx, feed.ID); !errors.Is(err, service.ErrNotFound) {
 		t.Errorf("second DeleteFeed error = %v, want ErrNotFound", err)
+	}
+}
+
+func TestGetHealthEmbeddedArticleCount(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	pool := db.NewTestPool(t)
+	svc := service.NewFeedService(pool, nil, nil, nil)
+
+	health, err := svc.GetHealth(ctx)
+	if err != nil {
+		t.Fatalf("GetHealth on empty pipeline: %v", err)
+	}
+	if health.EmbeddedArticleCount != 0 {
+		t.Fatalf("empty-pipeline EmbeddedArticleCount = %d, want 0", health.EmbeddedArticleCount)
+	}
+
+	feedID := queryID(t, ctx, pool, `
+		INSERT INTO feeds (kind, url, title)
+		VALUES ('rss', 'https://example.com/embedded.xml', 'Embedded Feed')
+		RETURNING id`)
+	firstID := queryID(t, ctx, pool, `
+		INSERT INTO articles (feed_id, guid, url, title, published_at)
+		VALUES ($1, 'embedded-1', 'https://example.com/embedded-1', 'First embedded', now())
+		RETURNING id`, feedID)
+	secondID := queryID(t, ctx, pool, `
+		INSERT INTO articles (feed_id, guid, url, title, published_at)
+		VALUES ($1, 'embedded-2', 'https://example.com/embedded-2', 'Second embedded', now())
+		RETURNING id`, feedID)
+
+	for _, embedding := range []struct {
+		articleID int64
+		model     string
+		vector    []float32
+	}{
+		{firstID, "model-a", []float32{1, 0, 0}},
+		{firstID, "model-b", []float32{0, 1, 0}},
+		{secondID, "model-b", []float32{0, 0, 1}},
+	} {
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO article_embeddings (article_id, model, dims, embedding)
+			VALUES ($1, $2, $3, $4)`,
+			embedding.articleID, embedding.model, len(embedding.vector), pgvector.NewVector(embedding.vector),
+		); err != nil {
+			t.Fatalf("insert %s embedding for article %d: %v", embedding.model, embedding.articleID, err)
+		}
+	}
+
+	tests := []struct {
+		name  string
+		model string
+		want  int64
+	}{
+		{name: "all models count distinct articles", model: "", want: 2},
+		{name: "active model rows", model: "model-b", want: 2},
+		{name: "other model rows", model: "model-a", want: 1},
+		{name: "unused model rows", model: "model-z", want: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			status, err := svc.WithEmbedModel(tc.model).GetHealth(ctx)
+			if err != nil {
+				t.Fatalf("GetHealth with embed model %q: %v", tc.model, err)
+			}
+			if status.EmbeddedArticleCount != tc.want {
+				t.Fatalf("EmbeddedArticleCount with model %q = %d, want %d",
+					tc.model, status.EmbeddedArticleCount, tc.want)
+			}
+		})
 	}
 }
 

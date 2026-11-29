@@ -98,6 +98,97 @@ func (e *ArticleEmbedder) EmbedBatch(ctx context.Context, articleIDs []int64) er
 	return nil
 }
 
+// archiveBatchSize is the default number of historical articles embedded per
+// EmbedArchiveBatch call.
+const archiveBatchSize = 64
+
+// EmbedArchiveBatch embeds up to batchSize articles that have no embedding for
+// the active model, newest first, and stores every vector in one transaction.
+// It enqueues no downstream jobs so historical backfill cannot flood the live
+// clustering queue. A non-positive batchSize uses the default of 64.
+func (e *ArticleEmbedder) EmbedArchiveBatch(ctx context.Context, batchSize int) (int, error) {
+	if batchSize <= 0 {
+		batchSize = archiveBatchSize
+	}
+
+	type archiveArticle struct {
+		id            int64
+		title         string
+		contentText   string
+		extractedText string
+	}
+
+	rows, err := e.pool.Query(ctx, `
+		SELECT a.id, a.title, COALESCE(a.content_text, ''), COALESCE(a.extracted_text, '')
+		FROM articles a
+		LEFT JOIN article_embeddings e
+			ON e.article_id = a.id AND e.model = $1
+		WHERE e.article_id IS NULL
+		ORDER BY a.published_at DESC, a.id DESC
+		LIMIT $2`, e.modelName, batchSize)
+	if err != nil {
+		return 0, fmt.Errorf("load unembedded articles: %w", err)
+	}
+	defer rows.Close()
+
+	articles := make([]archiveArticle, 0, batchSize)
+	for rows.Next() {
+		var article archiveArticle
+		if err := rows.Scan(&article.id, &article.title, &article.contentText, &article.extractedText); err != nil {
+			return 0, fmt.Errorf("scan unembedded article: %w", err)
+		}
+		articles = append(articles, article)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("load unembedded articles: %w", err)
+	}
+	if len(articles) == 0 {
+		return 0, nil
+	}
+
+	texts := make([]string, len(articles))
+	for i, article := range articles {
+		texts[i] = formatEmbeddingInput(e.modelName, article.title, article.contentText, article.extractedText)
+	}
+
+	vectors, err := e.embedder.Embed(ctx, e.modelName, texts)
+	if err != nil {
+		return 0, fmt.Errorf("embed archive batch: %w", err)
+	}
+	if len(vectors) != len(texts) {
+		return 0, fmt.Errorf("embedder returned %d vectors for %d texts", len(vectors), len(texts))
+	}
+	for i, vector := range vectors {
+		if len(vector) == 0 {
+			return 0, fmt.Errorf("embedder returned an empty vector for article %d", articles[i].id)
+		}
+	}
+
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin archive embedding transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for i, article := range articles {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO article_embeddings (article_id, model, dims, embedding)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (article_id, model) DO UPDATE
+			SET dims = EXCLUDED.dims,
+				embedding = EXCLUDED.embedding,
+				created_at = now()`,
+			article.id, e.modelName, len(vectors[i]), pgvector.NewVector(vectors[i]),
+		); err != nil {
+			return 0, fmt.Errorf("store archive embedding for article %d: %w", article.id, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit archive embeddings: %w", err)
+	}
+	return len(articles), nil
+}
+
 func storyEmbeddingText(ctx context.Context, pool *pgxpool.Pool, modelName string, articleID int64) (string, error) {
 	var (
 		title         string

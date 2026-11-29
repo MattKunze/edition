@@ -332,3 +332,197 @@ func TestFormatEmbeddingInputModelLimits(t *testing.T) {
 		t.Fatalf("emb-qwen3 input length = %d runes, want around 1500", n)
 	}
 }
+
+func TestArticleEmbedderEmbedArchiveBatchNewestFirstAndNoDownstreamJobs(t *testing.T) {
+	pool := db.NewTestPool(t)
+	ctx := context.Background()
+
+	feedID := storyTestFeed(t, pool, "Archive Feed", "https://archive.example/rss")
+	base := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	insertArticle := func(hoursAfterBase int, title, body string) int64 {
+		return storyTestInsertArticle(t, pool, storyTestArticleInput{
+			FeedID:      feedID,
+			Title:       title,
+			URL:         fmt.Sprintf("https://archive.example/%d", hoursAfterBase),
+			ContentText: body,
+			PublishedAt: base.Add(time.Duration(hoursAfterBase) * time.Hour),
+		})
+	}
+
+	// Insert in a shuffled order so article ids do not track publication order.
+	thirdNewestID := insertArticle(2, "Archive third newest", "third newest body")
+	newestID := insertArticle(4, "Archive newest", "newest body")
+	oldestID := insertArticle(0, "Archive oldest", "")
+	secondNewestID := insertArticle(3, "Archive second newest", "second newest body")
+	secondOldestID := insertArticle(1, "Archive second oldest", "second oldest body")
+
+	storyTestInsertEmbedding(t, pool, secondNewestID, "archive-embed", []float32{9, 9})
+
+	embedder := &storyFakeEmbedder{vectors: [][]float32{{0.1, 0.2, 0.3}, {0.4, 0.5, 0.6}}}
+	enqueuer := &storyFakeEnqueuer{}
+	embedderImpl := NewArticleEmbedder(pool, embedder, enqueuer, "archive-embed")
+
+	count, err := embedderImpl.EmbedArchiveBatch(ctx, 2)
+	if err != nil {
+		t.Fatalf("EmbedArchiveBatch first call: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("first call count = %d, want 2", count)
+	}
+	if embedder.calls != 1 {
+		t.Fatalf("embedder calls = %d, want 1", embedder.calls)
+	}
+	if embedder.model != "archive-embed" {
+		t.Fatalf("embedder model = %q, want archive-embed", embedder.model)
+	}
+	wantFirstTexts := []string{
+		"Archive newest\nnewest body",
+		"Archive third newest\nthird newest body",
+	}
+	if len(embedder.textCalls) != 1 || len(embedder.textCalls[0]) != len(wantFirstTexts) {
+		t.Fatalf("first embedder texts = %#v, want one call with %d texts", embedder.textCalls, len(wantFirstTexts))
+	}
+	for i, want := range wantFirstTexts {
+		if got := embedder.textCalls[0][i]; got != want {
+			t.Fatalf("first call text %d = %q, want %q", i, got, want)
+		}
+	}
+
+	dims, vec := storyTestReadEmbedding(t, pool, newestID, "archive-embed")
+	if dims != 3 {
+		t.Fatalf("newest dims = %d, want 3", dims)
+	}
+	storyTestAssertVector(t, "newest archive embedding", vec, []float32{0.1, 0.2, 0.3})
+	dims, vec = storyTestReadEmbedding(t, pool, thirdNewestID, "archive-embed")
+	if dims != 3 {
+		t.Fatalf("third newest dims = %d, want 3", dims)
+	}
+	storyTestAssertVector(t, "third newest archive embedding", vec, []float32{0.4, 0.5, 0.6})
+
+	// The pre-existing embedding must be left exactly as it was.
+	dims, vec = storyTestReadEmbedding(t, pool, secondNewestID, "archive-embed")
+	if dims != 2 {
+		t.Fatalf("pre-embedded dims = %d, want 2", dims)
+	}
+	storyTestAssertVector(t, "pre-existing embedding", vec, []float32{9, 9})
+
+	count, err = embedderImpl.EmbedArchiveBatch(ctx, 10)
+	if err != nil {
+		t.Fatalf("EmbedArchiveBatch second call: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("second call count = %d, want 2", count)
+	}
+	if embedder.calls != 2 {
+		t.Fatalf("embedder calls after second call = %d, want 2", embedder.calls)
+	}
+	wantSecondTexts := []string{
+		"Archive second oldest\nsecond oldest body",
+		"Archive oldest\n",
+	}
+	if len(embedder.textCalls) != 2 || len(embedder.textCalls[1]) != len(wantSecondTexts) {
+		t.Fatalf("second embedder texts = %#v, want a second call with %d texts", embedder.textCalls, len(wantSecondTexts))
+	}
+	for i, want := range wantSecondTexts {
+		if got := embedder.textCalls[1][i]; got != want {
+			t.Fatalf("second call text %d = %q, want %q", i, got, want)
+		}
+	}
+	dims, vec = storyTestReadEmbedding(t, pool, secondOldestID, "archive-embed")
+	if dims != 3 {
+		t.Fatalf("second oldest dims = %d, want 3", dims)
+	}
+	storyTestAssertVector(t, "second oldest archive embedding", vec, []float32{0.1, 0.2, 0.3})
+	dims, vec = storyTestReadEmbedding(t, pool, oldestID, "archive-embed")
+	if dims != 3 {
+		t.Fatalf("oldest dims = %d, want 3", dims)
+	}
+	storyTestAssertVector(t, "oldest archive embedding", vec, []float32{0.4, 0.5, 0.6})
+
+	count, err = embedderImpl.EmbedArchiveBatch(ctx, 10)
+	if err != nil {
+		t.Fatalf("EmbedArchiveBatch third call: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("third call count = %d, want 0", count)
+	}
+	if embedder.calls != 2 {
+		t.Fatalf("embedder calls after exhausted batch = %d, want 2", embedder.calls)
+	}
+
+	if len(enqueuer.jobs) != 0 {
+		t.Fatalf("archive backfill enqueued %d jobs, want 0: %#v", len(enqueuer.jobs), enqueuer.jobs)
+	}
+	var jobCount int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs`).Scan(&jobCount); err != nil {
+		t.Fatalf("count jobs: %v", err)
+	}
+	if jobCount != 0 {
+		t.Fatalf("jobs table has %d rows after archive backfill, want 0", jobCount)
+	}
+}
+
+// archiveSizedFakeEmbedder returns one vector per input text and records the
+// size of each batch so tests can prove the default batch size.
+type archiveSizedFakeEmbedder struct {
+	calls int
+	sizes []int
+}
+
+func (f *archiveSizedFakeEmbedder) Embed(_ context.Context, _ string, texts []string) ([][]float32, error) {
+	f.calls++
+	f.sizes = append(f.sizes, len(texts))
+	vectors := make([][]float32, len(texts))
+	for i := range texts {
+		vectors[i] = []float32{float32(i), 1}
+	}
+	return vectors, nil
+}
+
+func TestArticleEmbedderEmbedArchiveBatchDefaultsBatchSize(t *testing.T) {
+	pool := db.NewTestPool(t)
+	ctx := context.Background()
+
+	feedID := storyTestFeed(t, pool, "Bulk Archive Feed", "https://bulk-archive.example/rss")
+	const total = 65
+	for i := 0; i < total; i++ {
+		storyTestInsertArticle(t, pool, storyTestArticleInput{
+			FeedID:      feedID,
+			Title:       fmt.Sprintf("Bulk article %02d", i),
+			URL:         fmt.Sprintf("https://bulk-archive.example/%d", i),
+			ContentText: "bulk body",
+			PublishedAt: time.Date(2026, 11, 20, 0, 0, i, 0, time.UTC),
+		})
+	}
+
+	embedder := &archiveSizedFakeEmbedder{}
+	embedderImpl := NewArticleEmbedder(pool, embedder, &storyFakeEnqueuer{}, "bulk-embed")
+
+	count, err := embedderImpl.EmbedArchiveBatch(ctx, 0)
+	if err != nil {
+		t.Fatalf("EmbedArchiveBatch with default batch size: %v", err)
+	}
+	if count != 64 {
+		t.Fatalf("default batch count = %d, want 64", count)
+	}
+	if len(embedder.sizes) != 1 || embedder.sizes[0] != 64 {
+		t.Fatalf("embedder batch sizes = %v, want [64]", embedder.sizes)
+	}
+
+	count, err = embedderImpl.EmbedArchiveBatch(ctx, -1)
+	if err != nil {
+		t.Fatalf("EmbedArchiveBatch with non-positive batch size: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("remaining batch count = %d, want 1", count)
+	}
+
+	var stored int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM article_embeddings WHERE model = 'bulk-embed'`).Scan(&stored); err != nil {
+		t.Fatalf("count bulk embeddings: %v", err)
+	}
+	if stored != total {
+		t.Fatalf("stored embeddings = %d, want %d", stored, total)
+	}
+}

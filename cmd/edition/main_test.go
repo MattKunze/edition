@@ -927,6 +927,146 @@ func TestReclusterReembedsArticlesMissingConfiguredModel(t *testing.T) {
 	}
 }
 
+func TestEmbedBackfillCLIUsage(t *testing.T) {
+	tests := []struct {
+		name       string
+		args       []string
+		wantCode   int
+		wantStderr string
+	}{
+		{
+			name:       "help",
+			args:       []string{"embed-backfill", "--help"},
+			wantCode:   0,
+			wantStderr: "Usage of embed-backfill:",
+		},
+		{
+			name:       "zero batch size",
+			args:       []string{"embed-backfill", "--batch-size", "0"},
+			wantCode:   2,
+			wantStderr: "--batch-size must be positive",
+		},
+		{
+			name:       "negative limit",
+			args:       []string{"embed-backfill", "--limit", "-1"},
+			wantCode:   2,
+			wantStderr: "--limit must not be negative",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := runCLI(tc.args, &stdout, &stderr); code != tc.wantCode {
+				t.Fatalf("runCLI(%v) = %d, want %d; stderr = %s", tc.args, code, tc.wantCode, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.wantStderr) {
+				t.Fatalf("runCLI(%v) stderr = %q, want it to contain %q", tc.args, stderr.String(), tc.wantStderr)
+			}
+		})
+	}
+}
+
+// TestEmbedBackfillCLIEmbedsNewestFirstWithoutJobs runs the embed-backfill
+// subcommand against a real migrated schema, proving the loop honors --limit,
+// works newest-first, leaves the jobs table empty, and finishes on its own.
+func TestEmbedBackfillCLIEmbedsNewestFirstWithoutJobs(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	pool := db.NewTestPool(t)
+	t.Setenv("DATABASE_URL", schemaDSN(t, ctx, pool))
+	lunarouteServer := newFakeLunaRoute(t)
+	t.Setenv("LUNAROUTE_BASE_URL", lunarouteServer.URL+"/v1")
+	t.Setenv("LUNAROUTE_API_KEY", "test-lunaroute-key")
+	t.Setenv("EDITION_EMBED_MODEL", "emb-qwen3")
+
+	feedID := insertFeed(t, ctx, pool, "https://example.com/embed-backfill.xml", "Backfill Feed")
+	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	articleIDs := make([]int64, 4)
+	for i := range articleIDs {
+		articleIDs[i] = queryID(t, ctx, pool, `
+			INSERT INTO articles (feed_id, guid, url, title, content_text, published_at)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id`,
+			feedID,
+			fmt.Sprintf("embed-backfill-%d", i),
+			fmt.Sprintf("https://example.com/embed-backfill/%d", i),
+			fmt.Sprintf("Backfill article %d", i),
+			strings.Repeat(fmt.Sprintf("body %d ", i), 20),
+			base.Add(time.Duration(i)*time.Hour),
+		)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"embed-backfill", "--batch-size", "2", "--limit", "3"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI embed-backfill --limit 3 = %d, want 0; stderr = %s", code, stderr.String())
+	}
+	if got := stdout.String(); !strings.Contains(got, "Backfill complete: 3 embedded in this run.") {
+		t.Fatalf("embed-backfill --limit 3 stdout = %q, want the run total of 3", got)
+	}
+	wantFirstRun := []int64{articleIDs[1], articleIDs[2], articleIDs[3]}
+	if got := embeddedArticleIDs(t, ctx, pool, "emb-qwen3"); !slices.Equal(got, wantFirstRun) {
+		t.Fatalf("embedded article ids after --limit 3 = %v, want the three newest %v", got, wantFirstRun)
+	}
+	if got := queryID(t, ctx, pool, `SELECT count(*) FROM jobs`); got != 0 {
+		t.Fatalf("jobs after embed-backfill = %d, want 0", got)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runCLI([]string{"embed-backfill", "--batch-size", "10"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI embed-backfill without limit = %d, want 0; stderr = %s", code, stderr.String())
+	}
+	if got := stdout.String(); !strings.Contains(got, "Backfill complete: 1 embedded in this run.") {
+		t.Fatalf("second embed-backfill stdout = %q, want the run total of 1", got)
+	}
+	if got := embeddedArticleIDs(t, ctx, pool, "emb-qwen3"); !slices.Equal(got, articleIDs) {
+		t.Fatalf("embedded article ids after full backfill = %v, want all %v", got, articleIDs)
+	}
+	if got := queryID(t, ctx, pool, `SELECT count(*) FROM jobs`); got != 0 {
+		t.Fatalf("jobs after full embed-backfill = %d, want 0", got)
+	}
+}
+
+// embeddedArticleIDs lists the articles embedded for modelName, ordered by id.
+func embeddedArticleIDs(t *testing.T, ctx context.Context, pool *pgxpool.Pool, modelName string) []int64 {
+	t.Helper()
+
+	rows, err := pool.Query(ctx, `
+		SELECT article_id FROM article_embeddings
+		WHERE model = $1
+		ORDER BY article_id`, modelName)
+	if err != nil {
+		t.Fatalf("query embedded article ids: %v", err)
+	}
+	defer rows.Close()
+
+	ids := make([]int64, 0)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("scan embedded article id: %v", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate embedded article ids: %v", err)
+	}
+	return ids
+}
+
+// queryID runs one id-returning statement and fails the test on error.
+func queryID(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) int64 {
+	t.Helper()
+
+	var id int64
+	if err := pool.QueryRow(ctx, sql, args...).Scan(&id); err != nil {
+		t.Fatalf("query %q: %v", sql, err)
+	}
+	return id
+}
+
 func insertFeed(t *testing.T, ctx context.Context, pool *pgxpool.Pool, rawURL, title string) int64 {
 	t.Helper()
 

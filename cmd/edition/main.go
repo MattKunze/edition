@@ -52,6 +52,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return runClusterEval(args[1:], stdout, stderr)
 	case "recluster":
 		return runRecluster(args[1:], stdout, stderr)
+	case "embed-backfill":
+		return runEmbedBackfill(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "edition: unknown command %q\n\n", args[0])
 		printUsage(stderr)
@@ -69,6 +71,7 @@ Usage:
   edition cluster-eval --out <dir> [--days 7] [--embed models] [--deciders models]
                        [--llm model] [--max-articles 0]
   edition recluster [--days 30] [--topics-only] [--run-now]
+  edition embed-backfill [--batch-size 64] [--limit 0]
   edition help
 
 Run "edition <command> --help" for command flags.
@@ -411,6 +414,76 @@ func runRecluster(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "Ran %d jobs.\n", ran)
 	}
 
+	return 0
+}
+
+// runEmbedBackfill embeds historical articles that are missing an embedding
+// for the configured model, newest first, until the archive is exhausted, the
+// --limit is reached, or the process is interrupted.
+func runEmbedBackfill(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("embed-backfill", flag.ContinueOnError)
+	batchSize := fs.Int("batch-size", 64, "articles embedded per batch")
+	limit := fs.Int("limit", 0, "maximum articles to embed (0 means all)")
+	if code, ok := parseFlags(fs, args, stderr); !ok {
+		return code
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "edition embed-backfill: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	if *batchSize <= 0 {
+		fmt.Fprintln(stderr, "edition embed-backfill: --batch-size must be positive")
+		return 2
+	}
+	if *limit < 0 {
+		fmt.Fprintln(stderr, "edition embed-backfill: --limit must not be negative")
+		return 2
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(stderr, "edition embed-backfill: load config: %v\n", err)
+		return 1
+	}
+	if strings.TrimSpace(cfg.LunaRouteAPIKey) == "" {
+		fmt.Fprintln(stderr, "edition embed-backfill: LUNAROUTE_API_KEY is required")
+		return 1
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := openDatabase(ctx, cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "edition embed-backfill: %v\n", err)
+		return 1
+	}
+	defer pool.Close()
+
+	client := lunaroute.NewClient(cfg.LunaRouteBaseURL, cfg.LunaRouteAPIKey, nil)
+	embedder := clustering.NewArticleEmbedder(pool, client, jobs.NewQueue(pool), cfg.EmbedModel)
+
+	embedded := 0
+	for *limit == 0 || embedded < *limit {
+		batch := *batchSize
+		if *limit > 0 {
+			if remaining := *limit - embedded; batch > remaining {
+				batch = remaining
+			}
+		}
+		count, err := embedder.EmbedArchiveBatch(ctx, batch)
+		if err != nil {
+			fmt.Fprintf(stderr, "edition embed-backfill: %v\n", err)
+			return 1
+		}
+		if count == 0 {
+			break
+		}
+		embedded += count
+		fmt.Fprintf(stdout, "Embedded %d (%d total).\n", count, embedded)
+	}
+
+	fmt.Fprintf(stdout, "Backfill complete: %d embedded in this run.\n", embedded)
 	return 0
 }
 

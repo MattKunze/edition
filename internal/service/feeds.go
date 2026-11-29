@@ -23,6 +23,7 @@ type FeedService struct {
 	discoverer model.FeedDiscoverer
 	poller     model.FeedPollerTrigger
 	opml       model.OPMLCodec
+	embedModel string
 }
 
 // NewFeedService builds a FeedService. discoverer, poller, and opml may be
@@ -34,6 +35,13 @@ func NewFeedService(pool *pgxpool.Pool, discoverer model.FeedDiscoverer, poller 
 		poller:     poller,
 		opml:       opml,
 	}
+}
+
+// WithEmbedModel makes GetHealth count embeddings stored for modelName. When
+// no model is set, GetHealth counts distinct embedded articles instead.
+func (s *FeedService) WithEmbedModel(modelName string) *FeedService {
+	s.embedModel = modelName
+	return s
 }
 
 // feedSelect lists the feed fields shared by every full-feed read. Nullable
@@ -341,6 +349,18 @@ func (s *FeedService) GetHealth(ctx context.Context) (*model.HealthStatus, error
 	if err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM articles`).Scan(&status.ArticleCount); err != nil {
 		return nil, fmt.Errorf("count articles: %w", err)
+	}
+	if s.embedModel != "" {
+		if err := s.pool.QueryRow(ctx,
+			`SELECT count(*) FROM article_embeddings WHERE model = $1`,
+			s.embedModel).Scan(&status.EmbeddedArticleCount); err != nil {
+			return nil, fmt.Errorf("count embedded articles for model %q: %w", s.embedModel, err)
+		}
+	} else {
+		if err := s.pool.QueryRow(ctx,
+			`SELECT count(DISTINCT article_id) FROM article_embeddings`).Scan(&status.EmbeddedArticleCount); err != nil {
+			return nil, fmt.Errorf("count embedded articles: %w", err)
+		}
 	}
 
 	var lastClusterRun *time.Time
