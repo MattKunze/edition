@@ -8,7 +8,12 @@ import type {
 } from '../api/types'
 import type { FocusTarget } from '../hooks/useKeyboardNav'
 import { DEFAULT_SWIPE_THRESHOLD } from '../hooks/useSwipeTriage'
-import { articleExcerpt, formatAge } from '../lib/format'
+import {
+  articleExcerpt,
+  cleanExcerptText,
+  extractPreviewImageUrl,
+  formatAge,
+} from '../lib/format'
 import { sanitizeHtml } from '../lib/sanitizeHtml'
 import type { SwipeAction } from '../lib/uxSettings'
 import { safeExternalUrl } from '../lib/url'
@@ -18,6 +23,7 @@ import {
   IconCheck,
   IconChevron,
   IconHistory,
+  IconLibrary,
   IconMinus,
   IconSliders,
   IconThumbDown,
@@ -65,6 +71,7 @@ export interface StoryCardProps {
   expandedClusters?: ReadonlySet<number>
   swipeRightAction?: SwipeAction
   swipeLeftAction?: SwipeAction
+  compactViewport?: boolean
 }
 
 const pillBaseClass =
@@ -79,13 +86,16 @@ const tuneButtonClass =
 const tuneButtonQuietClass =
   'text-muted hover:bg-surface-hover hover:text-ink'
 
+const actionButtonClass =
+  'edition-action-btn inline-flex items-center justify-center gap-1 whitespace-nowrap px-1 text-[11.5px] font-medium sm:gap-1.5 sm:px-2 sm:text-[13px]'
+
 const entryBaseClass =
-  'border-l-2 py-5 pl-4 pr-3 transition-colors duration-150 sm:py-7 sm:pl-5 sm:pr-4'
+  'px-0 py-3 transition-colors duration-150 sm:py-5 sm:pl-5 sm:pr-4'
 
 function unreadDotClass(isRead: boolean): string {
   return isRead
-    ? 'h-2 w-2 shrink-0 rounded-full border border-subtle/60'
-    : 'h-2 w-2 shrink-0 rounded-full bg-cobalt'
+    ? 'h-[6.5px] w-[6.5px] shrink-0 rounded-full border border-subtle/60'
+    : 'h-[6.5px] w-[6.5px] shrink-0 rounded-full bg-cobalt'
 }
 
 function clusterSourceLabel(item: StreamItem): string {
@@ -230,7 +240,7 @@ export function SummaryThumbnail({
       decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`float-right mb-2.5 ml-4 h-[84px] w-[120px] rounded-md bg-surface object-cover ring-1 ring-inset ring-ink/8 transition-[filter,opacity] duration-200 sm:ml-5 sm:h-[96px] sm:w-[144px] ${
+      className={`float-right mb-1.5 ml-3 h-[68px] w-[78px] rounded-[9px] bg-surface object-cover ring-1 ring-inset ring-ink/10 transition-[filter,opacity] duration-200 sm:ml-5 sm:h-[92px] sm:w-[136px] sm:rounded-lg ${
         muted ? 'grayscale opacity-65' : ''
       }`}
     />
@@ -366,6 +376,7 @@ export function StoryCard({
   expandedClusters,
   swipeRightAction = 'read',
   swipeLeftAction = 'save',
+  compactViewport = false,
 }: StoryCardProps): JSX.Element {
   const [overviewExpanded, setOverviewExpanded] = useState(false)
   const [coverageOpen, setCoverageOpen] = useState(false)
@@ -375,8 +386,20 @@ export function StoryCard({
   const focusCard = (): void => onFocus({ itemIndex: index, subIndex: null })
   const isItemSaved =
     item.kind === 'cluster'
-      ? item.is_saved || item.articles.some((article) => article.is_saved)
+      ? item.is_saved ||
+        item.articles.some(
+          (article) => article.is_saved || articlesById[article.id]?.is_saved,
+        )
       : (articlesById[item.id]?.is_saved ?? item.is_saved)
+  const savedMemberIds =
+    item.kind === 'cluster'
+      ? item.articles
+          .filter(
+            (article) =>
+              article.is_saved || articlesById[article.id]?.is_saved,
+          )
+          .map((article) => article.id)
+      : []
 
   if (item.is_dimmed && !peekUnfolded.has(item.id)) {
     return (
@@ -400,6 +423,7 @@ export function StoryCard({
   const topics = item.topics.slice(0, 2)
   const overviewHtml = item.overview_html?.trim() ?? ''
   const previewHtml = item.preview_html?.trim() ?? ''
+  const thumbUrl = item.image_url || extractPreviewImageUrl(previewHtml)
   const sourcesFolded = defaultSourcesCollapsed
     ? !expandedClusters?.has(item.id)
     : foldedClusters.has(item.id)
@@ -407,7 +431,14 @@ export function StoryCard({
   const standaloneOpen = openArticles.has(item.id)
   const standaloneArticle = articlesById[item.id] ?? item.articles[0]
   const standaloneBrief =
-    item.snippet?.trim() || articleExcerpt(standaloneArticle ?? item)
+    cleanExcerptText(item.snippet ?? '') ||
+    articleExcerpt(standaloneArticle ?? item)
+  const mobileExcerpt = articleExcerpt({
+    snippet: item.snippet,
+    content_text: standaloneArticle?.content_text,
+    extracted_text: standaloneArticle?.extracted_text,
+    content_html: previewHtml || standaloneArticle?.content_html,
+  })
   const previewHasImage = /<img\b/i.test(previewHtml)
   const surfaceBg = item.is_read ? 'bg-surface-read' : 'bg-canvas'
   const coverageKey = `${item.kind}:${item.id}`
@@ -432,7 +463,7 @@ export function StoryCard({
       aria-selected={topFocused}
       style={{ scrollMarginTop: 68, touchAction: 'pan-y' }}
       {...swipeHandlers}
-      className={`border-l-2 transition-colors duration-150 ${surfaceBg} ${
+      className={`border-l-0 transition-colors duration-150 md:border-l-2 ${surfaceBg} ${
         topFocused ? 'border-l-cobalt' : 'border-l-transparent'
       }`}
     >
@@ -449,7 +480,7 @@ export function StoryCard({
         {/* Calm single-line typographic metadata bar */}
         <div
           data-card-meta="true"
-          className="flex min-w-0 items-center gap-x-2 text-[13px] text-muted"
+          className="flex min-w-0 items-center gap-x-2 text-[12px] text-muted sm:text-[13px]"
         >
           <div className="flex min-w-0 flex-1 items-center gap-x-2 overflow-hidden">
             <span aria-hidden="true" className={unreadDotClass(item.is_read)} />
@@ -499,116 +530,61 @@ export function StoryCard({
 
         {/* Editorial serif headline */}
         <h2
-          className={`mt-2 font-serif leading-[1.24] tracking-[-0.02em] ${
-            item.kind === 'cluster'
-              ? 'text-[22px] sm:text-[23px]'
-              : 'text-[20px] sm:text-[21px]'
-          } ${item.is_read ? 'font-normal text-muted' : 'font-medium text-ink'}`}
+          className={`mt-1 font-serif leading-[1.2] tracking-[-0.02em] text-[18px] sm:mt-1.5 sm:text-[21px] ${
+            item.is_read ? 'font-normal text-muted' : 'font-medium text-ink'
+          }`}
         >
           <button
             type="button"
-            onClick={focusCard}
+            onClick={() => {
+              focusCard()
+              if (compactViewport && item.kind === 'article')
+                onToggleStandalone(item.id)
+            }}
             className="max-w-full text-left focus:outline-none focus-visible:underline focus-visible:decoration-cobalt focus-visible:underline-offset-4"
           >
             {item.headline}
           </button>
         </h2>
 
-        {item.kind === 'cluster' ? (
-          <>
-            <div className="mt-3.5 flow-root">
-              <SummaryThumbnail src={item.image_url} muted={item.is_read} />
-              {overviewHtml ? (
-                <>
-                  <div
-                    className={`edition-prose edition-summary ${
-                      overviewExpanded ? '' : 'line-clamp-5 md:line-clamp-none'
-                    }`}
-                    dangerouslySetInnerHTML={{ __html: sanitizeHtml(overviewHtml) }}
-                  />
-                  {!overviewExpanded ? (
-                    <button
-                      type="button"
-                      onClick={() => setOverviewExpanded(true)}
-                      className="mt-2 -ml-2 inline-flex min-h-[44px] items-center px-2 text-[13px] font-medium text-cobalt hover:text-cobalt-hover sm:ml-0 sm:min-h-0 sm:px-0 md:hidden"
-                    >
-                      Show full overview
-                    </button>
-                  ) : null}
-                </>
-              ) : (
-                <p className="text-sm italic text-subtle">
-                  Generating overview...
-                </p>
-              )}
-            </div>
+        {compactViewport && standaloneOpen && item.kind === 'article' ? (
+          <button
+            type="button"
+            aria-label="Collapse article"
+            onClick={() => onToggleStandalone(item.id)}
+            className="edition-collapse-btn mt-2"
+          >
+            Collapse
+          </button>
+        ) : null}
 
-            {sourceCount > 0 ? (
-              sourcesFolded ? (
-                <button
-                  type="button"
-                  aria-expanded={false}
-                  onClick={() => onToggleSubArticles(item.id)}
-                  className="mt-4 inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-border bg-canvas px-3.5 py-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface hover:text-ink sm:min-h-[34px] sm:px-3 sm:py-1.5"
-                >
-                  <IconChevron open={false} className="h-3.5 w-3.5 text-subtle" />
-                  {`${sourceCount} ${sourceCount === 1 ? 'source' : 'sources'}`}
-                </button>
-              ) : (
-                <section
-                  aria-label={`Sources for ${item.headline}`}
-                  className="mt-5 border-t border-border-subtle pt-3.5"
-                >
-                  <div className="mb-2 flex items-center justify-between">
-                    <button
-                      type="button"
-                      aria-expanded={true}
-                      onClick={() => onToggleSubArticles(item.id)}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 px-2.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:text-ink sm:min-h-[32px] sm:px-2"
-                    >
-                      <IconChevron open={true} className="h-3.5 w-3.5 text-subtle" />
-                      <span>{`Sources (${sourceCount})`}</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="Collapse sources"
-                      title="Collapse sources (←)"
-                      onClick={() => onToggleSubArticles(item.id)}
-                      className="inline-flex min-h-[44px] items-center rounded px-2.5 text-[13px] text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink sm:min-h-[32px] sm:px-2"
-                    >
-                      Hide
-                    </button>
-                  </div>
-                  <ol className="space-y-1 border-l border-border pl-4">
-                    {item.articles.map((article, subIndex) => (
-                      <SubArticleRow
-                        key={article.id}
-                        article={article}
-                        itemIndex={index}
-                        subIndex={subIndex}
-                        focused={
-                          focus.itemIndex === index && focus.subIndex === subIndex
-                        }
-                        open={openSubArticles.has(article.id)}
-                        loading={loadingArticleIds.has(article.id)}
-                        cached={articlesById[article.id]}
-                        onFocus={() =>
-                          onFocus({ itemIndex: index, subIndex })
-                        }
-                        onToggleOpen={() => onToggleSubArticle(article.id)}
-                        onToggleRead={(isRead) =>
-                          onArticleRead(article.id, isRead)
-                        }
-                        onToggleSave={(isSaved) =>
-                          onSave(article.id, isSaved)
-                        }
-                      />
-                    ))}
-                  </ol>
-                </section>
-              )
-            ) : null}
-          </>
+        {item.kind === 'cluster' ? (
+          <div className="mt-1.5 flow-root">
+            <SummaryThumbnail src={thumbUrl} muted={item.is_read} />
+            {overviewHtml ? (
+              <div
+                data-card-overview="true"
+                onClick={
+                  compactViewport
+                    ? (event) => {
+                        if ((event.target as HTMLElement).closest('a')) return
+                        setOverviewExpanded((expanded) => !expanded)
+                      }
+                    : undefined
+                }
+                className={`edition-prose edition-summary text-[13.5px] leading-[1.48] sm:text-[15px] ${
+                  overviewExpanded
+                    ? 'cursor-pointer md:cursor-auto'
+                    : 'line-clamp-5 cursor-pointer md:cursor-auto md:line-clamp-none'
+                }`}
+                dangerouslySetInnerHTML={{ __html: sanitizeHtml(overviewHtml) }}
+              />
+            ) : (
+              <p className="text-sm italic text-subtle">
+                Generating overview...
+              </p>
+            )}
+          </div>
         ) : standaloneOpen ? (
           standaloneArticle ? (
             <ExpandedArticle
@@ -624,51 +600,80 @@ export function StoryCard({
           ) : (
             <p className="mt-3 text-sm text-subtle">Loading article...</p>
           )
-        ) : previewHtml ? (
-          <div className="mt-3 flow-root">
-            {previewHasImage ? null : (
-              <SummaryThumbnail src={item.image_url} muted={item.is_read} />
-            )}
-            <div
-              className="edition-prose edition-summary"
-              dangerouslySetInnerHTML={{ __html: sanitizeHtml(previewHtml) }}
-            />
+        ) : compactViewport ? (
+          mobileExcerpt || thumbUrl ? (
             <button
               type="button"
-              onClick={() => onToggleStandalone(item.id)}
-              className={`mt-2.5 -ml-2 inline-flex min-h-[44px] items-center px-2 text-[13px] font-medium transition-colors duration-150 sm:ml-0 sm:min-h-0 sm:px-0 ${
-                item.is_read
-                  ? 'text-muted hover:text-ink'
-                  : 'text-cobalt hover:text-cobalt-hover'
-              }`}
+              data-card-mobile-preview="true"
+              aria-label="Open story"
+              onClick={() => {
+                focusCard()
+                onToggleStandalone(item.id)
+              }}
+              className="mt-1.5 flow-root w-full cursor-pointer text-left md:hidden"
             >
-              Full article →
+              <SummaryThumbnail src={thumbUrl} muted={item.is_read} />
+              {mobileExcerpt ? (
+                <span
+                  data-card-excerpt="true"
+                  className={`line-clamp-5 max-w-[65ch] text-[13.5px] leading-[1.46] ${
+                    item.is_read ? 'text-subtle' : 'text-prose/85'
+                  }`}
+                >
+                  {mobileExcerpt}
+                </span>
+              ) : null}
             </button>
-          </div>
+          ) : null
         ) : (
-          <div className="mt-2.5 flow-root">
-            <SummaryThumbnail src={item.image_url} muted={item.is_read} />
-            {standaloneBrief ? (
-              <p
-                data-card-excerpt="true"
-                className={`line-clamp-3 max-w-[65ch] text-[15px] leading-[1.64] sm:text-[14.5px] ${
-                  item.is_read ? 'text-subtle' : 'text-muted'
-                }`}
-              >
-                {standaloneBrief}
-              </p>
-            ) : null}
-            <button
-              type="button"
-              onClick={() => onToggleStandalone(item.id)}
-              className={`mt-2.5 -ml-2 inline-flex min-h-[44px] items-center px-2 text-[13px] font-medium transition-colors duration-150 sm:ml-0 sm:min-h-0 sm:px-0 ${
-                item.is_read
-                  ? 'text-muted hover:text-ink'
-                  : 'text-cobalt hover:text-cobalt-hover'
-              }`}
-            >
-              Read full post →
-            </button>
+          <div className="hidden md:block">
+            {previewHtml ? (
+              <div className="mt-3 flow-root">
+                {previewHasImage ? null : (
+                  <SummaryThumbnail src={thumbUrl} muted={item.is_read} />
+                )}
+                <div
+                  className="edition-prose edition-summary"
+                  dangerouslySetInnerHTML={{ __html: sanitizeHtml(previewHtml) }}
+                />
+                <button
+                  type="button"
+                  onClick={() => onToggleStandalone(item.id)}
+                  className={`mt-2.5 -ml-2 inline-flex min-h-[44px] items-center px-2 text-[13px] font-medium transition-colors duration-150 sm:ml-0 sm:min-h-0 sm:px-0 ${
+                    item.is_read
+                      ? 'text-muted hover:text-ink'
+                      : 'text-cobalt hover:text-cobalt-hover'
+                  }`}
+                >
+                  Full article →
+                </button>
+              </div>
+            ) : (
+              <div className="mt-2.5 flow-root">
+                <SummaryThumbnail src={thumbUrl} muted={item.is_read} />
+                {standaloneBrief ? (
+                  <p
+                    data-card-excerpt="true"
+                    className={`line-clamp-3 max-w-[65ch] text-[15px] leading-[1.64] sm:text-[14.5px] ${
+                      item.is_read ? 'text-subtle' : 'text-muted'
+                    }`}
+                  >
+                    {standaloneBrief}
+                  </p>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => onToggleStandalone(item.id)}
+                  className={`mt-2.5 -ml-2 inline-flex min-h-[44px] items-center px-2 text-[13px] font-medium transition-colors duration-150 sm:ml-0 sm:min-h-0 sm:px-0 ${
+                    item.is_read
+                      ? 'text-muted hover:text-ink'
+                      : 'text-cobalt hover:text-cobalt-hover'
+                  }`}
+                >
+                  Read full post →
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -677,7 +682,7 @@ export function StoryCard({
           aria-label={
             item.kind === 'cluster' ? 'Cluster actions' : 'Article actions'
           }
-          className="mt-4 flex flex-wrap items-center gap-2 border-t border-border-subtle pt-3"
+          className="edition-action-strip mt-2.5 flex flex-nowrap items-center sm:mt-3.5"
         >
           <button
             type="button"
@@ -687,7 +692,9 @@ export function StoryCard({
                 ? item.is_read
                   ? 'Mark cluster unread'
                   : 'Mark cluster read'
-                : undefined
+                : item.is_read
+                  ? 'Mark unread'
+                  : 'Mark read'
             }
             title={
               item.kind === 'cluster'
@@ -703,156 +710,231 @@ export function StoryCard({
                 ? onClusterRead(item, !item.is_read)
                 : onArticleRead(item.id, !item.is_read)
             }
-            className={`${pillBaseClass} ${
-              item.is_read
-                ? 'border-cobalt/25 bg-cobalt-soft text-cobalt hover:bg-cobalt-soft/70'
-                : 'border-border bg-canvas text-prose hover:bg-surface-hover hover:text-ink'
+            className={`${actionButtonClass} ${
+              item.is_read ? 'edition-action-btn-active-blue' : ''
             }`}
           >
-            <IconCheck className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-            <span>{item.is_read ? 'Read' : 'Mark read'}</span>
+            <IconCheck className="h-3.5 w-3.5 shrink-0" />
+            <span className="sm:hidden">Read</span>
+            <span className="hidden sm:inline">
+              {item.is_read ? 'Read' : 'Mark read'}
+            </span>
           </button>
 
-          {item.kind === 'article' ? (
+          {item.kind === 'article' || item.articles.length > 0 ? (
             <button
               type="button"
-              aria-pressed={item.is_saved}
-              title={item.is_saved ? 'Unsave' : 'Save'}
-              onClick={() => onSave(item.id, !item.is_saved)}
-              className={`${pillBaseClass} ${
-                item.is_saved
-                  ? 'border-amber-save/30 bg-amber-save/5 text-amber-save hover:bg-amber-save/10'
-                  : pillQuietClass
+              aria-pressed={isItemSaved}
+              aria-label={isItemSaved ? 'Unsave' : 'Save'}
+              title={isItemSaved ? 'Unsave' : 'Save'}
+              onClick={() => {
+                if (item.kind === 'cluster') {
+                  if (savedMemberIds.length > 0) {
+                    for (const id of savedMemberIds) onSave(id, false)
+                  } else if (item.articles[0]) {
+                    onSave(item.articles[0].id, true)
+                  }
+                } else {
+                  onSave(item.id, !isItemSaved)
+                }
+              }}
+              className={`${actionButtonClass} ${
+                isItemSaved ? 'edition-action-btn-active-amber' : ''
               }`}
             >
               <IconBookmark
-                filled={item.is_saved}
-                className="h-4 w-4 sm:h-3.5 sm:w-3.5"
+                filled={isItemSaved}
+                className="h-3.5 w-3.5 shrink-0"
               />
-              <span>{item.is_saved ? 'Saved' : 'Save'}</span>
+              <span>{isItemSaved ? 'Saved' : 'Save'}</span>
+            </button>
+          ) : null}
+
+          {item.kind === 'cluster' && sourceCount > 0 ? (
+            <button
+              type="button"
+              aria-expanded={!sourcesFolded}
+              onClick={() => onToggleSubArticles(item.id)}
+              className={`${actionButtonClass} ${
+                !sourcesFolded ? 'edition-action-btn-active-blue' : ''
+              }`}
+            >
+              <IconLibrary className="h-3.5 w-3.5 shrink-0" />
+              <span>{`${sourceCount} ${
+                sourceCount === 1 ? 'src' : 'sources'
+              }`}</span>
             </button>
           ) : null}
 
           <button
             type="button"
+            aria-label="Previous coverage"
             aria-expanded={coverageOpen}
             aria-controls={coveragePanelId}
             onClick={toggleCoverage}
-            className={`${pillBaseClass} ${
-              coverageOpen
-                ? 'border-border bg-surface text-ink hover:bg-surface-hover'
-                : pillQuietClass
+            className={`${actionButtonClass} ${
+              coverageOpen ? 'edition-action-btn-active-blue' : ''
             }`}
           >
-            <IconHistory className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-            <span>Previous coverage</span>
-            <IconChevron open={coverageOpen} className="h-3 w-3" />
+            <IconHistory className="h-3.5 w-3.5 shrink-0" />
+            <span className="sm:hidden">Earlier</span>
+            <span className="hidden sm:inline">Previous coverage</span>
           </button>
 
-          <div className="ml-auto flex items-center gap-1.5">
-            <div className="hidden items-center gap-1.5 sm:flex">
-              <button
-                type="button"
-                aria-label="More like this"
-                title="More like this"
-                aria-pressed={item.feedback_value === 1}
-                onClick={() =>
-                  onFeedback(
-                    item.kind,
-                    item.id,
-                    item.feedback_value === 1 ? 0 : 1,
-                  )
-                }
-                className={`${tuneButtonClass} ${
-                  item.feedback_value === 1
-                    ? 'bg-cobalt-soft text-cobalt hover:bg-cobalt-soft'
-                    : tuneButtonQuietClass
-                }`}
-              >
-                <IconThumbUp />
-                <span>More</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Less like this"
-                title="Less like this"
-                aria-pressed={item.feedback_value === -1}
-                onClick={() =>
-                  onFeedback(
-                    item.kind,
-                    item.id,
-                    item.feedback_value === -1 ? 0 : -1,
-                  )
-                }
-                className={`${tuneButtonClass} ${
-                  item.feedback_value === -1
-                    ? 'bg-red-50 text-crimson hover:bg-red-50'
-                    : tuneButtonQuietClass
-                }`}
-              >
-                <IconThumbDown />
-                <span>Less</span>
-              </button>
-            </div>
+          <button
+            type="button"
+            aria-label="Tune relevance"
+            aria-expanded={tuneOpen}
+            onClick={() => setTuneOpen((open) => !open)}
+            className={`${actionButtonClass} sm:hidden`}
+          >
+            <IconSliders className="h-3.5 w-3.5 shrink-0" />
+            <span>Tune</span>
+          </button>
+
+          <div className="ml-auto hidden items-center gap-1.5 sm:flex">
             <button
               type="button"
-              aria-label="Tune relevance"
-              aria-expanded={tuneOpen}
-              onClick={() => setTuneOpen((open) => !open)}
-              className={`${pillBaseClass} ${pillQuietClass} sm:hidden`}
+              aria-label="More like this"
+              title="More like this"
+              aria-pressed={item.feedback_value === 1}
+              onClick={() =>
+                onFeedback(
+                  item.kind,
+                  item.id,
+                  item.feedback_value === 1 ? 0 : 1,
+                )
+              }
+              className={`${tuneButtonClass} ${
+                item.feedback_value === 1
+                  ? 'bg-cobalt-soft text-cobalt hover:bg-cobalt-soft'
+                  : tuneButtonQuietClass
+              }`}
             >
-              <IconSliders className="h-4 w-4" />
-              <span>Tune</span>
+              <IconThumbUp />
+              <span>More</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Less like this"
+              title="Less like this"
+              aria-pressed={item.feedback_value === -1}
+              onClick={() =>
+                onFeedback(
+                  item.kind,
+                  item.id,
+                  item.feedback_value === -1 ? 0 : -1,
+                )
+              }
+              className={`${tuneButtonClass} ${
+                item.feedback_value === -1
+                  ? 'bg-red-50 text-crimson hover:bg-red-50'
+                  : tuneButtonQuietClass
+              }`}
+            >
+              <IconThumbDown />
+              <span>Less</span>
             </button>
           </div>
+        </footer>
 
-          {tuneOpen ? (
-            <div className="flex w-full items-center gap-2 sm:hidden">
+        {tuneOpen ? (
+          <div className="mt-2 flex items-center gap-2 sm:hidden">
+            <button
+              type="button"
+              aria-label="More like this"
+              title="More like this"
+              aria-pressed={item.feedback_value === 1}
+              onClick={() =>
+                onFeedback(
+                  item.kind,
+                  item.id,
+                  item.feedback_value === 1 ? 0 : 1,
+                )
+              }
+              className={`${pillBaseClass} flex-1 justify-center ${
+                item.feedback_value === 1
+                  ? 'border-cobalt/25 bg-cobalt-soft text-cobalt hover:bg-cobalt-soft/70'
+                  : pillQuietClass
+              }`}
+            >
+              <IconThumbUp className="h-4 w-4" />
+              <span>More like this</span>
+            </button>
+            <button
+              type="button"
+              aria-label="Less like this"
+              title="Less like this"
+              aria-pressed={item.feedback_value === -1}
+              onClick={() =>
+                onFeedback(
+                  item.kind,
+                  item.id,
+                  item.feedback_value === -1 ? 0 : -1,
+                )
+              }
+              className={`${pillBaseClass} flex-1 justify-center ${
+                item.feedback_value === -1
+                  ? 'border-crimson/20 bg-red-50 text-crimson hover:bg-red-50'
+                  : pillQuietClass
+              }`}
+            >
+              <IconThumbDown className="h-4 w-4" />
+              <span>Less like this</span>
+            </button>
+          </div>
+        ) : null}
+
+        {item.kind === 'cluster' && sourceCount > 0 && !sourcesFolded ? (
+          <section
+            aria-label={`Sources for ${item.headline}`}
+            className="mt-4 border-t border-border-subtle pt-3.5"
+          >
+            <div className="mb-2 flex items-center justify-between">
               <button
                 type="button"
-                aria-label="More like this"
-                title="More like this"
-                aria-pressed={item.feedback_value === 1}
-                onClick={() =>
-                  onFeedback(
-                    item.kind,
-                    item.id,
-                    item.feedback_value === 1 ? 0 : 1,
-                  )
-                }
-                className={`${pillBaseClass} flex-1 justify-center ${
-                  item.feedback_value === 1
-                    ? 'border-cobalt/25 bg-cobalt-soft text-cobalt hover:bg-cobalt-soft/70'
-                    : pillQuietClass
-                }`}
+                aria-expanded={true}
+                onClick={() => onToggleSubArticles(item.id)}
+                className="inline-flex min-h-[44px] items-center gap-1.5 px-2.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:text-ink sm:min-h-[32px] sm:px-2"
               >
-                <IconThumbUp className="h-4 w-4" />
-                <span>More like this</span>
+                <IconChevron open={true} className="h-3.5 w-3.5 text-subtle" />
+                <span>{`Sources (${sourceCount})`}</span>
               </button>
               <button
                 type="button"
-                aria-label="Less like this"
-                title="Less like this"
-                aria-pressed={item.feedback_value === -1}
-                onClick={() =>
-                  onFeedback(
-                    item.kind,
-                    item.id,
-                    item.feedback_value === -1 ? 0 : -1,
-                  )
-                }
-                className={`${pillBaseClass} flex-1 justify-center ${
-                  item.feedback_value === -1
-                    ? 'border-crimson/20 bg-red-50 text-crimson hover:bg-red-50'
-                    : pillQuietClass
-                }`}
+                aria-label="Collapse sources"
+                title="Collapse sources (←)"
+                onClick={() => onToggleSubArticles(item.id)}
+                className="inline-flex min-h-[44px] items-center rounded px-2.5 text-[13px] text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink sm:min-h-[32px] sm:px-2"
               >
-                <IconThumbDown className="h-4 w-4" />
-                <span>Less like this</span>
+                Hide
               </button>
             </div>
-          ) : null}
-        </footer>
+            <ol className="space-y-1 border-l border-border pl-4">
+              {item.articles.map((article, subIndex) => (
+                <SubArticleRow
+                  key={article.id}
+                  article={article}
+                  itemIndex={index}
+                  subIndex={subIndex}
+                  focused={
+                    focus.itemIndex === index && focus.subIndex === subIndex
+                  }
+                  open={openSubArticles.has(article.id)}
+                  loading={loadingArticleIds.has(article.id)}
+                  cached={articlesById[article.id]}
+                  onFocus={() => onFocus({ itemIndex: index, subIndex })}
+                  onToggleOpen={() => onToggleSubArticle(article.id)}
+                  onToggleRead={(isRead) =>
+                    onArticleRead(article.id, isRead)
+                  }
+                  onToggleSave={(isSaved) => onSave(article.id, isSaved)}
+                />
+              ))}
+            </ol>
+          </section>
+        ) : null}
+
         {coverageOpen ? (
           <div id={coveragePanelId}>
             <PreviousCoveragePanel

@@ -122,3 +122,133 @@ describe('iPhone Duo Safari CSS architecture', () => {
     )
   })
 })
+
+describe('iOS 27 Liquid Glass styling', () => {
+  it('defines the frosted single-row header bar surface', () => {
+    expect(stylesCss).toContain('.edition-glass-bar {')
+    expect(stylesCss).toContain(
+      'linear-gradient(155deg, rgba(247, 250, 253, 0.92), rgba(235, 243, 248, 0.88))',
+    )
+    expect(stylesCss).toContain(
+      '-webkit-backdrop-filter: blur(22px) saturate(180%)',
+    )
+    expect(stylesCss).toContain('backdrop-filter: blur(22px) saturate(180%)')
+    expect(stylesCss).toContain(
+      'border-bottom: 0.5px solid rgba(138, 165, 184, 0.34)',
+    )
+  })
+
+  it('defines the 34px glass orb with press feedback inside a 44px hit box', () => {
+    expect(stylesCss).toMatch(
+      /\.edition-glass-orb\s*\{[\s\S]*?width:\s*34px;[\s\S]*?height:\s*34px;/,
+    )
+    expect(stylesCss).toContain(
+      'linear-gradient(145deg, rgba(255, 255, 255, 0.92), rgba(226, 239, 247, 0.72))',
+    )
+    expect(stylesCss).toContain(
+      'inset 0 -1px 1px rgba(127, 154, 173, 0.25)',
+    )
+    expect(stylesCss).toContain(
+      '-webkit-backdrop-filter: blur(16px) saturate(150%)',
+    )
+    expect(stylesCss).toMatch(
+      /button:active \.edition-glass-orb\s*\{[\s\S]*?transform:\s*scale\(0\.95\)/,
+    )
+  })
+
+  it('defines the native segmented control with a recessed track and floating pill', () => {
+    expect(stylesCss).toContain('.edition-glass-segment {')
+    expect(stylesCss).toContain('background: rgba(184, 206, 220, 0.36)')
+    expect(stylesCss).toContain(
+      'box-shadow: inset 0 1px 2px rgba(68, 100, 121, 0.14)',
+    )
+    expect(stylesCss).toContain('.edition-glass-segment-btn {')
+    expect(stylesCss).toMatch(
+      /\.edition-glass-segment-btn\s*\{[\s\S]*?min-height:\s*44px;/,
+    )
+    expect(stylesCss).toContain(
+      '.edition-glass-segment-btn[aria-pressed="true"]::before',
+    )
+    expect(stylesCss).toContain('linear-gradient(#ffffff, #f3f8fa)')
+  })
+
+  it('keeps the All and Unread segments lean enough for the Photography title', () => {
+    expect(stylesCss).toMatch(
+      /\.edition-glass-segment-btn\s*\{[\s\S]*?min-width:\s*40px;[\s\S]*?padding:\s*0 10px;/,
+    )
+    expect(stylesCss).toMatch(
+      /\.edition-glass-segment-btn \+ \.edition-glass-segment-btn\s*\{\s*min-width:\s*54px;\s*\}/,
+    )
+  })
+
+  it('reserves the Duo gutter inside the leaner mobile header row', () => {
+    expect(stylesCss).toMatch(
+      /\.edition-reader-shell\[data-duo-gutter="right"\] \.edition-mobile-header-row\s*\{\s*padding-right:\s*calc\(0\.5rem \+ max\(68px, var\(--safe-right\)\)\);/,
+    )
+  })
+
+  it('compacts segmented controls inside the 40px short-landscape header', () => {
+    expect(stylesCss).toMatch(
+      /@media\s*\(max-height:\s*460px\)[^{]*\{[\s\S]*?\.edition-glass-segment,\s*\.edition-glass-segment-btn\s*\{\s*min-height:\s*36px;\s*\}/,
+    )
+  })
+
+  it('defines the floating glass popover for stream options', () => {
+    expect(stylesCss).toContain('.edition-glass-popover {')
+    expect(stylesCss).toContain(
+      'border: 0.5px solid rgba(154, 180, 198, 0.45)',
+    )
+    expect(stylesCss).toContain(
+      'box-shadow: inset 0 1px 1px #ffffff, 0 12px 32px rgba(18, 46, 64, 0.16), 0 2px 6px rgba(18, 46, 64, 0.08)',
+    )
+    expect(stylesCss).toContain(
+      'backdrop-filter: blur(24px) saturate(180%)',
+    )
+  })
+
+  it('defines the 32px visual action track with full 44px button hit targets', () => {
+    expect(stylesCss).toContain('.edition-action-strip {')
+    expect(stylesCss).toMatch(
+      /\.edition-action-strip::before\s*\{[\s\S]*?inset:\s*6px 0;[\s\S]*?border-radius:\s*13px;/,
+    )
+    expect(stylesCss).toContain(
+      'linear-gradient(100deg, #ecf3f7, #f3f7fa 60%, #eaf1f6)',
+    )
+    expect(stylesCss).toMatch(
+      /\.edition-action-btn\s*\{[\s\S]*?gap:\s*3px;[\s\S]*?min-width:\s*44px;[\s\S]*?min-height:\s*44px;[\s\S]*?padding:\s*0 4px;[\s\S]*?font-size:\s*11\.5px;/,
+    )
+    expect(stylesCss).toContain('.edition-action-btn-active-blue::before')
+    expect(stylesCss).toContain(
+      'rgba(205, 229, 245, 0.85)',
+    )
+    expect(stylesCss).toContain('.edition-action-btn-active-amber::before')
+    expect(stylesCss).toContain('rgba(254, 232, 198, 0.88)')
+    expect(stylesCss).toMatch(
+      /@media \(min-width: 640px\)[\s\S]*?\.edition-action-strip\s*\{\s*gap:\s*4px;\s*min-height:\s*38px;\s*\}[\s\S]*?\.edition-action-btn\s*\{[\s\S]*?flex:\s*0 0 auto;[\s\S]*?padding:\s*0 10px;[\s\S]*?gap:\s*6px;[\s\S]*?font-size:\s*13px;[\s\S]*?min-height:\s*34px;/,
+    )
+  })
+
+  it('defines a 44px glass collapse control for expanded mobile articles', () => {
+    expect(stylesCss).toMatch(
+      /\.edition-collapse-btn\s*\{[\s\S]*?min-height:\s*44px;/,
+    )
+  })
+
+  it('defines the beveled Duo gutter dock with a luminous active bubble', () => {
+    expect(stylesCss).toContain('.edition-duo-dock {')
+    expect(stylesCss).toMatch(
+      /\.edition-duo-dock\s*\{[\s\S]*?width:\s*64px;[\s\S]*?padding:\s*5px 3px;[\s\S]*?border-radius:\s*31px;/,
+    )
+    expect(stylesCss).toContain(
+      'border: 0.75px solid rgba(255, 255, 255, 0.85)',
+    )
+    expect(stylesCss).toContain('blur(22px) saturate(185%)')
+    expect(stylesCss).toMatch(
+      /\.edition-duo-dock-btn\s*\{[\s\S]*?min-height:\s*49px;[\s\S]*?border-radius:\s*24px;[\s\S]*?color:\s*#385467;/,
+    )
+    expect(stylesCss).toContain('.edition-duo-dock-btn[data-active="true"]')
+    expect(stylesCss).toContain(
+      'background: linear-gradient(155deg, #f9ffff, #cae3f0 70%, #b9d8e9)',
+    )
+  })
+})

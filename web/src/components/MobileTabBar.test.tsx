@@ -49,6 +49,7 @@ describe('MobileTabBar', () => {
 
     const tabBar = screen.getByTestId('mobile-tab-bar')
     expect(within(tabBar).getAllByRole('button')).toHaveLength(4)
+    expect(tabBar).toHaveClass('edition-glass-bar')
 
     const edition = within(tabBar).getByRole('button', { name: 'Edition' })
     expect(edition).toHaveAttribute('aria-current', 'page')
@@ -136,5 +137,20 @@ describe('MobileTabBar', () => {
       within(tabBar).getByRole('button', { name: 'Search' }),
     ).toHaveAttribute('aria-pressed', 'false')
     expect(screen.queryByTestId('mobile-unread-dot')).not.toBeInTheDocument()
+  })
+
+  it('marks the active gutter tab with data-active inside the Liquid Glass dock', () => {
+    renderTabBar({ activeScope: 'all', placement: 'gutter-right' })
+
+    const tabBar = screen.getByTestId('mobile-tab-bar')
+    expect(tabBar.querySelector('.edition-duo-dock')).not.toBeNull()
+
+    const unread = within(tabBar).getByRole('button', { name: 'Unread' })
+    expect(unread).toHaveClass('edition-duo-dock-btn')
+    expect(unread).toHaveAttribute('data-active', 'true')
+
+    const edition = within(tabBar).getByRole('button', { name: 'Edition' })
+    expect(edition).toHaveClass('edition-duo-dock-btn')
+    expect(edition).not.toHaveAttribute('data-active')
   })
 })

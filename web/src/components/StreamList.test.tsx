@@ -130,8 +130,25 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
+
+function installCompactViewport(): void {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: query === '(max-width: 767px)',
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
+}
 
 describe('StreamList', () => {
   it('TestClusterExpandsOverviewAndNestedThreeLineBriefs', () => {
@@ -209,7 +226,12 @@ describe('StreamList', () => {
     expect(onSelect).toHaveBeenCalledWith({ itemIndex: 0, subIndex: 0 })
     expect(onToggleSubArticle).toHaveBeenCalledWith(201)
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'Save' })[0])
+    const subArticleRow = screen
+      .getByRole('button', { name: /Techmeme report/ })
+      .closest('li') as HTMLElement
+    fireEvent.click(
+      within(subArticleRow).getByRole('button', { name: 'Save' }),
+    )
     expect(onSave).toHaveBeenCalledWith(201, true)
     expect(onToggleSubArticle).toHaveBeenCalledTimes(1)
 
@@ -490,7 +512,11 @@ describe('StreamList', () => {
     const card = document.querySelector<HTMLElement>('[data-focus-key="item-0"]')
     expect(card).not.toBeNull()
     expect(card).toHaveAttribute('aria-selected', 'true')
-    expect(card).toHaveClass('border-l-2', 'border-l-cobalt')
+    expect(card).toHaveClass(
+      'border-l-0',
+      'md:border-l-2',
+      'border-l-cobalt',
+    )
     expect(
       document.querySelector('[data-focus-key="sub-0-0"]'),
     ).toHaveAttribute('aria-selected', 'false')
@@ -541,8 +567,8 @@ describe('StreamList', () => {
 
     const clusterActions = screen.getByRole('group', { name: 'Cluster actions' })
     expect(
-      within(clusterActions).queryByRole('button', { name: 'Save' }),
-    ).not.toBeInTheDocument()
+      within(clusterActions).getByRole('button', { name: 'Save' }),
+    ).toBeInTheDocument()
     expect(onSelect).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByText('Big story'))
@@ -601,14 +627,38 @@ describe('StreamList', () => {
   })
 
   it('TestOverviewClampToggle', () => {
+    installCompactViewport()
     const cluster = makeCluster()
     render(<StreamList {...baseProps([cluster])} />)
 
     const body = screen.getByText('Overview briefing text').parentElement
     expect(body).toHaveClass('line-clamp-5')
+    expect(
+      screen.queryByRole('button', { name: 'Show full overview' }),
+    ).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show full overview' }))
+    fireEvent.click(body as HTMLElement)
     expect(body).not.toHaveClass('line-clamp-5')
+
+    fireEvent.click(body as HTMLElement)
+    expect(body).toHaveClass('line-clamp-5')
+  })
+
+  it('TestOverviewDoesNotWrapLinksInRoleButtonOrSwallowLinkClicks', () => {
+    installCompactViewport()
+    const cluster = makeCluster({
+      overview_html:
+        '<p>Coverage by <a href="https://example.com/a">Techmeme</a> continues.</p>',
+    })
+    render(<StreamList {...baseProps([cluster])} />)
+
+    const link = screen.getByRole('link', { name: 'Techmeme' })
+    const overview = link.closest('[data-card-overview="true"]') as HTMLElement
+    expect(overview).not.toHaveAttribute('role', 'button')
+    expect(overview).toHaveClass('line-clamp-5')
+
+    fireEvent.click(link)
+    expect(overview).toHaveClass('line-clamp-5')
   })
 
   it('TestSwipeHandlersAndOffsetApplyToActiveCard', () => {
@@ -842,11 +892,13 @@ describe('StreamList', () => {
       <StreamList {...baseProps([readItem], { onArticleRead, onSave })} />,
     )
 
-    const readStateButton = screen.getByRole('button', { name: 'Read' })
+    const readStateButton = screen.getByRole('button', {
+      name: 'Mark unread',
+    })
     expect(readStateButton).toHaveTextContent('Read')
     expect(readStateButton).toHaveAttribute('aria-pressed', 'true')
 
-    const savedButton = screen.getByRole('button', { name: 'Saved' })
+    const savedButton = screen.getByRole('button', { name: 'Unsave' })
     expect(savedButton).toHaveTextContent('Saved')
     expect(savedButton).toHaveAttribute('aria-pressed', 'true')
 
@@ -854,6 +906,207 @@ describe('StreamList', () => {
     expect(onArticleRead).toHaveBeenCalledWith(101, false)
     fireEvent.click(savedButton)
     expect(onSave).toHaveBeenCalledWith(101, false)
+  })
+
+  it('TestMobileStandalonePreviewStripsReadMoreAndShowsThumbnail', () => {
+    installCompactViewport()
+    const item = makeItem({
+      id: 42,
+      headline: 'Compact standalone',
+      preview_html:
+        '<p><img src="https://example.com/tracking.gif" width="1" height="1" />' +
+        '<img src="https://example.com/photo.jpg" alt="" width="640" />' +
+        'Body copy for the compact card. [Read More]</p>',
+      articles: [],
+    })
+    const onToggleStandalone = vi.fn()
+    const onSelect = vi.fn()
+    const { container } = render(
+      <StreamList {...baseProps([item], { onToggleStandalone, onSelect })} />,
+    )
+
+    const preview = container.querySelector<HTMLElement>(
+      '[data-card-mobile-preview]',
+    )
+    expect(preview).not.toBeNull()
+    expect(preview).toHaveAttribute('aria-label', 'Open story')
+
+    const thumbnail = preview?.querySelector('img[data-summary-thumbnail]')
+    expect(thumbnail).toHaveAttribute(
+      'src',
+      'https://example.com/photo.jpg',
+    )
+
+    const excerpt = preview?.querySelector<HTMLElement>(
+      '[data-card-excerpt]',
+    )
+    expect(excerpt).toHaveTextContent('Body copy for the compact card.')
+    expect(excerpt).not.toHaveTextContent(/Read More/i)
+    expect(excerpt).toHaveClass('line-clamp-5', 'text-[13.5px]')
+
+    expect(
+      screen.queryByRole('button', { name: /Full article/ }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /Read full post/ }),
+    ).not.toBeInTheDocument()
+
+    fireEvent.click(preview as HTMLElement)
+    expect(onSelect).toHaveBeenCalledWith({ itemIndex: 0, subIndex: null })
+    expect(onToggleStandalone).toHaveBeenCalledWith(42)
+  })
+
+  it('TestMobileHeadlineTapOpensTextlessImageLessStandaloneArticle', () => {
+    installCompactViewport()
+    const item = makeItem({
+      id: 77,
+      headline: 'Bare standalone',
+      snippet: undefined,
+      preview_html: undefined,
+      articles: [],
+    })
+    const onToggleStandalone = vi.fn()
+
+    render(<StreamList {...baseProps([item], { onToggleStandalone })} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bare standalone' }))
+    expect(onToggleStandalone).toHaveBeenCalledWith(77)
+  })
+
+  it('TestMobileExpandedStandaloneRendersTapCollapseButton', () => {
+    installCompactViewport()
+    const item = makeItem({ id: 79, headline: 'Open article' })
+    const article = makeArticle({
+      id: 79,
+      title: 'Open article',
+      content_html: '<p>Expanded body</p>',
+      extracted_html: '<p>Expanded body</p>',
+      extraction_status: 'ok',
+    })
+    const onToggleStandalone = vi.fn()
+
+    render(
+      <StreamList
+        {...baseProps([item], {
+          openArticles: new Set([79]),
+          articlesById: { 79: article },
+          onToggleStandalone,
+        })}
+      />,
+    )
+
+    const collapse = screen.getByRole('button', {
+      name: 'Collapse article',
+    })
+    expect(collapse).toHaveTextContent('Collapse')
+    expect(collapse).toHaveClass('edition-collapse-btn')
+
+    fireEvent.click(collapse)
+    expect(onToggleStandalone).toHaveBeenCalledWith(79)
+  })
+
+  it('TestMobileCardReclaimsSafeStreamPadding', () => {
+    const item = makeItem()
+    const { container } = render(<StreamList {...baseProps([item])} />)
+
+    const surface = container.querySelector<HTMLElement>(
+      '[data-swipe-surface]',
+    )
+    expect(surface).not.toBeNull()
+    expect(surface).toHaveClass('px-0')
+    expect(surface).not.toHaveClass('pl-3.5')
+    expect(surface).not.toHaveClass('pr-3')
+  })
+
+  it('TestDesktopBriefStripsReadMoreTokensFromSnippet', () => {
+    const item = makeItem({
+      id: 33,
+      headline: 'Brief cleanup',
+      snippet: 'Lead text [Read More]',
+    })
+
+    render(<StreamList {...baseProps([item])} />)
+
+    expect(screen.getByText('Lead text')).toBeInTheDocument()
+    expect(screen.queryByText(/Read More/i)).not.toBeInTheDocument()
+  })
+
+  it('TestClusterActionStripPutsAllControlsInOneFooterRow', () => {
+    const cluster = makeCluster()
+    const { container } = render(
+      <StreamList {...baseProps([cluster])} />,
+    )
+
+    const card = container.querySelector<HTMLElement>(
+      '[data-focus-key="item-0"]',
+    )
+    const footer = within(card as HTMLElement).getByRole('group', {
+      name: 'Cluster actions',
+    })
+    expect(footer).toHaveClass('edition-action-strip', 'flex-nowrap')
+    expect(footer).not.toHaveClass('flex-wrap')
+
+    const read = within(footer).getByRole('button', {
+      name: 'Mark cluster read',
+    })
+    expect(read).toHaveClass('edition-action-btn')
+    expect(read).toHaveAttribute('aria-pressed', 'false')
+
+    const save = within(footer).getByRole('button', { name: 'Save' })
+    expect(save).toHaveClass('edition-action-btn')
+
+    const sources = within(footer).getByRole('button', { name: /2 sources/ })
+    expect(sources).toHaveClass(
+      'edition-action-btn',
+      'edition-action-btn-active-blue',
+    )
+    expect(sources).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getAllByRole('button', { name: /2 sources/ }),
+    ).toHaveLength(1)
+
+    const earlier = within(footer).getByRole('button', {
+      name: 'Previous coverage',
+    })
+    expect(earlier).toHaveClass('edition-action-btn')
+    expect(earlier).toHaveAttribute('aria-expanded', 'false')
+
+    const tune = within(footer).getByRole('button', {
+      name: 'Tune relevance',
+    })
+    expect(tune).toHaveClass('edition-action-btn')
+    expect(tune).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('TestClusterSaveSavesLeadArticleAndUnsaveClearsSavedMembers', () => {
+    const onSave = vi.fn()
+    const cluster = makeCluster()
+    const { rerender } = render(
+      <StreamList {...baseProps([cluster], { onSave })} />,
+    )
+
+    fireEvent.click(
+      within(
+        screen.getByRole('group', { name: 'Cluster actions' }),
+      ).getByRole('button', { name: 'Save' }),
+    )
+    expect(onSave).toHaveBeenCalledWith(201, true)
+
+    const savedCluster = makeCluster({
+      articles: [
+        makeArticle({ id: 201, is_saved: true }),
+        makeArticle({ id: 202, is_saved: true }),
+      ],
+    })
+    rerender(<StreamList {...baseProps([savedCluster], { onSave })} />)
+
+    const unsave = within(
+      screen.getByRole('group', { name: 'Cluster actions' }),
+    ).getByRole('button', { name: 'Unsave' })
+    expect(unsave).toHaveTextContent('Saved')
+    fireEvent.click(unsave)
+    expect(onSave).toHaveBeenCalledWith(201, false)
+    expect(onSave).toHaveBeenCalledWith(202, false)
   })
 
   it('TestPreviousCoverageToggleLoadsAndExpandsInlinePanel', () => {

@@ -485,16 +485,18 @@ describe('App', () => {
     expect(topicCall?.searchParams.get('id')).toBe('7')
     expect(topicCall?.searchParams.get('filter')).toBe('all')
 
-    const streamBar = screen.getByTestId('mobile-stream-bar')
+    const headerRow = screen.getByTestId('mobile-header-row')
+    expect(headerRow).toHaveClass('min-h-[52px]')
+    expect(screen.queryByTestId('mobile-stream-bar')).not.toBeInTheDocument()
     expect(
-      within(streamBar).getByRole('button', { name: 'All' }),
+      within(headerRow).getByRole('button', { name: 'All' }),
     ).toHaveAttribute('aria-pressed', 'true')
     expect(
-      within(streamBar).getByRole('button', { name: 'Unread' }),
+      within(headerRow).getByRole('button', { name: 'Unread' }),
     ).toHaveAttribute('aria-pressed', 'false')
 
     const back = screen.getByTestId('mobile-back-to-edition')
-    expect(back).toHaveTextContent('← Edition')
+    expect(back).toHaveAttribute('aria-label', 'Back to Edition')
     fireEvent.click(back)
     expect(await screen.findByTestId('front-page')).toBeInTheDocument()
     expect(screen.queryByTestId('topic-pills')).not.toBeInTheDocument()
@@ -539,10 +541,13 @@ describe('App', () => {
 
     const chronological = screen.getByRole('button', { name: 'Chronological' })
     await waitFor(() => expect(chronological).toHaveAttribute('aria-pressed', 'true'))
-    expect(screen.getByRole('button', { name: 'Chrono' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    )
+    fireEvent.click(screen.getByTestId('mobile-stream-options'))
+    expect(
+      within(screen.getByTestId('mobile-stream-options-popover')).getByRole(
+        'button',
+        { name: 'Chronological' },
+      ),
+    ).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('TestClusterOverviewIsExpandedByDefaultWithThreeLineSourceBriefs', async () => {
@@ -1013,9 +1018,9 @@ describe('App', () => {
     const mobileSearch = screen.getByTestId('mobile-search-bar')
     expect(within(mobileSearch).getByLabelText('Search stories')).toBeInTheDocument()
 
-    // The visible All | Unread switch on the mobile stream bar shows read posts.
+    // The visible All | Unread switch in the single-row header shows read posts.
     fireEvent.click(
-      within(screen.getByTestId('mobile-stream-bar')).getByRole('button', {
+      within(screen.getByTestId('mobile-header-row')).getByRole('button', {
         name: 'All',
       }),
     )
@@ -1037,7 +1042,10 @@ describe('App', () => {
   it('TestFourEdgeSafeAreaLayoutClassesAreWiredAcrossMobileSurfaces', async () => {
     await renderFrontPageApp()
 
-    expect(screen.getByTestId('mobile-header-row')).toHaveClass('safe-px-4')
+    expect(screen.getByTestId('mobile-header-row')).toHaveClass(
+      'pl-2',
+      'pr-[calc(0.5rem+var(--safe-right))]',
+    )
     expect(screen.getByTestId('front-page')).toHaveClass('safe-px-stream')
     expect(screen.getByTestId('mobile-tab-bar')).toHaveClass('safe-px-2')
     expect(screen.getByTestId('sidebar')).toHaveClass('pl-[var(--safe-left)]')
@@ -1048,7 +1056,98 @@ describe('App', () => {
     expect(await screen.findByTestId('stream-list')).toHaveClass(
       'safe-px-stream',
     )
-    expect(screen.getByTestId('mobile-stream-bar')).toHaveClass('safe-px-4')
+    expect(
+      within(screen.getByTestId('mobile-header-row')).getByRole('button', {
+        name: 'All',
+      }),
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('mobile-stream-bar')).not.toBeInTheDocument()
+  })
+
+  it('TestMobileStreamOptionsGlassPopoverSwitchesSortAndMarksAllRead', async () => {
+    const fetchMock = await renderLoadedApp()
+
+    const headerRow = screen.getByTestId('mobile-header-row')
+    const optionsButton = within(headerRow).getByTestId('mobile-stream-options')
+    expect(optionsButton).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.click(optionsButton)
+    expect(optionsButton).toHaveAttribute('aria-expanded', 'true')
+    const popover = screen.getByTestId('mobile-stream-options-popover')
+    expect(popover).toHaveClass('edition-glass-popover')
+    expect(
+      within(popover).getByRole('button', { name: 'Ranked' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      within(popover).getByRole('button', { name: 'Chronological' }),
+    ).toHaveAttribute('aria-pressed', 'false')
+    expect(
+      within(popover).getByRole('button', { name: 'Read all' }),
+    ).toBeInTheDocument()
+
+    fireEvent.click(
+      within(popover).getByRole('button', { name: 'Chronological' }),
+    )
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId('mobile-stream-options-popover'),
+      ).not.toBeInTheDocument(),
+    )
+    await waitFor(() =>
+      expect(
+        streamCalls(fetchMock).some(([input]) =>
+          String(input).includes('sort=chrono'),
+        ),
+      ).toBe(true),
+    )
+
+    fireEvent.click(optionsButton)
+    fireEvent.click(
+      within(screen.getByTestId('mobile-stream-options-popover')).getByRole(
+        'button',
+        { name: 'Read all' },
+      ),
+    )
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(([input]) =>
+          String(input).startsWith('/api/stream/mark-all-read'),
+        ),
+      ).toBe(true),
+    )
+    expect(
+      screen.queryByTestId('mobile-stream-options-popover'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('TestMobileStreamOptionsClosesOnEscapeOutsideClickAndScopeChange', async () => {
+    await renderLoadedApp()
+
+    const headerRow = screen.getByTestId('mobile-header-row')
+    const optionsButton = within(headerRow).getByTestId('mobile-stream-options')
+
+    fireEvent.click(optionsButton)
+    expect(screen.getByTestId('mobile-stream-options-popover')).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(
+      screen.queryByTestId('mobile-stream-options-popover'),
+    ).not.toBeInTheDocument()
+
+    fireEvent.click(optionsButton)
+    expect(screen.getByTestId('mobile-stream-options-popover')).toBeInTheDocument()
+    fireEvent.pointerDown(document.body)
+    expect(
+      screen.queryByTestId('mobile-stream-options-popover'),
+    ).not.toBeInTheDocument()
+
+    fireEvent.click(optionsButton)
+    expect(screen.getByTestId('mobile-stream-options-popover')).toBeInTheDocument()
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByTestId('scope-saved'),
+    )
+    expect(
+      screen.queryByTestId('mobile-stream-options-popover'),
+    ).not.toBeInTheDocument()
   })
 
   it('TestSwipeLeftSavesThePostWithoutMutingIt', async () => {

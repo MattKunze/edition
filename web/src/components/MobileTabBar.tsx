@@ -24,14 +24,12 @@ export interface MobileTabBarProps {
 
 function tabClass(active: boolean): string {
   return `edition-mobile-tab flex min-h-[48px] flex-1 flex-col items-center justify-center gap-0.5 rounded-lg py-1 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-cobalt ${
-    active ? 'text-cobalt' : 'text-muted hover:text-ink'
+    active ? 'edition-mobile-tab-active' : 'text-muted hover:text-ink'
   }`
 }
 
-function gutterTabClass(active: boolean): string {
-  return `flex min-h-[48px] w-full flex-col items-center justify-center gap-0.5 rounded-xl py-1 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-cobalt ${
-    active ? 'text-cobalt' : 'text-muted hover:text-ink'
-  }`
+function gutterTabClass(): string {
+  return 'edition-duo-dock-btn flex flex-col items-center justify-center gap-0.5 py-1 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-cobalt'
 }
 
 export function MobileTabBar({
@@ -59,12 +57,13 @@ export function MobileTabBar({
         data-duo-gutter={placement === 'gutter-right' ? 'right' : 'left'}
         className="edition-duo-gutter-rail"
       >
-        <div className="mx-auto flex w-[calc(100%-10px)] max-w-[64px] flex-col items-center gap-1 rounded-2xl border border-border/80 bg-canvas/94 px-1 py-1.5 shadow-[0_4px_16px_rgba(17,19,24,0.08)] backdrop-blur-xl">
+        <div className="edition-duo-dock flex flex-col items-center gap-1">
           <button
             type="button"
             aria-current={editionActive ? 'page' : undefined}
+            data-active={editionActive ? 'true' : undefined}
             onClick={onSelectFrontPage}
-            className={gutterTabClass(editionActive)}
+            className={gutterTabClass()}
           >
             <IconNewspaper className="h-5 w-5" />
             <span className="text-[10px] font-medium leading-tight">
@@ -75,8 +74,9 @@ export function MobileTabBar({
           <button
             type="button"
             aria-current={streamActive ? 'page' : undefined}
+            data-active={streamActive ? 'true' : undefined}
             onClick={onSelectStream}
-            className={gutterTabClass(streamActive)}
+            className={gutterTabClass()}
           >
             <span className="relative">
               <IconInbox className="h-5 w-5" />
@@ -94,8 +94,9 @@ export function MobileTabBar({
           <button
             type="button"
             aria-current={savedActive ? 'page' : undefined}
+            data-active={savedActive ? 'true' : undefined}
             onClick={onSelectSaved}
-            className={gutterTabClass(savedActive)}
+            className={gutterTabClass()}
           >
             <IconBookmark filled={savedActive} className="h-5 w-5" />
             <span className="text-[10px] font-medium leading-tight">Saved</span>
@@ -105,8 +106,9 @@ export function MobileTabBar({
             <button
               type="button"
               aria-pressed={searchOpen}
+              data-active={searchOpen ? 'true' : undefined}
               onClick={onToggleSearch}
-              className={gutterTabClass(searchOpen)}
+              className={gutterTabClass()}
             >
               <IconSearch className="h-5 w-5" />
               <span className="text-[10px] font-medium leading-tight">
@@ -118,8 +120,9 @@ export function MobileTabBar({
           <button
             type="button"
             aria-expanded={libraryOpen}
+            data-active={libraryOpen ? 'true' : undefined}
             onClick={onOpenLibrary}
-            className={gutterTabClass(libraryOpen)}
+            className={gutterTabClass()}
           >
             <IconLibrary className="h-5 w-5" />
             <span className="text-[10px] font-medium leading-tight">Library</span>
@@ -133,7 +136,7 @@ export function MobileTabBar({
     <nav
       aria-label="Mobile navigation"
       data-testid="mobile-tab-bar"
-      className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-canvas/92 safe-px-2 pt-1 pb-[max(0.25rem,var(--safe-bottom))] backdrop-blur-xl md:hidden"
+      className="edition-glass-bar fixed inset-x-0 bottom-0 z-30 border-t border-border safe-px-2 pt-1 pb-[max(0.25rem,var(--safe-bottom))] md:hidden"
     >
       <div className="mx-auto flex max-w-md items-center justify-around gap-1">
         <button

@@ -4,7 +4,15 @@ import { apiClient } from './api/client'
 import type { Article, StreamItem, StreamScope } from './api/types'
 import { FeedManagerModal } from './components/FeedManagerModal'
 import { FrontPage } from './components/FrontPage'
-import { IconCloudOff, IconRefresh, IconSearch, IconSettings } from './components/Icons'
+import {
+  IconArrowLeft,
+  IconCheck,
+  IconCloudOff,
+  IconRefresh,
+  IconSearch,
+  IconSettings,
+  IconSliders,
+} from './components/Icons'
 import { LoginScreen } from './components/LoginScreen'
 import { MobileTabBar } from './components/MobileTabBar'
 import { QuickSwitcher } from './components/QuickSwitcher'
@@ -46,16 +54,30 @@ function streamTitle(store: ReaderStore): string {
   return store.filter === 'all' ? 'All Stories' : 'All Unread'
 }
 
-function segmentClass(active: boolean): string {
-  return `rounded-[6px] px-2.5 py-1 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt ${
-    active
-      ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)]'
-      : 'text-muted hover:text-ink'
-  }`
+function StreamOptionButton({
+  label,
+  selected,
+  onClick,
+}: {
+  label: string
+  selected?: boolean
+  onClick: () => void
+}): JSX.Element {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      onClick={onClick}
+      className="flex min-h-11 w-full items-center justify-between rounded-xl px-3 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-white/70"
+    >
+      <span>{label}</span>
+      {selected ? <IconCheck className="h-3.5 w-3.5 text-cobalt" /> : null}
+    </button>
+  )
 }
 
-function compactSegmentClass(active: boolean): string {
-  return `inline-flex min-h-[44px] items-center justify-center rounded-[6px] px-2 py-1 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt ${
+function segmentClass(active: boolean): string {
+  return `rounded-[6px] px-2.5 py-1 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt ${
     active
       ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)]'
       : 'text-muted hover:text-ink'
@@ -158,8 +180,10 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   const [deletingHeaderTopic, setDeletingHeaderTopic] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
+  const [mobileStreamMenuOpen, setMobileStreamMenuOpen] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const mobileSearchRef = useRef<HTMLInputElement>(null)
+  const mobileStreamMenuRef = useRef<HTMLDivElement>(null)
   const navLockRef = useRef(false)
 
   const { auth, scope, scopeId, sort, filter, query, refresh } = store
@@ -190,6 +214,35 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     if (auth.auth_enabled && !auth.authenticated) return
     void refresh()
   }, [auth, scope, scopeId, sort, filter, query, refresh])
+
+  useEffect(() => {
+    setMobileStreamMenuOpen(false)
+  }, [scope, scopeId])
+
+  useEffect(() => {
+    if (!mobileStreamMenuOpen) return
+    const onPointerDown = (event: PointerEvent): void => {
+      if (
+        mobileStreamMenuRef.current &&
+        event.target instanceof Node &&
+        mobileStreamMenuRef.current.contains(event.target)
+      ) {
+        return
+      }
+      setMobileStreamMenuOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setMobileStreamMenuOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [mobileStreamMenuOpen])
 
   useEffect(() => {
     void prefetchArticles(focus.itemIndex, 6)
@@ -796,6 +849,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
 
   function handleToggleMobileSearch(): void {
     setMobileOpen(false)
+    setMobileStreamMenuOpen(false)
     if (store.scope === 'frontpage') {
       selectScope('all', null)
     }
@@ -1090,10 +1144,10 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           </div>
         </header>
 
-        <header className="edition-mobile-chrome sticky top-0 z-20 border-b border-border bg-canvas/90 pt-[var(--safe-top)] backdrop-blur-xl md:hidden">
+        <header className="edition-mobile-chrome edition-glass-bar sticky top-0 z-20 pt-[var(--safe-top)] md:hidden">
           <div
             data-testid="mobile-header-row"
-            className="edition-mobile-header-row flex min-h-13 items-center gap-2 py-1 safe-px-4"
+            className="edition-mobile-header-row flex min-h-[52px] items-center gap-1.5 pl-2 pr-[calc(0.5rem+var(--safe-right))] py-1"
           >
             {store.scope === 'topic' || store.scope === 'feed' ? (
               <button
@@ -1101,117 +1155,150 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 data-testid="mobile-back-to-edition"
                 aria-label="Back to Edition"
                 onClick={() => selectScope('frontpage', null)}
-                className="min-h-[44px] shrink-0 whitespace-nowrap rounded-lg border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
               >
-                ← Edition
+                <span className="edition-glass-orb">
+                  <IconArrowLeft className="h-4 w-4" />
+                </span>
               </button>
             ) : null}
-            <h1 className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-[-0.015em] text-ink">
+
+            <h1 className="min-w-0 flex-1 truncate text-[17px] font-bold tracking-[-0.02em] text-ink">
               {title}
             </h1>
-            {activeFeed ? (
-              <button
-                type="button"
-                aria-label="Edit feed"
-                onClick={() => openFeedManager(activeFeed.id)}
-                className="min-h-[44px] shrink-0 rounded-lg border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
-              >
-                Edit
-              </button>
-            ) : null}
-            {activeCustomTopic ? (
-              <button
-                type="button"
-                aria-label="Edit topic"
-                onClick={() => openTopicManager(activeCustomTopic.id)}
-                className="min-h-[44px] shrink-0 rounded-lg border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
-              >
-                Edit
-              </button>
-            ) : null}
-            {store.scope !== 'frontpage' ? (
-              <div
-                role="group"
-                aria-label="Sort order"
-                className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
-              >
-                <button
-                  type="button"
-                  aria-pressed={sort === 'ranked'}
-                  onClick={() => store.setSort('ranked')}
-                  className={compactSegmentClass(sort === 'ranked')}
-                >
-                  Ranked
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={sort === 'chrono'}
-                  onClick={() => store.setSort('chrono')}
-                  className={compactSegmentClass(sort === 'chrono')}
-                >
-                  Chrono
-                </button>
-              </div>
-            ) : null}
-            <button
-              type="button"
-              aria-label="Search"
-              data-testid="mobile-header-search"
-              onClick={handleToggleMobileSearch}
-              className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-border bg-canvas text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
-            >
-              <IconSearch className="h-4 w-4" />
-            </button>
-            {store.scope === 'frontpage' ? (
-              <button
-                type="button"
-                aria-label="Settings"
-                onClick={() => setSettingsOpen(true)}
-                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-border bg-canvas text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
-              >
-                <IconSettings className="h-4 w-4" />
-              </button>
-            ) : null}
-          </div>
 
-          {store.scope === 'all' ||
-          store.scope === 'topic' ||
-          store.scope === 'feed' ? (
-            <div
-              data-testid="mobile-stream-bar"
-              className="flex flex-wrap items-center gap-2 border-t border-border-subtle safe-px-4 py-2"
-            >
-              <div
-                role="group"
-                aria-label="Mobile read filter"
-                className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
-              >
+            {store.scope === 'frontpage' ? (
+              <>
                 <button
                   type="button"
-                  aria-pressed={filter === 'all'}
-                  onClick={() => store.setFilter('all')}
-                  className={compactSegmentClass(filter === 'all')}
+                  aria-label="Settings"
+                  onClick={() => setSettingsOpen(true)}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
                 >
-                  All
+                  <span className="edition-glass-orb">
+                    <IconSettings className="h-4 w-4" />
+                  </span>
                 </button>
                 <button
                   type="button"
-                  aria-pressed={filter === 'unread'}
-                  onClick={() => store.setFilter('unread')}
-                  className={compactSegmentClass(filter === 'unread')}
+                  aria-label="Search"
+                  data-testid="mobile-header-search"
+                  onClick={handleToggleMobileSearch}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
                 >
-                  Unread
+                  <span className="edition-glass-orb">
+                    <IconSearch className="h-4 w-4" />
+                  </span>
                 </button>
-              </div>
-              <button
-                type="button"
-                onClick={markAll}
-                className="min-h-[44px] shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
-              >
-                Read all
-              </button>
-            </div>
-          ) : null}
+              </>
+            ) : (
+              <>
+                {store.scope === 'all' ||
+                store.scope === 'topic' ||
+                store.scope === 'feed' ? (
+                  <div
+                    role="group"
+                    aria-label="Mobile read filter"
+                    className="edition-glass-segment shrink-0 px-0.5"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={filter === 'all'}
+                      onClick={() => store.setFilter('all')}
+                      className="edition-glass-segment-btn"
+                    >
+                      All
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={filter === 'unread'}
+                      onClick={() => store.setFilter('unread')}
+                      className="edition-glass-segment-btn"
+                    >
+                      Unread
+                    </button>
+                  </div>
+                ) : null}
+                <div
+                  ref={mobileStreamMenuRef}
+                  className="relative flex shrink-0 items-center gap-1.5"
+                >
+                  <button
+                    type="button"
+                    data-testid="mobile-stream-options"
+                    aria-label="Stream options"
+                    aria-expanded={mobileStreamMenuOpen}
+                    onClick={() => setMobileStreamMenuOpen((open) => !open)}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
+                  >
+                    <span className="edition-glass-orb">
+                      <IconSliders className="h-4 w-4" />
+                    </span>
+                  </button>
+                  {mobileStreamMenuOpen ? (
+                    <div
+                      data-testid="mobile-stream-options-popover"
+                      className="edition-glass-popover absolute right-0 top-full z-30 mt-2 w-48 rounded-2xl p-1"
+                    >
+                      <StreamOptionButton
+                        label="Ranked"
+                        selected={sort === 'ranked'}
+                        onClick={() => {
+                          store.setSort('ranked')
+                          setMobileStreamMenuOpen(false)
+                        }}
+                      />
+                      <StreamOptionButton
+                        label="Chronological"
+                        selected={sort === 'chrono'}
+                        onClick={() => {
+                          store.setSort('chrono')
+                          setMobileStreamMenuOpen(false)
+                        }}
+                      />
+                      <div className="my-1 h-px bg-border/70" />
+                      <StreamOptionButton
+                        label="Read all"
+                        onClick={() => {
+                          setMobileStreamMenuOpen(false)
+                          markAll()
+                        }}
+                      />
+                      {activeFeed ? (
+                        <StreamOptionButton
+                          label="Edit feed"
+                          onClick={() => {
+                            setMobileStreamMenuOpen(false)
+                            openFeedManager(activeFeed.id)
+                          }}
+                        />
+                      ) : null}
+                      {activeCustomTopic ? (
+                        <StreamOptionButton
+                          label="Edit topic"
+                          onClick={() => {
+                            setMobileStreamMenuOpen(false)
+                            openTopicManager(activeCustomTopic.id)
+                          }}
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label="Search"
+                    data-testid="mobile-header-search"
+                    onClick={handleToggleMobileSearch}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
+                  >
+                    <span className="edition-glass-orb">
+                      <IconSearch className="h-4 w-4" />
+                    </span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
 
           {mobileSearchOpen || query.length > 0 ? (
             <div

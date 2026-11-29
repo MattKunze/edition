@@ -1,4 +1,4 @@
-import { Fragment } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import type { JSX, PointerEventHandler } from 'react'
 import type {
   Article,
@@ -69,6 +69,32 @@ export function itemKey(item: StreamItem): string {
   return `${item.kind}:${item.id}`
 }
 
+const COMPACT_VIEWPORT_QUERY = '(max-width: 767px)'
+
+function useCompactViewport(): boolean {
+  const [compact, setCompact] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      window.matchMedia?.(COMPACT_VIEWPORT_QUERY).matches === true,
+  )
+
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return
+    }
+    const media = window.matchMedia(COMPACT_VIEWPORT_QUERY)
+    const update = (): void => setCompact(media.matches)
+    update()
+    media.addEventListener?.('change', update)
+    return () => media.removeEventListener?.('change', update)
+  }, [])
+
+  return compact
+}
+
 export function StreamList({
   items,
   sort,
@@ -100,6 +126,8 @@ export function StreamList({
   swipeRightAction = 'read',
   swipeLeftAction = 'save',
 }: StreamListProps): JSX.Element {
+  const compactViewport = useCompactViewport()
+
   if (loading && items.length === 0) {
     return (
       <div
@@ -170,6 +198,7 @@ export function StreamList({
             expandedClusters={expandedClusters}
             swipeRightAction={swipeRightAction}
             swipeLeftAction={swipeLeftAction}
+            compactViewport={compactViewport}
           />
         </Fragment>
       ))}

@@ -1,3 +1,5 @@
+import { safeExternalUrl } from './url'
+
 export interface ExcerptSource {
   snippet?: string
   content_text?: string
@@ -42,6 +44,31 @@ function stripTags(html: string): string {
     .replace(/&#39;/gi, "'")
 }
 
+const READ_MORE_TOKEN =
+  /\[\s*(?:read\s*more|continue\s*reading|\.{3}|…)\s*\]/gi
+/* WordPress trailers must follow a sentence boundary (so standalone prose
+   starting with "The post..." or containing "first appeared on" is untouched). */
+const SYNDICATION_TRAILER =
+  /([.!?…🙂])\s+The post\s+[^.!?]{1,180}\s+(?:appeared\s+first\s+on|first\s+appeared\s+on)\s+[^.!?,]{1,100}\.?\s*$/i
+const RELATED_POSTS_TRAILER =
+  /([.!?…])\s+Related posts?:\s*(?!none\b)[^.!?]{1,200}\.?\s*$/i
+const READ_MORE_TRAILER =
+  /(?:([.!?…])\s+(?:Read more|Continue reading|Read the full article)(?:\s*(?:\.{2,}|…|→|»))?|(?:^|\s)(?:Read more|Continue reading|Read the full article)\s*(?:\.{2,}|…|→|»))\s*$/i
+
+/**
+ * Feed excerpts often smuggle in truncation buttons and syndication credits
+ * that read as noise once the card supplies its own "read full post" action.
+ */
+export function cleanExcerptText(raw: string): string {
+  return raw
+    .replace(READ_MORE_TOKEN, ' ')
+    .replace(SYNDICATION_TRAILER, '$1')
+    .replace(RELATED_POSTS_TRAILER, '$1')
+    .replace(READ_MORE_TRAILER, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 /**
  * The short brief shown under a headline. Prefers an editor-supplied snippet,
  * then plain-text fields, then a tag-stripped excerpt of the feed HTML.
@@ -52,5 +79,31 @@ export function articleExcerpt(source: ExcerptSource): string {
     source.content_text?.trim() ||
     source.extracted_text?.trim()
   const text = preferred || stripTags(source.content_html ?? '')
-  return text.replace(/\s+/g, ' ').trim()
+  return cleanExcerptText(text)
+}
+
+const IMG_TAG = /<img\b[^>]*>/gi
+const IMG_SRC = /(?<![\w:-])src\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i
+const TINY_DIMENSION =
+  /(?<![\w:-])(?:width|height)\s*=\s*["']?1(?:px)?["']?(?=[\s/>]|$)/i
+const TRACKER_URL = /(?:addtoany|gravatar|pixel|tracker|feedburner|doubleclick)/i
+
+/**
+ * The first usable image in a preview payload. Tiny beacons and known tracker
+ * hosts are skipped so a 1x1 pixel never becomes the card's thumbnail.
+ */
+export function extractPreviewImageUrl(html?: string): string | undefined {
+  if (!html) return undefined
+  for (const tag of html.matchAll(IMG_TAG)) {
+    const markup = tag[0]
+    if (TINY_DIMENSION.test(markup)) continue
+    const src = IMG_SRC.exec(markup)
+    const raw = src?.[1] ?? src?.[2] ?? src?.[3]
+    if (!raw) continue
+    const url = raw.replace(/&amp;/gi, '&')
+    const safe = safeExternalUrl(url)
+    if (!safe || TRACKER_URL.test(safe)) continue
+    return safe
+  }
+  return undefined
 }
