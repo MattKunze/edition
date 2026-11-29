@@ -237,3 +237,124 @@ export function IconCloudOff({ className = 'h-4 w-4' }: IconProps): JSX.Element 
     </svg>
   )
 }
+
+export function IconThumbUp({
+  className = 'h-3.5 w-3.5',
+}: IconProps): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M5.25 7.5v5.25M5.25 12.75H3.5a1.25 1.25 0 0 1-1.25-1.25V8.5a1.25 1.25 0 0 1 1.25-1.25h1.75" />
+      <path d="M5.25 7.25l2.6-4.1a1 1 0 0 1 1.74.2c.1.25.13.52.08.78l-.42 2.12h2.9a1.1 1.1 0 0 1 1.08 1.32l-.9 4.35a1.1 1.1 0 0 1-1.08.88H5.25" />
+    </svg>
+  )
+}
+
+export function IconThumbDown({
+  className = 'h-3.5 w-3.5',
+}: IconProps): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M5.25 8.5V3.25M5.25 3.25H3.5A1.25 1.25 0 0 0 2.25 4.5v3a1.25 1.25 0 0 0 1.25 1.25h1.75" />
+      <path d="M5.25 8.75l2.6 4.1a1 1 0 0 0 1.74-.2c.1-.25.13-.52.08-.78l-.42-2.12h2.9a1.1 1.1 0 0 0 1.08-1.32l-.9-4.35a1.1 1.1 0 0 0-1.08-.88H5.25" />
+    </svg>
+  )
+}
+
+export function IconHistory({
+  className = 'h-3.5 w-3.5',
+}: IconProps): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M2.75 8a5.25 5.25 0 1 0 1.55-3.72" />
+      <path d="M2.75 3.5v2.75H5.5" />
+      <path d="M8 5.25V8l1.9 1.15" />
+    </svg>
+  )
+}
+
+export function IconSliders({
+  className = 'h-3.5 w-3.5',
+}: IconProps): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      className={className}
+    >
+      <path d="M2.5 4.75h11M2.5 11.25h11" />
+      <circle cx="6" cy="4.75" r="1.4" />
+      <circle cx="10.25" cy="11.25" r="1.4" />
+    </svg>
+  )
+}
+
+export function IconNewspaper({
+  className = 'h-3.5 w-3.5',
+}: IconProps): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M2.75 5.25h8v7.5h-8z" />
+      <path d="M10.75 7h1.5a1 1 0 0 1 1 1v3.75a1 1 0 0 1-1 1h-1.5" />
+      <path d="M4.5 7.25h4.5M4.5 9h4.5M4.5 10.75h3" />
+    </svg>
+  )
+}
+
+export function IconArrowLeft({
+  className = 'h-3.5 w-3.5',
+}: IconProps): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <path d="M12.5 8h-9M6.5 4.5L3 8l3.5 3.5" />
+    </svg>
+  )
+}

@@ -1,6 +1,11 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import type { JSX, ReactNode } from 'react'
-import type { Article, StreamItem } from '../api/types'
+import type {
+  Article,
+  CoverageKind,
+  PreviousCoverage,
+  StreamItem,
+} from '../api/types'
 import type { FocusTarget } from '../hooks/useKeyboardNav'
 import { DEFAULT_SWIPE_THRESHOLD } from '../hooks/useSwipeTriage'
 import { articleExcerpt, formatAge } from '../lib/format'
@@ -8,12 +13,16 @@ import { sanitizeHtml } from '../lib/sanitizeHtml'
 import { safeExternalUrl } from '../lib/url'
 import { ExpandedArticle } from './ExpandedArticle'
 import {
+  IconBookmark,
   IconCheck,
   IconChevron,
+  IconHistory,
   IconMinus,
-  IconPlus,
-  IconStar,
+  IconSliders,
+  IconThumbDown,
+  IconThumbUp,
 } from './Icons'
+import { PreviousCoveragePanel } from './PreviousCoveragePanel'
 import { SubArticleRow } from './SubArticleRow'
 import type { SwipeRowHandlers } from './StreamList'
 
@@ -27,6 +36,14 @@ export interface StoryCardProps {
   peekUnfolded: ReadonlySet<number>
   articlesById: Record<number, Article>
   loadingArticleIds: ReadonlySet<number>
+  previousCoverageByKey?: Record<string, PreviousCoverage>
+  loadingCoverageKeys?: Record<string, boolean>
+  coverageErrorsByKey?: Record<string, string>
+  onLoadPreviousCoverage?: (
+    kind: CoverageKind,
+    id: number,
+    refresh?: boolean,
+  ) => void
   swipeHandlers?: SwipeRowHandlers
   swipeOffsetX?: number
   swipeThreshold?: number
@@ -45,8 +62,17 @@ export interface StoryCardProps {
   ) => void
 }
 
-const actionButtonClass =
-  'inline-flex h-9 w-9 items-center justify-center rounded-lg text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:h-7 sm:w-7 sm:rounded-md'
+const pillBaseClass =
+  'inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[32px]'
+
+const pillQuietClass =
+  'border-border bg-canvas text-muted hover:bg-surface-hover hover:text-ink'
+
+const tuneButtonClass =
+  'inline-flex min-h-[32px] items-center gap-1 rounded-full px-2 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt'
+
+const tuneButtonQuietClass =
+  'text-muted hover:bg-surface-hover hover:text-ink'
 
 const entryBaseClass =
   'border-l-2 py-5 pl-4 pr-3 transition-colors duration-150 sm:py-7 sm:pl-5 sm:pr-4'
@@ -267,6 +293,10 @@ export function StoryCard({
   peekUnfolded,
   articlesById,
   loadingArticleIds,
+  previousCoverageByKey = {},
+  loadingCoverageKeys = {},
+  coverageErrorsByKey = {},
+  onLoadPreviousCoverage,
   swipeHandlers,
   swipeOffsetX,
   swipeThreshold,
@@ -281,6 +311,9 @@ export function StoryCard({
   onFeedback,
 }: StoryCardProps): JSX.Element {
   const [overviewExpanded, setOverviewExpanded] = useState(false)
+  const [coverageOpen, setCoverageOpen] = useState(false)
+  const [tuneOpen, setTuneOpen] = useState(false)
+  const coveragePanelId = useId()
   const topFocused = focus.itemIndex === index && focus.subIndex === null
   const focusCard = (): void => onFocus({ itemIndex: index, subIndex: null })
 
@@ -311,6 +344,18 @@ export function StoryCard({
     item.snippet?.trim() || articleExcerpt(standaloneArticle ?? item)
   const previewHasImage = /<img\b/i.test(previewHtml)
   const surfaceBg = item.is_read ? 'bg-surface-read' : 'bg-canvas'
+  const coverageKey = `${item.kind}:${item.id}`
+  const coverage = previousCoverageByKey[coverageKey] ?? null
+  const coverageLoading = loadingCoverageKeys[coverageKey] === true
+  const coverageError = coverageErrorsByKey[coverageKey] ?? null
+
+  const toggleCoverage = (): void => {
+    const nextOpen = !coverageOpen
+    setCoverageOpen(nextOpen)
+    if (nextOpen && !coverage && !coverageLoading) {
+      onLoadPreviousCoverage?.(item.kind, item.id)
+    }
+  }
 
   return (
     <li
@@ -333,7 +378,10 @@ export function StoryCard({
         surfaceClassName={`${entryBaseClass} border-l-0 ${surfaceBg}`}
       >
         {/* Calm single-line typographic metadata bar */}
-        <div className="flex min-w-0 items-center gap-x-2 text-[13px] text-muted">
+        <div
+          data-card-meta="true"
+          className="flex min-w-0 items-center gap-x-2 text-[13px] text-muted"
+        >
           <div className="flex min-w-0 flex-1 items-center gap-x-2 overflow-hidden">
             <span aria-hidden="true" className={unreadDotClass(item.is_read)} />
             {item.kind === 'cluster' ? (
@@ -377,92 +425,6 @@ export function StoryCard({
                 <span className="truncate">{topic.name}</span>
               </span>
             ))}
-          </div>
-          <div
-            role="group"
-            aria-label={item.kind === 'cluster' ? 'Cluster actions' : 'Article actions'}
-            className="flex shrink-0 items-center gap-0.5"
-          >
-            <button
-              type="button"
-              aria-label="More like this"
-              title="More like this"
-              aria-pressed={item.feedback_value === 1}
-              onClick={() =>
-                onFeedback(
-                  item.kind,
-                  item.id,
-                  item.feedback_value === 1 ? 0 : 1,
-                )
-              }
-              className={`${actionButtonClass} ${
-                item.feedback_value === 1 ? 'bg-cobalt-soft text-cobalt' : ''
-              }`}
-            >
-              <IconPlus />
-            </button>
-            <button
-              type="button"
-              aria-label="Less like this"
-              title="Less like this"
-              aria-pressed={item.feedback_value === -1}
-              onClick={() =>
-                onFeedback(
-                  item.kind,
-                  item.id,
-                  item.feedback_value === -1 ? 0 : -1,
-                )
-              }
-              className={`${actionButtonClass} ${
-                item.feedback_value === -1 ? 'bg-red-50 text-crimson' : ''
-              }`}
-            >
-              <IconMinus />
-            </button>
-            {item.kind === 'article' ? (
-              <button
-                type="button"
-                aria-label={item.is_saved ? 'Unsave' : 'Save'}
-                title={item.is_saved ? 'Unsave' : 'Save'}
-                onClick={() => onSave(item.id, !item.is_saved)}
-                className={`${actionButtonClass} ${
-                  item.is_saved ? 'text-amber-save' : ''
-                }`}
-              >
-                <IconStar filled={item.is_saved} />
-              </button>
-            ) : null}
-            <button
-              type="button"
-              aria-label={
-                item.kind === 'cluster'
-                  ? item.is_read
-                    ? 'Mark cluster unread'
-                    : 'Mark cluster read'
-                  : item.is_read
-                    ? 'Mark unread'
-                    : 'Mark read'
-              }
-              title={
-                item.kind === 'cluster'
-                  ? item.is_read
-                    ? 'Mark cluster unread'
-                    : 'Mark cluster read'
-                  : item.is_read
-                    ? 'Mark unread'
-                    : 'Mark read'
-              }
-              onClick={() =>
-                item.kind === 'cluster'
-                  ? onClusterRead(item, !item.is_read)
-                  : onArticleRead(item.id, !item.is_read)
-              }
-              className={`${actionButtonClass} ${
-                item.is_read ? 'text-cobalt' : ''
-              }`}
-            >
-              <IconCheck />
-            </button>
           </div>
         </div>
 
@@ -639,6 +601,200 @@ export function StoryCard({
             </button>
           </div>
         )}
+
+        <footer
+          role="group"
+          aria-label={
+            item.kind === 'cluster' ? 'Cluster actions' : 'Article actions'
+          }
+          className="mt-4 flex flex-wrap items-center gap-2 border-t border-border-subtle pt-3"
+        >
+          <button
+            type="button"
+            aria-pressed={item.is_read}
+            aria-label={
+              item.kind === 'cluster'
+                ? item.is_read
+                  ? 'Mark cluster unread'
+                  : 'Mark cluster read'
+                : undefined
+            }
+            title={
+              item.kind === 'cluster'
+                ? item.is_read
+                  ? 'Mark cluster unread'
+                  : 'Mark cluster read'
+                : item.is_read
+                  ? 'Mark unread'
+                  : 'Mark read'
+            }
+            onClick={() =>
+              item.kind === 'cluster'
+                ? onClusterRead(item, !item.is_read)
+                : onArticleRead(item.id, !item.is_read)
+            }
+            className={`${pillBaseClass} ${
+              item.is_read
+                ? 'border-cobalt/25 bg-cobalt-soft text-cobalt hover:bg-cobalt-soft/70'
+                : 'border-border bg-canvas text-prose hover:bg-surface-hover hover:text-ink'
+            }`}
+          >
+            <IconCheck className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+            <span>{item.is_read ? 'Read' : 'Mark read'}</span>
+          </button>
+
+          {item.kind === 'article' ? (
+            <button
+              type="button"
+              aria-pressed={item.is_saved}
+              title={item.is_saved ? 'Unsave' : 'Save'}
+              onClick={() => onSave(item.id, !item.is_saved)}
+              className={`${pillBaseClass} ${
+                item.is_saved
+                  ? 'border-amber-save/30 bg-amber-save/5 text-amber-save hover:bg-amber-save/10'
+                  : pillQuietClass
+              }`}
+            >
+              <IconBookmark
+                filled={item.is_saved}
+                className="h-4 w-4 sm:h-3.5 sm:w-3.5"
+              />
+              <span>{item.is_saved ? 'Saved' : 'Save'}</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            aria-expanded={coverageOpen}
+            aria-controls={coveragePanelId}
+            onClick={toggleCoverage}
+            className={`${pillBaseClass} ${
+              coverageOpen
+                ? 'border-border bg-surface text-ink hover:bg-surface-hover'
+                : pillQuietClass
+            }`}
+          >
+            <IconHistory className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+            <span>Previous coverage</span>
+            <IconChevron open={coverageOpen} className="h-3 w-3" />
+          </button>
+
+          <div className="ml-auto flex items-center gap-1.5">
+            <div className="hidden items-center gap-1.5 sm:flex">
+              <button
+                type="button"
+                aria-label="More like this"
+                title="More like this"
+                aria-pressed={item.feedback_value === 1}
+                onClick={() =>
+                  onFeedback(
+                    item.kind,
+                    item.id,
+                    item.feedback_value === 1 ? 0 : 1,
+                  )
+                }
+                className={`${tuneButtonClass} ${
+                  item.feedback_value === 1
+                    ? 'bg-cobalt-soft text-cobalt hover:bg-cobalt-soft'
+                    : tuneButtonQuietClass
+                }`}
+              >
+                <IconThumbUp />
+                <span>More</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Less like this"
+                title="Less like this"
+                aria-pressed={item.feedback_value === -1}
+                onClick={() =>
+                  onFeedback(
+                    item.kind,
+                    item.id,
+                    item.feedback_value === -1 ? 0 : -1,
+                  )
+                }
+                className={`${tuneButtonClass} ${
+                  item.feedback_value === -1
+                    ? 'bg-red-50 text-crimson hover:bg-red-50'
+                    : tuneButtonQuietClass
+                }`}
+              >
+                <IconThumbDown />
+                <span>Less</span>
+              </button>
+            </div>
+            <button
+              type="button"
+              aria-label="Tune relevance"
+              aria-expanded={tuneOpen}
+              onClick={() => setTuneOpen((open) => !open)}
+              className={`${pillBaseClass} ${pillQuietClass} sm:hidden`}
+            >
+              <IconSliders className="h-4 w-4" />
+              <span>Tune</span>
+            </button>
+          </div>
+
+          {tuneOpen ? (
+            <div className="flex w-full items-center gap-2 sm:hidden">
+              <button
+                type="button"
+                aria-label="More like this"
+                title="More like this"
+                aria-pressed={item.feedback_value === 1}
+                onClick={() =>
+                  onFeedback(
+                    item.kind,
+                    item.id,
+                    item.feedback_value === 1 ? 0 : 1,
+                  )
+                }
+                className={`${pillBaseClass} flex-1 justify-center ${
+                  item.feedback_value === 1
+                    ? 'border-cobalt/25 bg-cobalt-soft text-cobalt hover:bg-cobalt-soft/70'
+                    : pillQuietClass
+                }`}
+              >
+                <IconThumbUp className="h-4 w-4" />
+                <span>More like this</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Less like this"
+                title="Less like this"
+                aria-pressed={item.feedback_value === -1}
+                onClick={() =>
+                  onFeedback(
+                    item.kind,
+                    item.id,
+                    item.feedback_value === -1 ? 0 : -1,
+                  )
+                }
+                className={`${pillBaseClass} flex-1 justify-center ${
+                  item.feedback_value === -1
+                    ? 'border-crimson/20 bg-red-50 text-crimson hover:bg-red-50'
+                    : pillQuietClass
+                }`}
+              >
+                <IconThumbDown className="h-4 w-4" />
+                <span>Less like this</span>
+              </button>
+            </div>
+          ) : null}
+        </footer>
+        {coverageOpen ? (
+          <div id={coveragePanelId}>
+            <PreviousCoveragePanel
+              coverage={coverage}
+              loading={coverageLoading}
+              error={coverageError}
+              onRetry={() =>
+                onLoadPreviousCoverage?.(item.kind, item.id, true)
+              }
+            />
+          </div>
+        ) : null}
       </SwipeRowFrame>
     </li>
   )

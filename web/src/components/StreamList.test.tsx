@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Article, StreamItem } from '../api/types'
+import type { Article, PreviousCoverage, StreamItem } from '../api/types'
 import type { FocusTarget } from '../hooks/useKeyboardNav'
 import { formatAge } from '../lib/format'
 import StreamList, { type StreamListProps } from './StreamList'
@@ -646,6 +646,153 @@ describe('StreamList', () => {
     const thumb = container.querySelector<HTMLImageElement>('img[data-summary-thumbnail]')
     expect(thumb).toHaveClass('grayscale')
     expect(screen.getByText('Read sub headline')).toHaveClass('text-muted')
+  })
+
+  it('TestStoryCardFooterShowsLabeledActionsWithoutHeaderIcons', () => {
+    const item = makeItem({ id: 101, headline: 'Standalone article' })
+    const onArticleRead = vi.fn()
+    const onSave = vi.fn()
+
+    const { container, rerender } = render(
+      <StreamList {...baseProps([item], { onArticleRead, onSave })} />,
+    )
+
+    const card = container.querySelector<HTMLElement>(
+      '[data-focus-key="item-0"]',
+    )
+    expect(card).not.toBeNull()
+    const metadata = card?.querySelector<HTMLElement>('[data-card-meta]')
+    expect(metadata).not.toBeNull()
+    expect(within(metadata as HTMLElement).queryAllByRole('button')).toHaveLength(
+      0,
+    )
+
+    const readButton = screen.getByRole('button', { name: 'Mark read' })
+    expect(readButton).toHaveTextContent('Mark read')
+    expect(readButton).toHaveAttribute('aria-pressed', 'false')
+
+    const saveButton = screen.getByRole('button', { name: 'Save' })
+    expect(saveButton).toHaveTextContent('Save')
+    expect(saveButton).toHaveAttribute('aria-pressed', 'false')
+
+    expect(
+      screen.getByRole('button', { name: 'Previous coverage' }),
+    ).toHaveAttribute('aria-expanded', 'false')
+    expect(
+      screen.getByRole('button', { name: 'More like this' }),
+    ).toHaveTextContent('More')
+    expect(
+      screen.getByRole('button', { name: 'Less like this' }),
+    ).toHaveTextContent('Less')
+    expect(
+      screen.getByRole('button', { name: 'Tune relevance' }),
+    ).toHaveTextContent('Tune')
+
+    fireEvent.click(readButton)
+    expect(onArticleRead).toHaveBeenCalledWith(101, true)
+    fireEvent.click(saveButton)
+    expect(onSave).toHaveBeenCalledWith(101, true)
+
+    const readItem = makeItem({
+      id: 101,
+      headline: 'Standalone article',
+      is_read: true,
+      is_saved: true,
+      articles: [makeArticle({ is_read: true, is_saved: true })],
+    })
+    rerender(
+      <StreamList {...baseProps([readItem], { onArticleRead, onSave })} />,
+    )
+
+    const readStateButton = screen.getByRole('button', { name: 'Read' })
+    expect(readStateButton).toHaveTextContent('Read')
+    expect(readStateButton).toHaveAttribute('aria-pressed', 'true')
+
+    const savedButton = screen.getByRole('button', { name: 'Saved' })
+    expect(savedButton).toHaveTextContent('Saved')
+    expect(savedButton).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(readStateButton)
+    expect(onArticleRead).toHaveBeenCalledWith(101, false)
+    fireEvent.click(savedButton)
+    expect(onSave).toHaveBeenCalledWith(101, false)
+  })
+
+  it('TestPreviousCoverageToggleLoadsAndExpandsInlinePanel', () => {
+    const cluster = makeCluster()
+    const onLoadPreviousCoverage = vi.fn()
+    const coverage: PreviousCoverage = {
+      cached: false,
+      embedded_coverage_pct: 88,
+      items: [
+        {
+          kind: 'cluster',
+          id: 700,
+          article_id: 701,
+          headline: 'Earlier cluster report',
+          feed_title: 'Techmeme',
+          source_count: 3,
+          url: 'https://example.com/earlier-cluster',
+          snippet: 'Earlier cluster brief',
+          published_at: new Date(
+            BASE_NOW.getTime() - 3 * 24 * 60 * 60 * 1000,
+          ).toISOString(),
+          is_read: false,
+          confidence: 0.9,
+        },
+      ],
+    }
+
+    const { rerender } = render(
+      <StreamList
+        {...baseProps([cluster], { onLoadPreviousCoverage })}
+      />,
+    )
+
+    expect(
+      screen.queryByRole('region', { name: 'Previous coverage' }),
+    ).not.toBeInTheDocument()
+
+    const toggle = screen.getByRole('button', { name: 'Previous coverage' })
+    fireEvent.click(toggle)
+
+    expect(onLoadPreviousCoverage).toHaveBeenCalledWith('cluster', 500)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByRole('region', { name: 'Previous coverage' }),
+    ).toBeInTheDocument()
+
+    rerender(
+      <StreamList
+        {...baseProps([cluster], {
+          onLoadPreviousCoverage,
+          loadingCoverageKeys: { 'cluster:500': true },
+        })}
+      />,
+    )
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Loading previous coverage...',
+    )
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(onLoadPreviousCoverage).toHaveBeenCalledTimes(1)
+
+    rerender(
+      <StreamList
+        {...baseProps([cluster], {
+          onLoadPreviousCoverage,
+          previousCoverageByKey: { 'cluster:500': coverage },
+        })}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Previous coverage' }))
+    expect(onLoadPreviousCoverage).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Earlier cluster report')).toBeInTheDocument()
+    expect(
+      screen.getByText('Archive index 88% complete'),
+    ).toBeInTheDocument()
   })
 })
 

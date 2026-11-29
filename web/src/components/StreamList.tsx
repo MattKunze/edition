@@ -1,6 +1,12 @@
 import { Fragment } from 'react'
 import type { JSX, PointerEventHandler } from 'react'
-import type { Article, StreamItem, StreamSort } from '../api/types'
+import type {
+  Article,
+  CoverageKind,
+  PreviousCoverage,
+  StreamItem,
+  StreamSort,
+} from '../api/types'
 import type { FocusTarget } from '../hooks/useKeyboardNav'
 import { StoryCard } from './StoryCard'
 
@@ -28,6 +34,14 @@ export interface StreamListProps {
   peekUnfolded: ReadonlySet<number>
   articlesById: Record<number, Article>
   loadingArticleIds?: ReadonlySet<number>
+  previousCoverageByKey?: Record<string, PreviousCoverage>
+  loadingCoverageKeys?: Record<string, boolean>
+  coverageErrorsByKey?: Record<string, string>
+  onLoadPreviousCoverage?: (
+    kind: CoverageKind,
+    id: number,
+    refresh?: boolean,
+  ) => void
   loading?: boolean
   emptyMessage?: string
   swipe?: StreamSwipe | null
@@ -60,6 +74,10 @@ export function StreamList({
   peekUnfolded,
   articlesById,
   loadingArticleIds = new Set<number>(),
+  previousCoverageByKey,
+  loadingCoverageKeys,
+  coverageErrorsByKey,
+  onLoadPreviousCoverage,
   loading = false,
   emptyMessage,
   swipe,
@@ -121,6 +139,10 @@ export function StreamList({
             peekUnfolded={peekUnfolded}
             articlesById={articlesById}
             loadingArticleIds={loadingArticleIds}
+            previousCoverageByKey={previousCoverageByKey}
+            loadingCoverageKeys={loadingCoverageKeys}
+            coverageErrorsByKey={coverageErrorsByKey}
+            onLoadPreviousCoverage={onLoadPreviousCoverage}
             swipeHandlers={swipe ? swipe.getRowHandlers(index) : undefined}
             swipeOffsetX={
               swipe && swipe.activeIndex === index ? swipe.offsetX : undefined
