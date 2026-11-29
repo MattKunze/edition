@@ -1,0 +1,468 @@
+package clustering
+
+import (
+	"context"
+	"fmt"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/obra/edition/internal/db"
+)
+
+type editionTopicReply struct {
+	summaryMD string
+	citedIDs  []int64
+}
+
+// editionFakeGenerator answers the per-topic brief call and the top-level
+// blurb call, keyed by the topic name found in each prompt input.
+type editionFakeGenerator struct {
+	mu             sync.Mutex
+	calls          int
+	inputs         []string
+	topicSummaries map[string]editionTopicReply
+	defaultReply   editionTopicReply
+	blurb          string
+	err            error
+}
+
+func (g *editionFakeGenerator) GenerateJSON(_ context.Context, modelName, instructions, input string, out any) error {
+	g.mu.Lock()
+	g.calls++
+	g.inputs = append(g.inputs, input)
+	g.mu.Unlock()
+	if g.err != nil {
+		return g.err
+	}
+
+	switch dest := out.(type) {
+	case *editionTopicBriefOutput:
+		reply := g.defaultReply
+		for marker, candidate := range g.topicSummaries {
+			if strings.Contains(input, marker) {
+				reply = candidate
+				break
+			}
+		}
+		dest.SummaryMD = reply.summaryMD
+		dest.CitedArticleIDs = append([]int64(nil), reply.citedIDs...)
+	case *editionBlurbOutput:
+		dest.SummaryMD = g.blurb
+	default:
+		return fmt.Errorf("unexpected generator output type %T", out)
+	}
+	return nil
+}
+
+func (g *editionFakeGenerator) callCount() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.calls
+}
+
+func editionFakeInput(t *testing.T, fake *editionFakeGenerator, marker string) string {
+	t.Helper()
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	for _, input := range fake.inputs {
+		if strings.Contains(input, marker) {
+			return input
+		}
+	}
+	t.Fatalf("no generator input contained %q; inputs: %v", marker, fake.inputs)
+	return ""
+}
+
+func editionTestTopic(t *testing.T, pool *pgxpool.Pool, slug, name, description, source, prompt string) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(context.Background(), `
+		INSERT INTO topics (slug, name, description, source, prompt)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING id`, slug, name, description, source, prompt).Scan(&id); err != nil {
+		t.Fatalf("insert topic %q: %v", name, err)
+	}
+	return id
+}
+
+func editionTestTagArticle(t *testing.T, pool *pgxpool.Pool, articleID, topicID int64) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), `
+		INSERT INTO article_topics (article_id, topic_id, confidence)
+		VALUES ($1, $2, 0.9)`, articleID, topicID); err != nil {
+		t.Fatalf("tag article %d with topic %d: %v", articleID, topicID, err)
+	}
+}
+
+func TestEditionGeneratorBuildsDatedEditionAndValidatesCitations(t *testing.T) {
+	pool := db.NewTestPool(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
+
+	feedAlpha := storyTestFeed(t, pool, "Alpha News", "https://alpha.example/rss")
+	feedBeta := storyTestFeed(t, pool, "Beta Wire", "https://beta.example/rss")
+
+	aiTopic := editionTestTopic(t, pool, "ai", "Artificial Intelligence", "AI and machine learning", "auto", "")
+	keyboardTopic := editionTestTopic(t, pool, "keyboards", "Mechanical Keyboards", "Split keyboards", "manual", "Split ergonomic keyboards and QMK firmware.")
+	gossipTopic := editionTestTopic(t, pool, "gossip", "Celebrity Gossip", "Celebrity news", "auto", "")
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO feedback (target_type, target_id, value) VALUES ('topic', $1, -1)`, gossipTopic); err != nil {
+		t.Fatalf("dim gossip topic: %v", err)
+	}
+
+	clusterArticleA := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:        feedAlpha,
+		Title:         "Rocket launch set for Friday",
+		URL:           "https://alpha.example/rocket",
+		ContentText:   "Alpha reports the rocket launch is set for Friday.",
+		ExtractedText: "Engineers finished the final launch rehearsal.",
+		PublishedAt:   now.Add(-2 * time.Hour),
+	})
+	clusterArticleB := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      feedBeta,
+		Title:       "Rocket launch confirmed",
+		URL:         "https://beta.example/rocket",
+		ContentText: "Beta confirms the Friday rocket launch window.",
+		PublishedAt: now.Add(-time.Hour),
+	})
+	autoStandalone := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      feedAlpha,
+		Title:       "New AI model ships",
+		URL:         "https://alpha.example/ai",
+		ContentText: "Alpha covers a new AI model release.",
+		PublishedAt: now.Add(-3 * time.Hour),
+	})
+	manualStandalone := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      feedBeta,
+		Title:       "Keyboard firmware update",
+		URL:         "https://beta.example/keyboard",
+		ContentText: "Beta reviews the new keyboard firmware.",
+		PublishedAt: now.Add(-4 * time.Hour),
+	})
+	gossipArticle := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      feedAlpha,
+		Title:       "Celebrity spotted downtown",
+		URL:         "https://alpha.example/gossip",
+		ContentText: "Alpha covers a celebrity sighting.",
+		PublishedAt: now.Add(-5 * time.Hour),
+	})
+
+	clusterID := storyTestInsertCluster(t, pool, "Rocket launch rehearsal", 2, now.Add(-2*time.Hour), now.Add(-time.Hour))
+	storyTestAttachClusterArticle(t, pool, clusterID, clusterArticleA, 1.0)
+	storyTestAttachClusterArticle(t, pool, clusterID, clusterArticleB, 0.9)
+
+	editionTestTagArticle(t, pool, clusterArticleA, aiTopic)
+	editionTestTagArticle(t, pool, clusterArticleB, aiTopic)
+	editionTestTagArticle(t, pool, autoStandalone, aiTopic)
+	editionTestTagArticle(t, pool, manualStandalone, keyboardTopic)
+	editionTestTagArticle(t, pool, gossipArticle, gossipTopic)
+
+	fake := &editionFakeGenerator{
+		topicSummaries: map[string]editionTopicReply{
+			"Artificial Intelligence": {
+				summaryMD: "## AI moves\n\nThe [Alpha report](https://alpha.example/rocket) and the [Beta wire](https://beta.example/rocket) agree.\n\n<script>alert('bad')</script>\n\n[Bad link](javascript:alert(1))",
+				citedIDs:  []int64{clusterArticleA, 999999},
+			},
+			"Mechanical Keyboards": {
+				summaryMD: "A [new firmware](https://beta.example/keyboard) landed.",
+				citedIDs:  []int64{manualStandalone},
+			},
+		},
+		blurb: "A [big day](https://alpha.example/rocket) across AI and keyboards. <script>alert('bad')</script> [Bad link](javascript:alert(1))",
+	}
+	generator := NewEditionGenerator(pool, fake, "test-llm", "UTC", nil)
+
+	edition, err := generator.GenerateEdition(ctx, now)
+	if err != nil {
+		t.Fatalf("GenerateEdition: %v", err)
+	}
+	if edition.ID == 0 {
+		t.Fatal("edition ID = 0, want a persisted row")
+	}
+	if edition.Cadence != "edition" {
+		t.Fatalf("cadence = %q, want edition", edition.Cadence)
+	}
+	if want := "Sunday, Nov 29 · Afternoon Edition"; edition.Title != want {
+		t.Fatalf("title = %q, want %q", edition.Title, want)
+	}
+	if !edition.PeriodStart.Equal(now.Add(-48 * time.Hour)) {
+		t.Fatalf("period_start = %v, want %v", edition.PeriodStart, now.Add(-48*time.Hour))
+	}
+	if !edition.PeriodEnd.Equal(now) {
+		t.Fatalf("period_end = %v, want %v", edition.PeriodEnd, now)
+	}
+	if edition.SourceArticleCount != 4 {
+		t.Fatalf("source_article_count = %d, want 4", edition.SourceArticleCount)
+	}
+	if len(edition.TopicBriefs) != 2 {
+		t.Fatalf("topic briefs = %d, want 2: %+v", len(edition.TopicBriefs), edition.TopicBriefs)
+	}
+	for _, want := range []string{"target=\"_blank\"", "noopener", "big day"} {
+		if !strings.Contains(edition.SummaryHTML, want) {
+			t.Fatalf("summary_html missing %q: %q", want, edition.SummaryHTML)
+		}
+	}
+	if strings.Contains(edition.SummaryHTML, "<script") || strings.Contains(edition.SummaryHTML, "javascript:") {
+		t.Fatalf("summary_html retained unsafe content: %q", edition.SummaryHTML)
+	}
+
+	aiBrief := edition.TopicBriefs[0]
+	if aiBrief.TopicID == nil || *aiBrief.TopicID != aiTopic {
+		t.Fatalf("first brief topic_id = %v, want %d", aiBrief.TopicID, aiTopic)
+	}
+	if aiBrief.TopicName != "Artificial Intelligence" || aiBrief.TopicSource != "auto" {
+		t.Fatalf("first brief topic = %+v, want auto Artificial Intelligence", aiBrief)
+	}
+	if aiBrief.SortOrder != 0 {
+		t.Fatalf("first brief sort_order = %d, want 0", aiBrief.SortOrder)
+	}
+	if aiBrief.StoryCount != 2 {
+		t.Fatalf("first brief story_count = %d, want 2 (cluster + standalone)", aiBrief.StoryCount)
+	}
+	if !reflect.DeepEqual(aiBrief.CitedArticleIDs, []int64{clusterArticleA}) {
+		t.Fatalf("first brief cited ids = %v, want only the valid [%d]", aiBrief.CitedArticleIDs, clusterArticleA)
+	}
+	for _, want := range []string{"target=\"_blank\"", "noopener", "Alpha report"} {
+		if !strings.Contains(aiBrief.SummaryHTML, want) {
+			t.Fatalf("first brief summary_html missing %q: %q", want, aiBrief.SummaryHTML)
+		}
+	}
+	if strings.Contains(aiBrief.SummaryHTML, "<script") || strings.Contains(aiBrief.SummaryHTML, "javascript:") {
+		t.Fatalf("first brief summary_html retained unsafe content: %q", aiBrief.SummaryHTML)
+	}
+
+	keyboardBrief := edition.TopicBriefs[1]
+	if keyboardBrief.TopicID == nil || *keyboardBrief.TopicID != keyboardTopic {
+		t.Fatalf("second brief topic_id = %v, want %d", keyboardBrief.TopicID, keyboardTopic)
+	}
+	if keyboardBrief.TopicName != "Mechanical Keyboards" || keyboardBrief.TopicSource != "manual" {
+		t.Fatalf("second brief topic = %+v, want manual Mechanical Keyboards", keyboardBrief)
+	}
+	if keyboardBrief.SortOrder != 1 || keyboardBrief.StoryCount != 1 {
+		t.Fatalf("second brief = %+v, want sort_order 1 and story_count 1", keyboardBrief)
+	}
+	if !reflect.DeepEqual(keyboardBrief.CitedArticleIDs, []int64{manualStandalone}) {
+		t.Fatalf("second brief cited ids = %v, want [%d]", keyboardBrief.CitedArticleIDs, manualStandalone)
+	}
+
+	aiInput := editionFakeInput(t, fake, "Topic: Artificial Intelligence")
+	for _, id := range []int64{clusterArticleA, clusterArticleB, autoStandalone} {
+		if !strings.Contains(aiInput, fmt.Sprintf("Article ID %d", id)) {
+			t.Fatalf("AI prompt missing article ID %d: %s", id, aiInput)
+		}
+	}
+	if strings.Contains(aiInput, fmt.Sprintf("Article ID %d", manualStandalone)) {
+		t.Fatalf("AI prompt leaked the manual topic's article: %s", aiInput)
+	}
+	keyboardInput := editionFakeInput(t, fake, "Topic: Mechanical Keyboards")
+	if strings.Contains(keyboardInput, fmt.Sprintf("Article ID %d", autoStandalone)) {
+		t.Fatalf("keyboard prompt leaked an AI-topic article: %s", keyboardInput)
+	}
+	if !strings.Contains(keyboardInput, "Split ergonomic keyboards") {
+		t.Fatalf("keyboard prompt missing the custom topic prompt: %s", keyboardInput)
+	}
+
+	countRows := func(query string, args ...any) int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, query, args...).Scan(&count); err != nil {
+			t.Fatalf("count query %q: %v", query, err)
+		}
+		return count
+	}
+	if got := countRows(`SELECT count(*) FROM editions`); got != 1 {
+		t.Fatalf("editions rows = %d, want 1", got)
+	}
+	if got := countRows(`SELECT count(*) FROM edition_topic_briefs`); got != 2 {
+		t.Fatalf("edition_topic_briefs rows = %d, want 2", got)
+	}
+	if got := countRows(`SELECT count(*) FROM edition_topic_briefs WHERE topic_id = $1`, gossipTopic); got != 0 {
+		t.Fatalf("dimmed topic briefs = %d, want 0", got)
+	}
+	if got := countRows(`SELECT count(*) FROM edition_topic_briefs WHERE topic_id = $1 AND $2 = ANY(cited_article_ids)`, aiTopic, 999999); got != 0 {
+		t.Fatalf("hallucinated article id persisted in %d briefs, want 0", got)
+	}
+
+	// A second run must clamp period_start to the previous period_end that is
+	// newer than period_end - 6h, producing a six-hour window.
+	now2 := now.Add(time.Hour)
+	second, err := generator.GenerateEdition(ctx, now2)
+	if err != nil {
+		t.Fatalf("GenerateEdition second run: %v", err)
+	}
+	if !second.PeriodStart.Equal(now2.Add(-6 * time.Hour)) {
+		t.Fatalf("second period_start = %v, want %v", second.PeriodStart, now2.Add(-6*time.Hour))
+	}
+	if !second.PeriodEnd.Equal(now2) {
+		t.Fatalf("second period_end = %v, want %v", second.PeriodEnd, now2)
+	}
+	if got := countRows(`SELECT count(*) FROM editions`); got != 2 {
+		t.Fatalf("editions rows after second run = %d, want 2", got)
+	}
+	if got := countRows(`SELECT count(*) FROM edition_topic_briefs`); got != 4 {
+		t.Fatalf("edition_topic_briefs rows after second run = %d, want 4", got)
+	}
+}
+
+func TestEditionGeneratorSkipsWhenNoRecentArticles(t *testing.T) {
+	pool := db.NewTestPool(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
+
+	topicID := editionTestTopic(t, pool, "ai", "Artificial Intelligence", "AI and machine learning", "auto", "")
+	fake := &editionFakeGenerator{
+		defaultReply: editionTopicReply{summaryMD: "A short brief."},
+		blurb:        "A quiet edition.",
+	}
+	generator := NewEditionGenerator(pool, fake, "test-llm", "UTC", nil)
+
+	if _, err := generator.GenerateEdition(ctx, now); err == nil {
+		t.Fatal("GenerateEdition with no articles succeeded, want an error")
+	}
+	if fake.callCount() != 0 {
+		t.Fatalf("generator calls with no articles = %d, want 0", fake.callCount())
+	}
+
+	hasNew, err := generator.HasNewArticlesSinceLatest(ctx)
+	if err != nil {
+		t.Fatalf("HasNewArticlesSinceLatest with no articles: %v", err)
+	}
+	if hasNew {
+		t.Fatal("HasNewArticlesSinceLatest = true with no articles, want false")
+	}
+
+	feedID := storyTestFeed(t, pool, "Alpha News", "https://alpha.example/rss")
+	articleID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      feedID,
+		Title:       "A recent story",
+		URL:         "https://alpha.example/recent",
+		ContentText: "Alpha has a recent story.",
+		PublishedAt: now.Add(-time.Hour),
+	})
+	editionTestTagArticle(t, pool, articleID, topicID)
+
+	hasNew, err = generator.HasNewArticlesSinceLatest(ctx)
+	if err != nil {
+		t.Fatalf("HasNewArticlesSinceLatest with a recent article: %v", err)
+	}
+	if !hasNew {
+		t.Fatal("HasNewArticlesSinceLatest = false with a recent article, want true")
+	}
+
+	edition, err := generator.GenerateEdition(ctx, now)
+	if err != nil {
+		t.Fatalf("GenerateEdition with a recent article: %v", err)
+	}
+	if fake.callCount() != 2 {
+		t.Fatalf("generator calls = %d, want 2 (topic brief + blurb)", fake.callCount())
+	}
+	if len(edition.TopicBriefs) != 1 || edition.TopicBriefs[0].StoryCount != 1 {
+		t.Fatalf("topic briefs = %+v, want one brief covering one story", edition.TopicBriefs)
+	}
+
+	hasNew, err = generator.HasNewArticlesSinceLatest(ctx)
+	if err != nil {
+		t.Fatalf("HasNewArticlesSinceLatest after generation: %v", err)
+	}
+	if hasNew {
+		t.Fatal("HasNewArticlesSinceLatest = true after covering every article, want false")
+	}
+
+	laterID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      feedID,
+		Title:       "A later story",
+		URL:         "https://alpha.example/later",
+		ContentText: "Alpha has a later story.",
+		PublishedAt: now.Add(time.Hour),
+	})
+	editionTestTagArticle(t, pool, laterID, topicID)
+
+	hasNew, err = generator.HasNewArticlesSinceLatest(ctx)
+	if err != nil {
+		t.Fatalf("HasNewArticlesSinceLatest with a later article: %v", err)
+	}
+	if !hasNew {
+		t.Fatal("HasNewArticlesSinceLatest = false with an article after period_end, want true")
+	}
+}
+
+func TestEditionGeneratorWidensWindowAndSkipsEmptyTopics(t *testing.T) {
+	pool := db.NewTestPool(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
+
+	olderTopic := editionTestTopic(t, pool, "older", "Older Story", "A story from three days ago", "auto", "")
+	staleTopic := editionTestTopic(t, pool, "stale", "Stale Story", "A story from ten days ago", "auto", "")
+	editionTestTopic(t, pool, "empty", "Empty Topic", "No stories at all", "auto", "")
+
+	feedID := storyTestFeed(t, pool, "Alpha News", "https://alpha.example/rss")
+	olderArticle := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      feedID,
+		Title:       "Three-day-old story",
+		URL:         "https://alpha.example/older",
+		ContentText: "Alpha covered this three days ago.",
+		PublishedAt: now.Add(-3 * 24 * time.Hour),
+	})
+	staleArticle := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      feedID,
+		Title:       "Ten-day-old story",
+		URL:         "https://alpha.example/stale",
+		ContentText: "Alpha covered this ten days ago.",
+		PublishedAt: now.Add(-10 * 24 * time.Hour),
+	})
+	editionTestTagArticle(t, pool, olderArticle, olderTopic)
+	editionTestTagArticle(t, pool, staleArticle, staleTopic)
+
+	fake := &editionFakeGenerator{
+		defaultReply: editionTopicReply{
+			summaryMD: "An [older story](https://alpha.example/older) resurfaced.",
+			citedIDs:  []int64{olderArticle},
+		},
+		blurb: "A quieter edition.",
+	}
+	generator := NewEditionGenerator(pool, fake, "test-llm", "UTC", nil)
+
+	edition, err := generator.GenerateEdition(ctx, now)
+	if err != nil {
+		t.Fatalf("GenerateEdition: %v", err)
+	}
+	if len(edition.TopicBriefs) != 1 {
+		t.Fatalf("topic briefs = %d, want 1 (only the widened topic): %+v", len(edition.TopicBriefs), edition.TopicBriefs)
+	}
+	brief := edition.TopicBriefs[0]
+	if brief.TopicName != "Older Story" || brief.StoryCount != 1 {
+		t.Fatalf("brief = %+v, want Older Story with one story", brief)
+	}
+	if !reflect.DeepEqual(brief.CitedArticleIDs, []int64{olderArticle}) {
+		t.Fatalf("cited ids = %v, want [%d]", brief.CitedArticleIDs, olderArticle)
+	}
+
+	olderInput := editionFakeInput(t, fake, "Topic: Older Story")
+	if !strings.Contains(olderInput, fmt.Sprintf("Article ID %d", olderArticle)) {
+		t.Fatalf("widened prompt missing the older article: %s", olderInput)
+	}
+	if strings.Contains(olderInput, fmt.Sprintf("Article ID %d", staleArticle)) {
+		t.Fatalf("widened prompt leaked a ten-day-old article: %s", olderInput)
+	}
+	fake.mu.Lock()
+	for _, input := range fake.inputs {
+		if strings.Contains(input, "Topic: Empty Topic") || strings.Contains(input, "Topic: Stale Story") {
+			fake.mu.Unlock()
+			t.Fatalf("generator was called for a topic with no stories in seven days: %s", input)
+		}
+	}
+	fake.mu.Unlock()
+
+	var briefs int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM edition_topic_briefs`).Scan(&briefs); err != nil {
+		t.Fatalf("count edition briefs: %v", err)
+	}
+	if briefs != 1 {
+		t.Fatalf("edition_topic_briefs rows = %d, want 1", briefs)
+	}
+}
