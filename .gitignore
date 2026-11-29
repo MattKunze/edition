@@ -10,7 +10,13 @@ web/node_modules/
 
 # Local database files
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
 *.db
+*.db-wal
+*.db-shm
+*.db-journal
 
 # Task/session state
 .superpowers/

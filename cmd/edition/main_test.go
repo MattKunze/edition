@@ -20,8 +20,6 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/obra/edition/internal/api"
 	"github.com/obra/edition/internal/app"
 	"github.com/obra/edition/internal/config"
@@ -29,8 +27,6 @@ import (
 	"github.com/obra/edition/internal/jobs"
 	"github.com/obra/edition/internal/model"
 )
-
-const testSchemaDSN = "postgres://edition:edition@127.0.0.1:55433/edition_test?sslmode=disable"
 
 // fixtureSite serves two RSS feeds and the readable story pages their
 // linkblog entries point at. Feed URLs use the server's 127.0.0.1 address
@@ -399,18 +395,19 @@ func testConfig() config.Config {
 }
 
 // TestEditionEndToEndPipelineAndCLI runs the full backend loop against real
-// Postgres and fake HTTP services, then dispatches the import and eval CLI
+// SQLite and fake HTTP services, then dispatches the import and eval CLI
 // subcommands.
 func TestEditionEndToEndPipelineAndCLI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
 	site := newFixtureSite(t)
 	lunarouteServer := newFakeLunaRoute(t)
 
 	application, err := app.New(ctx, testConfig(),
-		app.WithPool(pool),
+		app.WithDB(d),
 		app.WithLunaRouteBaseURL(lunarouteServer.URL+"/v1"),
 	)
 	if err != nil {
@@ -421,8 +418,8 @@ func TestEditionEndToEndPipelineAndCLI(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := server.Client()
 
-	alphaID := insertFeed(t, ctx, pool, site.alphaFeedURL(), "Alpha Ledger")
-	betaID := insertFeed(t, ctx, pool, site.betaFeedURL(), "Beta Linkblog")
+	alphaID := insertFeed(t, ctx, d, site.alphaFeedURL(), "Alpha Ledger")
+	betaID := insertFeed(t, ctx, d, site.betaFeedURL(), "Beta Linkblog")
 
 	for _, feedID := range []int64{alphaID, betaID} {
 		if err := application.Poller.PollFeedNow(ctx, feedID); err != nil {
@@ -431,18 +428,18 @@ func TestEditionEndToEndPipelineAndCLI(t *testing.T) {
 	}
 
 	var articleCount int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM articles`).Scan(&articleCount); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles`).Scan(&articleCount); err != nil {
 		t.Fatalf("count articles: %v", err)
 	}
 	if articleCount != 7 {
 		t.Fatalf("article count after polling = %d, want 7", articleCount)
 	}
 
-	drainQueue(t, ctx, pool, application.Queue)
-	assertQueueIdle(t, ctx, pool)
+	drainQueue(t, ctx, d, application.Queue)
+	assertQueueIdle(t, ctx, d)
 
 	var storyArticleIDs []int64
-	rows, err := pool.Query(ctx, `
+	rows, err := d.Query(ctx, `
 		SELECT id FROM articles
 		WHERE title IN ('Planet Labs unveils AGI-7 imaging satellite', 'Planet Labs'' AGI-7 launch, explained')
 		ORDER BY id`)
@@ -472,14 +469,14 @@ func TestEditionEndToEndPipelineAndCLI(t *testing.T) {
 		clusterFeedCount    int
 		clusterOverviewHTML string
 	)
-	if err := pool.QueryRow(ctx,
+	if err := d.QueryRow(ctx,
 		`SELECT count(*) FROM story_clusters`).Scan(&clusterCount); err != nil {
 		t.Fatalf("count story clusters: %v", err)
 	}
 	if clusterCount != 1 {
 		t.Fatalf("story cluster count = %d, want 1", clusterCount)
 	}
-	if err := pool.QueryRow(ctx, `
+	if err := d.QueryRow(ctx, `
 		SELECT id, article_count, distinct_feed_count, COALESCE(overview_html, '')
 		FROM story_clusters`).Scan(&clusterID, &clusterArticleAmt, &clusterFeedCount, &clusterOverviewHTML); err != nil {
 		t.Fatalf("load story cluster: %v", err)
@@ -497,11 +494,11 @@ func TestEditionEndToEndPipelineAndCLI(t *testing.T) {
 	if err := application.Queue.Enqueue(ctx, jobs.KindTopicDiscover, "", map[string]int{"lookback_days": 30}); err != nil {
 		t.Fatalf("enqueue topic discovery: %v", err)
 	}
-	drainQueue(t, ctx, pool, application.Queue)
-	assertQueueIdle(t, ctx, pool)
+	drainQueue(t, ctx, d, application.Queue)
+	assertQueueIdle(t, ctx, d)
 
 	var topicCount int
-	if err := pool.QueryRow(ctx,
+	if err := d.QueryRow(ctx,
 		`SELECT count(*) FROM topics WHERE status = 'active'`).Scan(&topicCount); err != nil {
 		t.Fatalf("count active topics: %v", err)
 	}
@@ -509,12 +506,12 @@ func TestEditionEndToEndPipelineAndCLI(t *testing.T) {
 		t.Fatalf("active topic count = %d, want 1", topicCount)
 	}
 
-	enqueueTopicAssignments(t, ctx, pool, application.Queue)
-	drainQueue(t, ctx, pool, application.Queue)
-	assertQueueIdle(t, ctx, pool)
+	enqueueTopicAssignments(t, ctx, d, application.Queue)
+	drainQueue(t, ctx, d, application.Queue)
+	assertQueueIdle(t, ctx, d)
 
 	var taggedArticles int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM article_topics`).Scan(&taggedArticles); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM article_topics`).Scan(&taggedArticles); err != nil {
 		t.Fatalf("count article topics: %v", err)
 	}
 	if taggedArticles != 5 {
@@ -628,8 +625,7 @@ func TestEditionEndToEndPipelineAndCLI(t *testing.T) {
 	assertSidebar(t, sidebar, 5, 3, map[int64]int{alphaID: 3, betaID: 2})
 
 	// CLI dispatch: import and cluster-eval run against the same migrated
-	// schema through DATABASE_URL.
-	t.Setenv("DATABASE_URL", schemaDSN(t, ctx, pool))
+	// database through EDITION_DB_PATH.
 	t.Setenv("LUNAROUTE_BASE_URL", lunarouteServer.URL+"/v1")
 	t.Setenv("LUNAROUTE_API_KEY", "test-lunaroute-key")
 
@@ -691,11 +687,11 @@ func TestEditionEndToEndPipelineAndCLI(t *testing.T) {
 // plain HTTP but become Secure behind TLS or X-Forwarded-Proto: https.
 func TestLoginCookieSecureFlag(t *testing.T) {
 	ctx := context.Background()
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 
 	cfg := testConfig()
 	cfg.Password = "correct horse battery staple"
-	application, err := app.New(ctx, cfg, app.WithPool(pool))
+	application, err := app.New(ctx, cfg, app.WithDB(d))
 	if err != nil {
 		t.Fatalf("app.New: %v", err)
 	}
@@ -752,7 +748,7 @@ func TestAppRunsHydrateJobsWithoutAI(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	site := newFixtureSite(t)
 
 	cfg := testConfig()
@@ -760,7 +756,7 @@ func TestAppRunsHydrateJobsWithoutAI(t *testing.T) {
 	cfg.Addr = "127.0.0.1:0"
 
 	application, err := app.New(ctx, cfg,
-		app.WithPool(pool),
+		app.WithDB(d),
 		app.WithHTTPClient(site.server.Client()),
 	)
 	if err != nil {
@@ -768,18 +764,19 @@ func TestAppRunsHydrateJobsWithoutAI(t *testing.T) {
 	}
 
 	var feedID int64
-	if err := pool.QueryRow(ctx, `
+	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO feeds (kind, url, title, paused)
-		VALUES ('rss', $1, 'Hydrate Feed', true)
+		VALUES ('rss', ?, 'Hydrate Feed', true)
 		RETURNING id`, site.alphaFeedURL()).Scan(&feedID); err != nil {
 		t.Fatalf("insert feed: %v", err)
 	}
 
 	var articleID int64
-	if err := pool.QueryRow(ctx, `
+	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO articles (feed_id, guid, url, title, content_text, published_at)
-		VALUES ($1, 'hydrate-guid', $2, 'Hydrate me', 'tiny teaser', now())
-		RETURNING id`, feedID, site.base+"/story/planet-agi7").Scan(&articleID); err != nil {
+		VALUES (?, 'hydrate-guid', ?, 'Hydrate me', 'tiny teaser', ?)
+		RETURNING id`,
+		feedID, site.base+"/story/planet-agi7", db.FormatTime(time.Now().UTC())).Scan(&articleID); err != nil {
 		t.Fatalf("insert article: %v", err)
 	}
 
@@ -803,7 +800,7 @@ func TestAppRunsHydrateJobsWithoutAI(t *testing.T) {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var open int
-		if err := pool.QueryRow(ctx,
+		if err := d.QueryRow(ctx,
 			`SELECT count(*) FROM jobs WHERE status <> 'done'`).Scan(&open); err != nil {
 			t.Fatalf("count open jobs: %v", err)
 		}
@@ -811,7 +808,7 @@ func TestAppRunsHydrateJobsWithoutAI(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			rows, queryErr := pool.Query(ctx,
+			rows, queryErr := d.Query(ctx,
 				`SELECT kind, status, attempts, COALESCE(last_error, '') FROM jobs ORDER BY id`)
 			if queryErr == nil {
 				defer rows.Close()
@@ -839,9 +836,9 @@ func TestAppRunsHydrateJobsWithoutAI(t *testing.T) {
 	}
 
 	var extractionStatus, extractedText string
-	if err := pool.QueryRow(ctx, `
+	if err := d.QueryRow(ctx, `
 		SELECT extraction_status, COALESCE(extracted_text, '')
-		FROM articles WHERE id = $1`, articleID).Scan(&extractionStatus, &extractedText); err != nil {
+		FROM articles WHERE id = ?`, articleID).Scan(&extractionStatus, &extractedText); err != nil {
 		t.Fatalf("read hydrated article: %v", err)
 	}
 	if extractionStatus != "ok" || extractedText == "" {
@@ -850,7 +847,7 @@ func TestAppRunsHydrateJobsWithoutAI(t *testing.T) {
 	}
 
 	var embedJobs int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = $1`, jobs.KindEmbed).Scan(&embedJobs); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = ?`, jobs.KindEmbed).Scan(&embedJobs); err != nil {
 		t.Fatalf("count embed jobs: %v", err)
 	}
 	if embedJobs != 0 {
@@ -858,8 +855,8 @@ func TestAppRunsHydrateJobsWithoutAI(t *testing.T) {
 	}
 
 	var topicAttempts int
-	if err := pool.QueryRow(ctx, `
-		SELECT attempts FROM jobs WHERE kind = $1`, jobs.KindTopicAssign).Scan(&topicAttempts); err != nil {
+	if err := d.QueryRow(ctx, `
+		SELECT attempts FROM jobs WHERE kind = ?`, jobs.KindTopicAssign).Scan(&topicAttempts); err != nil {
 		t.Fatalf("read topic assign job: %v", err)
 	}
 	if topicAttempts != 0 {
@@ -873,28 +870,29 @@ func TestReclusterReembedsArticlesMissingConfiguredModel(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
-	t.Setenv("DATABASE_URL", schemaDSN(t, ctx, pool))
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
 	t.Setenv("EDITION_EMBED_MODEL", "emb-qwen3")
 	t.Setenv("LUNAROUTE_API_KEY", "")
 
 	var feedID int64
-	if err := pool.QueryRow(ctx, `
+	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO feeds (kind, url, title)
 		VALUES ('rss', 'https://example.com/feed.xml', 'Recluster Feed')
 		RETURNING id`).Scan(&feedID); err != nil {
 		t.Fatalf("insert feed: %v", err)
 	}
 	var articleID int64
-	if err := pool.QueryRow(ctx, `
+	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO articles (feed_id, guid, url, title, published_at)
-		VALUES ($1, 'recluster-guid', 'https://example.com/story', 'Recluster story', now())
-		RETURNING id`, feedID).Scan(&articleID); err != nil {
+		VALUES (?, 'recluster-guid', 'https://example.com/story', 'Recluster story', ?)
+		RETURNING id`, feedID, db.FormatTime(time.Now().UTC())).Scan(&articleID); err != nil {
 		t.Fatalf("insert article: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `
+	if _, err := d.Exec(ctx, `
 		INSERT INTO article_embeddings (article_id, model, dims, embedding)
-		VALUES ($1, 'emb-nomic-moe', 3, '[1,2,3]')`, articleID); err != nil {
+		VALUES (?, 'emb-nomic-moe', 3, ?)`,
+		articleID, db.EncodeVector([]float32{1, 2, 3})); err != nil {
 		t.Fatalf("insert embedding: %v", err)
 	}
 
@@ -903,7 +901,7 @@ func TestReclusterReembedsArticlesMissingConfiguredModel(t *testing.T) {
 		t.Fatalf("runCLI recluster = %d, want 0; stderr = %s", code, stderr.String())
 	}
 
-	rows, err := pool.Query(ctx, `SELECT kind FROM jobs ORDER BY id`)
+	rows, err := d.Query(ctx, `SELECT kind FROM jobs ORDER BY id`)
 	if err != nil {
 		t.Fatalf("query jobs: %v", err)
 	}
@@ -974,27 +972,27 @@ func TestEmbedBackfillCLIEmbedsNewestFirstWithoutJobs(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
-	t.Setenv("DATABASE_URL", schemaDSN(t, ctx, pool))
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
 	lunarouteServer := newFakeLunaRoute(t)
 	t.Setenv("LUNAROUTE_BASE_URL", lunarouteServer.URL+"/v1")
 	t.Setenv("LUNAROUTE_API_KEY", "test-lunaroute-key")
 	t.Setenv("EDITION_EMBED_MODEL", "emb-qwen3")
 
-	feedID := insertFeed(t, ctx, pool, "https://example.com/embed-backfill.xml", "Backfill Feed")
+	feedID := insertFeed(t, ctx, d, "https://example.com/embed-backfill.xml", "Backfill Feed")
 	base := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	articleIDs := make([]int64, 4)
 	for i := range articleIDs {
-		articleIDs[i] = queryID(t, ctx, pool, `
+		articleIDs[i] = queryID(t, ctx, d, `
 			INSERT INTO articles (feed_id, guid, url, title, content_text, published_at)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			VALUES (?, ?, ?, ?, ?, ?)
 			RETURNING id`,
 			feedID,
 			fmt.Sprintf("embed-backfill-%d", i),
 			fmt.Sprintf("https://example.com/embed-backfill/%d", i),
 			fmt.Sprintf("Backfill article %d", i),
 			strings.Repeat(fmt.Sprintf("body %d ", i), 20),
-			base.Add(time.Duration(i)*time.Hour),
+			db.FormatTime(base.Add(time.Duration(i)*time.Hour)),
 		)
 	}
 
@@ -1006,10 +1004,10 @@ func TestEmbedBackfillCLIEmbedsNewestFirstWithoutJobs(t *testing.T) {
 		t.Fatalf("embed-backfill --limit 3 stdout = %q, want the run total of 3", got)
 	}
 	wantFirstRun := []int64{articleIDs[1], articleIDs[2], articleIDs[3]}
-	if got := embeddedArticleIDs(t, ctx, pool, "emb-qwen3"); !slices.Equal(got, wantFirstRun) {
+	if got := embeddedArticleIDs(t, ctx, d, "emb-qwen3"); !slices.Equal(got, wantFirstRun) {
 		t.Fatalf("embedded article ids after --limit 3 = %v, want the three newest %v", got, wantFirstRun)
 	}
-	if got := queryID(t, ctx, pool, `SELECT count(*) FROM jobs`); got != 0 {
+	if got := queryID(t, ctx, d, `SELECT count(*) FROM jobs`); got != 0 {
 		t.Fatalf("jobs after embed-backfill = %d, want 0", got)
 	}
 
@@ -1021,21 +1019,21 @@ func TestEmbedBackfillCLIEmbedsNewestFirstWithoutJobs(t *testing.T) {
 	if got := stdout.String(); !strings.Contains(got, "Backfill complete: 1 embedded in this run.") {
 		t.Fatalf("second embed-backfill stdout = %q, want the run total of 1", got)
 	}
-	if got := embeddedArticleIDs(t, ctx, pool, "emb-qwen3"); !slices.Equal(got, articleIDs) {
+	if got := embeddedArticleIDs(t, ctx, d, "emb-qwen3"); !slices.Equal(got, articleIDs) {
 		t.Fatalf("embedded article ids after full backfill = %v, want all %v", got, articleIDs)
 	}
-	if got := queryID(t, ctx, pool, `SELECT count(*) FROM jobs`); got != 0 {
+	if got := queryID(t, ctx, d, `SELECT count(*) FROM jobs`); got != 0 {
 		t.Fatalf("jobs after full embed-backfill = %d, want 0", got)
 	}
 }
 
 // embeddedArticleIDs lists the articles embedded for modelName, ordered by id.
-func embeddedArticleIDs(t *testing.T, ctx context.Context, pool *pgxpool.Pool, modelName string) []int64 {
+func embeddedArticleIDs(t *testing.T, ctx context.Context, d *db.DB, modelName string) []int64 {
 	t.Helper()
 
-	rows, err := pool.Query(ctx, `
+	rows, err := d.Query(ctx, `
 		SELECT article_id FROM article_embeddings
-		WHERE model = $1
+		WHERE model = ?
 		ORDER BY article_id`, modelName)
 	if err != nil {
 		t.Fatalf("query embedded article ids: %v", err)
@@ -1057,29 +1055,29 @@ func embeddedArticleIDs(t *testing.T, ctx context.Context, pool *pgxpool.Pool, m
 }
 
 // queryID runs one id-returning statement and fails the test on error.
-func queryID(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) int64 {
+func queryID(t *testing.T, ctx context.Context, d *db.DB, sql string, args ...any) int64 {
 	t.Helper()
 
 	var id int64
-	if err := pool.QueryRow(ctx, sql, args...).Scan(&id); err != nil {
+	if err := d.WriteQueryRow(ctx, sql, args...).Scan(&id); err != nil {
 		t.Fatalf("query %q: %v", sql, err)
 	}
 	return id
 }
 
-func insertFeed(t *testing.T, ctx context.Context, pool *pgxpool.Pool, rawURL, title string) int64 {
+func insertFeed(t *testing.T, ctx context.Context, d *db.DB, rawURL, title string) int64 {
 	t.Helper()
 
 	var id int64
-	if err := pool.QueryRow(ctx,
-		`INSERT INTO feeds (kind, url, title) VALUES ('rss', $1, $2) RETURNING id`,
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (kind, url, title) VALUES ('rss', ?, ?) RETURNING id`,
 		rawURL, title).Scan(&id); err != nil {
 		t.Fatalf("insert feed %q: %v", rawURL, err)
 	}
 	return id
 }
 
-func drainQueue(t *testing.T, ctx context.Context, pool *pgxpool.Pool, queue *jobs.Queue) {
+func drainQueue(t *testing.T, ctx context.Context, d *db.DB, queue *jobs.Queue) {
 	t.Helper()
 
 	for i := 0; i < 1000; i++ {
@@ -1094,10 +1092,10 @@ func drainQueue(t *testing.T, ctx context.Context, pool *pgxpool.Pool, queue *jo
 	t.Fatal("queue did not drain after 1000 jobs")
 }
 
-func assertQueueIdle(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
+func assertQueueIdle(t *testing.T, ctx context.Context, d *db.DB) {
 	t.Helper()
 
-	rows, err := pool.Query(ctx, `
+	rows, err := d.Query(ctx, `
 		SELECT id, kind, status, attempts, COALESCE(last_error, '')
 		FROM jobs
 		WHERE status <> 'done'
@@ -1125,10 +1123,10 @@ func assertQueueIdle(t *testing.T, ctx context.Context, pool *pgxpool.Pool) {
 	}
 }
 
-func enqueueTopicAssignments(t *testing.T, ctx context.Context, pool *pgxpool.Pool, queue *jobs.Queue) {
+func enqueueTopicAssignments(t *testing.T, ctx context.Context, d *db.DB, queue *jobs.Queue) {
 	t.Helper()
 
-	rows, err := pool.Query(ctx, `SELECT id FROM articles ORDER BY id`)
+	rows, err := d.Query(ctx, `SELECT id FROM articles ORDER BY id`)
 	if err != nil {
 		t.Fatalf("query article ids: %v", err)
 	}
@@ -1263,30 +1261,6 @@ func assertSidebar(t *testing.T, sidebar model.SidebarData, allUnread, topicUnre
 	if len(sidebar.Feeds) != len(feedUnread) {
 		t.Fatalf("sidebar feed count = %d, want %d", len(sidebar.Feeds), len(feedUnread))
 	}
-}
-
-// schemaDSN builds a DSN that points at the per-test schema so CLI
-// subcommands operate on the same migrated data as the wired app.
-func schemaDSN(t *testing.T, ctx context.Context, pool *pgxpool.Pool) string {
-	t.Helper()
-
-	var schema string
-	if err := pool.QueryRow(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
-		t.Fatalf("read current test schema: %v", err)
-	}
-
-	base := os.Getenv("EDITION_TEST_DATABASE_URL")
-	if base == "" {
-		base = testSchemaDSN
-	}
-	parsed, err := url.Parse(base)
-	if err != nil {
-		t.Fatalf("parse test database URL: %v", err)
-	}
-	query := parsed.Query()
-	query.Set("search_path", schema+",public")
-	parsed.RawQuery = query.Encode()
-	return parsed.String()
 }
 
 // newFreshRSSSnapshot writes a minimal FreshRSS SQLite database with the

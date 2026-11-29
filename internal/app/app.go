@@ -12,8 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/obra/edition/internal/api"
 	"github.com/obra/edition/internal/clustering"
 	"github.com/obra/edition/internal/config"
@@ -67,7 +65,7 @@ const (
 // App holds every wired subsystem of an Edition server.
 type App struct {
 	Cfg              config.Config
-	Pool             *pgxpool.Pool
+	DB               *db.DB
 	Queue            *jobs.Queue
 	Poller           *feeds.Poller
 	Hydrator         *feeds.Hydrator
@@ -89,13 +87,13 @@ type App struct {
 	Auth             *api.AuthManager
 	Handler          http.Handler
 
-	ownsPool bool
-	aiReady  bool
+	ownsDB  bool
+	aiReady bool
 }
 
 // options collects the overrides New accepts.
 type options struct {
-	pool       *pgxpool.Pool
+	db         *db.DB
 	httpClient *http.Client
 	embedder   model.Embedder
 	decider    model.Decider
@@ -106,10 +104,10 @@ type options struct {
 // Option overrides one dependency of New, primarily for tests.
 type Option func(*options)
 
-// WithPool makes the app use pool instead of opening one from the
-// configuration. The caller keeps ownership of the pool.
-func WithPool(pool *pgxpool.Pool) Option {
-	return func(o *options) { o.pool = pool }
+// WithDB makes the app use d instead of opening one from the configuration.
+// The caller keeps ownership of the database.
+func WithDB(d *db.DB) Option {
+	return func(o *options) { o.db = d }
 }
 
 // WithHTTPClient makes the app use client for feed fetching and LunaRoute.
@@ -132,7 +130,7 @@ func WithLunaRouteBaseURL(baseURL string) Option {
 	return func(o *options) { o.baseURL = baseURL }
 }
 
-// New opens the database unless a pool is supplied, applies migrations, wires
+// New opens the database unless one is supplied, applies migrations, wires
 // every subsystem, and registers the background job handlers.
 func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 	var o options
@@ -140,19 +138,19 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		opt(&o)
 	}
 
-	pool := o.pool
-	ownsPool := false
-	if pool == nil {
+	d := o.db
+	ownsDB := false
+	if d == nil {
 		var err error
-		pool, err = db.Open(ctx, cfg.DatabaseURL)
+		d, err = db.Open(ctx, cfg.DatabasePath)
 		if err != nil {
 			return nil, fmt.Errorf("app: open database: %w", err)
 		}
-		ownsPool = true
+		ownsDB = true
 	}
-	if err := db.Migrate(ctx, pool); err != nil {
-		if ownsPool {
-			pool.Close()
+	if err := db.Migrate(ctx, d); err != nil {
+		if ownsDB {
+			d.Close()
 		}
 		return nil, fmt.Errorf("app: migrate database: %w", err)
 	}
@@ -181,14 +179,14 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		llm = lunarouteClient
 	}
 
-	queue := jobs.NewQueue(pool)
-	poller := feeds.NewPoller(pool, httpClient, queue, cfg.PollerWorkers)
-	hydrator := feeds.NewHydrator(pool, httpClient)
+	queue := jobs.NewQueue(d)
+	poller := feeds.NewPoller(d, httpClient, queue, cfg.PollerWorkers)
+	hydrator := feeds.NewHydrator(d, httpClient)
 	discoverer := feeds.NewDiscoverer(httpClient)
-	opml := feeds.NewOPMLService(pool)
+	opml := feeds.NewOPMLService(d)
 
-	articleEmbedder := clustering.NewArticleEmbedder(pool, embedder, queue, cfg.EmbedModel)
-	clusterer := clustering.NewStoryClusterer(pool, decider, queue, clustering.StoryConfig{
+	articleEmbedder := clustering.NewArticleEmbedder(d, embedder, queue, cfg.EmbedModel)
+	clusterer := clustering.NewStoryClusterer(d, decider, queue, clustering.StoryConfig{
 		EmbedModel:      cfg.EmbedModel,
 		DeciderModel:    cfg.DeciderModel,
 		SimThreshold:    cfg.StorySimThreshold,
@@ -198,15 +196,15 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		clean, _ := feeds.SanitizeHTML(raw)
 		return clean
 	}
-	overviewer := clustering.NewOverviewGenerator(pool, llm, cfg.LLMModel, sanitizeHTML)
-	editionGenerator := clustering.NewEditionGenerator(pool, llm, cfg.LLMModel, cfg.Timezone, sanitizeHTML)
-	topics := clustering.NewTopicManager(pool, decider, llm, clustering.TopicConfig{
+	overviewer := clustering.NewOverviewGenerator(d, llm, cfg.LLMModel, sanitizeHTML)
+	editionGenerator := clustering.NewEditionGenerator(d, llm, cfg.LLMModel, cfg.Timezone, sanitizeHTML)
+	topics := clustering.NewTopicManager(d, decider, llm, clustering.TopicConfig{
 		EmbedModel:      cfg.EmbedModel,
 		DeciderModel:    cfg.DeciderModel,
 		LLMModel:        cfg.LLMModel,
 		DecideThreshold: cfg.TopicDecideThreshold,
 	}).WithEmbedder(embedder)
-	ranker := ranking.NewRanker(pool, cfg.EmbedModel, cfg.DimThreshold)
+	ranker := ranking.NewRanker(d, cfg.EmbedModel, cfg.DimThreshold)
 
 	aiReady := cfg.LunaRouteAPIKey != "" || (o.embedder != nil && o.decider != nil && o.llm != nil)
 	// Coverage only talks to the embedding and decider models when AI is
@@ -217,30 +215,30 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		coverageEmbedder = embedder
 		coverageDecider = decider
 	}
-	editionService := service.NewEditionService(pool, queue, aiReady)
-	coverageService := service.NewCoverageService(pool, coverageEmbedder, coverageDecider,
+	editionService := service.NewEditionService(d, queue, aiReady)
+	coverageService := service.NewCoverageService(d, coverageEmbedder, coverageDecider,
 		cfg.EmbedModel, cfg.DeciderModel)
-	stream := service.NewStreamService(pool).WithEditions(editionService)
-	mutations := service.NewMutationService(pool, ranker)
-	feedService := service.NewFeedService(pool, discoverer, poller, opml).
+	stream := service.NewStreamService(d).WithEditions(editionService)
+	mutations := service.NewMutationService(d, ranker)
+	feedService := service.NewFeedService(d, discoverer, poller, opml).
 		WithEmbedModel(cfg.EmbedModel)
-	topicService := service.NewTopicService(pool, queue)
+	topicService := service.NewTopicService(d, queue)
 	if aiReady {
 		topicService = topicService.WithPreviewer(topics)
 	}
 
 	auth, err := api.NewAuthManager(cfg.Password, cfg.PasswordHash, cfg.SessionSecret)
 	if err != nil {
-		if ownsPool {
-			pool.Close()
+		if ownsDB {
+			d.Close()
 		}
 		return nil, fmt.Errorf("app: configure auth: %w", err)
 	}
 
 	spaFS, err := web.DistFS()
 	if err != nil {
-		if ownsPool {
-			pool.Close()
+		if ownsDB {
+			d.Close()
 		}
 		return nil, fmt.Errorf("app: load web assets: %w", err)
 	}
@@ -258,7 +256,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 
 	application := &App{
 		Cfg:              cfg,
-		Pool:             pool,
+		DB:               d,
 		Queue:            queue,
 		Poller:           poller,
 		Hydrator:         hydrator,
@@ -279,7 +277,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Coverage:         coverageService,
 		Auth:             auth,
 		Handler:          handler,
-		ownsPool:         ownsPool,
+		ownsDB:           ownsDB,
 		aiReady:          aiReady,
 	}
 	application.registerHandlers()
@@ -473,14 +471,27 @@ func decodeJobPayload(payload []byte, dst any) error {
 // embedding backfill, plus the HTTP server. It returns when ctx is canceled or
 // the server stops with an error, after a graceful shutdown.
 func (a *App) RunServer(ctx context.Context) error {
-	if a.ownsPool {
-		defer a.Pool.Close()
+	if a.ownsDB {
+		defer a.DB.Close()
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	var wg sync.WaitGroup
+
+	// Load the int8 vector slab in the background so /api/health answers
+	// immediately on boot instead of waiting for a large archive to warm.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if a.Cfg.EmbedModel == "" {
+			return
+		}
+		if err := a.DB.Vectors().Warm(ctx, a.Cfg.EmbedModel); err != nil && ctx.Err() == nil {
+			slog.Warn("warm vector index", "model", a.Cfg.EmbedModel, "error", err)
+		}
+	}()
 
 	wg.Add(1)
 	go func() {
@@ -580,7 +591,7 @@ func (a *App) runTopicDiscovery(ctx context.Context) {
 // active yet and enough articles are embedded to make clustering meaningful.
 func (a *App) maybeDiscoverInitialTopics(ctx context.Context) {
 	var activeTopics, embeddedArticles int
-	err := a.Pool.QueryRow(ctx, `
+	err := a.DB.QueryRow(ctx, `
 		SELECT
 			(SELECT count(*) FROM topics WHERE status = 'active'),
 			(SELECT count(*) FROM article_embeddings)`).Scan(&activeTopics, &embeddedArticles)
@@ -643,7 +654,7 @@ func (a *App) runEditionScheduler(ctx context.Context) {
 // the archive has at least one active topic plus recent articles.
 func (a *App) maybeGenerateInitialEdition(ctx context.Context) {
 	var editions int
-	if err := a.Pool.QueryRow(ctx, `SELECT count(*) FROM editions`).Scan(&editions); err != nil {
+	if err := a.DB.QueryRow(ctx, `SELECT count(*) FROM editions`).Scan(&editions); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("check initial edition", "error", err)
 		}
@@ -732,7 +743,7 @@ func (a *App) runEmbedBackfill(ctx context.Context) {
 // live embed/cluster chain the backfill must not compete with.
 func (a *App) liveJobCount(ctx context.Context) (int64, error) {
 	var count int64
-	if err := a.Pool.QueryRow(ctx, `
+	if err := a.DB.QueryRow(ctx, `
 		SELECT count(*) FROM jobs WHERE status IN ('pending', 'running')`).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count live jobs: %w", err)
 	}

@@ -1,0 +1,17 @@
+.env
+.env.*
+!.env.example
+.git
+.superpowers
+web/node_modules
+web/dist
+edition
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.db-journal
+docs/media

@@ -10,8 +10,6 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/obra/edition/internal/api"
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/jobs"
@@ -20,12 +18,12 @@ import (
 )
 
 // newEditionsCoverageTestApp mounts the editions and previous-coverage routes
-// on the shared real-Postgres API harness.
-func newEditionsCoverageTestApp(t *testing.T, pool *pgxpool.Pool, auth *api.AuthManager, aiEnabled bool) *apiTestApp {
+// on the shared real-SQLite API harness.
+func newEditionsCoverageTestApp(t *testing.T, d *db.DB, auth *api.AuthManager, aiEnabled bool) *apiTestApp {
 	t.Helper()
 
-	editions := service.NewEditionService(pool, jobs.NewQueue(pool), aiEnabled)
-	coverage := service.NewCoverageService(pool, nil, nil, "api-coverage-model", "")
+	editions := service.NewEditionService(d, jobs.NewQueue(d), aiEnabled)
+	coverage := service.NewCoverageService(d, nil, nil, "api-coverage-model", "")
 
 	jar, err := cookiejar.New(nil)
 	if err != nil {
@@ -33,10 +31,10 @@ func newEditionsCoverageTestApp(t *testing.T, pool *pgxpool.Pool, auth *api.Auth
 	}
 	router := api.NewRouter(api.RouterDeps{
 		Auth:      auth,
-		Stream:    service.NewStreamService(pool).WithEditions(editions),
-		Mutations: service.NewMutationService(pool, nil),
-		Feeds:     service.NewFeedService(pool, nil, nil, nil),
-		Topics:    service.NewTopicService(pool, nil),
+		Stream:    service.NewStreamService(d).WithEditions(editions),
+		Mutations: service.NewMutationService(d, nil),
+		Feeds:     service.NewFeedService(d, nil, nil, nil),
+		Topics:    service.NewTopicService(d, nil),
 		Editions:  editions,
 		Coverage:  coverage,
 		SPAFS: fstest.MapFS{
@@ -46,19 +44,20 @@ func newEditionsCoverageTestApp(t *testing.T, pool *pgxpool.Pool, auth *api.Auth
 
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
-	return &apiTestApp{pool: pool, server: server, client: &http.Client{Jar: jar}}
+	return &apiTestApp{db: d, server: server, client: &http.Client{Jar: jar}}
 }
 
-func seedAPIEdition(t *testing.T, ctx context.Context, pool *pgxpool.Pool, title string, start, end time.Time) int64 {
+func seedAPIEdition(t *testing.T, ctx context.Context, d *db.DB, title string, start, end time.Time) int64 {
 	t.Helper()
 	var id int64
-	if err := pool.QueryRow(ctx, `
+	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO editions (
 			cadence, title, period_start, period_end,
 			summary_md, summary_html, source_article_count
-		) VALUES ('edition', $1, $2, $3, $4, $5, 1)
+		) VALUES ('edition', ?, ?, ?, ?, ?, 1)
 		RETURNING id`,
-		title, start, end, title+" summary", "<p>"+title+" summary</p>").Scan(&id); err != nil {
+		title, db.FormatTime(start), db.FormatTime(end),
+		title+" summary", "<p>"+title+" summary</p>").Scan(&id); err != nil {
 		t.Fatalf("seed edition %q: %v", title, err)
 	}
 	return id
@@ -79,8 +78,8 @@ func TestAPIEditionsAndPreviousCoverageRoutes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	pool := db.NewTestPool(t)
-	app := newEditionsCoverageTestApp(t, pool, nil, false)
+	d := db.NewTestDB(t)
+	app := newEditionsCoverageTestApp(t, d, nil, false)
 
 	// GET /api/editions/latest always answers 200 with the uniform envelope.
 	resp := app.request(t, http.MethodGet, "/api/editions/latest", "", nil)
@@ -104,9 +103,9 @@ func TestAPIEditionsAndPreviousCoverageRoutes(t *testing.T) {
 	clusterID := app.seedCluster(t, ctx, "API editions cluster", articleID)
 
 	now := time.Now().UTC().Truncate(time.Second)
-	olderID := seedAPIEdition(t, ctx, pool, "Older Edition",
+	olderID := seedAPIEdition(t, ctx, d, "Older Edition",
 		now.Add(-30*time.Hour), now.Add(-24*time.Hour))
-	newerID := seedAPIEdition(t, ctx, pool, "Newer Edition",
+	newerID := seedAPIEdition(t, ctx, d, "Newer Edition",
 		now.Add(-12*time.Hour), now.Add(-6*time.Hour))
 
 	// GET /api/editions lists seeded editions newest period_end first.
@@ -150,14 +149,16 @@ func TestAPIEditionsAndPreviousCoverageRoutes(t *testing.T) {
 
 	// Seed fresh cache entries so a normal lookup reports Cached while
 	// ?refresh=1 / ?refresh=true bypasses them.
-	if _, err := pool.Exec(ctx, `
+	if _, err := d.Exec(ctx, `
 		INSERT INTO previous_coverage_cache (target_type, target_id, embedding_model, items_json, generated_at)
-		VALUES ('cluster', $1, 'api-coverage-model', '[]'::jsonb, now())`, clusterID); err != nil {
+		VALUES ('cluster', ?, 'api-coverage-model', '[]', ?)`,
+		clusterID, db.FormatTime(time.Now().UTC())); err != nil {
 		t.Fatalf("seed cluster coverage cache: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `
+	if _, err := d.Exec(ctx, `
 		INSERT INTO previous_coverage_cache (target_type, target_id, embedding_model, items_json, generated_at)
-		VALUES ('article', $1, 'api-coverage-model', '[]'::jsonb, now())`, articleID); err != nil {
+		VALUES ('article', ?, 'api-coverage-model', '[]', ?)`,
+		articleID, db.FormatTime(time.Now().UTC())); err != nil {
 		t.Fatalf("seed article coverage cache: %v", err)
 	}
 
@@ -216,7 +217,7 @@ func TestAPIEditionsAndPreviousCoverageRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAuthManager: %v", err)
 	}
-	authApp := newEditionsCoverageTestApp(t, pool, auth, true)
+	authApp := newEditionsCoverageTestApp(t, d, auth, true)
 	protected := []struct {
 		method string
 		path   string
@@ -237,7 +238,7 @@ func TestAPIEditionsAndPreviousCoverageRoutes(t *testing.T) {
 	}
 
 	// With AI enabled, refresh queues one job and dedupes the next request.
-	aiApp := newEditionsCoverageTestApp(t, pool, nil, true)
+	aiApp := newEditionsCoverageTestApp(t, d, nil, true)
 	resp = aiApp.requestJSON(t, http.MethodPost, "/api/editions/refresh", nil)
 	requireNoStore(t, resp)
 	var queued struct {

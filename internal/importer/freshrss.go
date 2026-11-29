@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"net/url"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -50,7 +51,7 @@ func ImportFreshRSS(ctx context.Context, d *db.DB, enqueuer model.JobEnqueuer, o
 		batchSize = defaultFreshRSSBatchSize
 	}
 
-	sqliteDB, err := sql.Open("sqlite", "file:"+opts.DBPath+"?mode=ro")
+	sqliteDB, err := sql.Open("sqlite", "file:"+(&url.URL{Path: opts.DBPath}).EscapedPath()+"?mode=ro")
 	if err != nil {
 		return stats, fmt.Errorf("open freshrss database %s: %w", opts.DBPath, err)
 	}

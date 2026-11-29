@@ -2,7 +2,7 @@
 
 Edition is a fast, self-hosted, single-user RSS and Atom feed reader designed as an attention firewall. It groups coverage of the same story into neutral multi-source briefings, organizes your subscriptions into auto-discovered and prompt-defined topic streams, and learns what you want more or less of without hiding your chronological history.
 
-Built as a single Go binary with an embedded React and TypeScript web app backed by PostgreSQL and `pgvector`.
+Built as a single static Go binary with an embedded React and TypeScript web app, backed by pure-Go SQLite in WAL mode, FTS5 full-text search, and an in-process vector index.
 
 ![Edition desktop reading stream](docs/media/edition-desktop.png)
 
@@ -44,7 +44,7 @@ Built as a single Go binary with an embedded React and TypeScript web app backed
 
 ## Architecture
 
-Edition runs a PostgreSQL-backed job queue (`FOR UPDATE SKIP LOCKED`) inside the server process. Incoming articles flow through hydration, embedding, event clustering, neutral overview generation, topic classification, and affinity ranking:
+Edition runs a SQLite-backed job queue inside the server process. A serialized single writer and concurrent readers share one WAL-mode database file. Incoming articles flow through hydration, embedding, event clustering, neutral overview generation, topic classification, and affinity ranking:
 
 ```mermaid
 flowchart LR
@@ -59,7 +59,7 @@ flowchart LR
   Ranker --> API["Go HTTP API & Embedded React SPA"]
 ```
 
-- **Storage:** PostgreSQL 17 with `pgvector` (supports variable-dimension embeddings cleanly across 768, 1024, and 3584 dimensions).
+- **Storage:** Pure-Go SQLite (`modernc.org/sqlite`, `CGO_ENABLED=0`) in WAL mode with a serialized single writer and concurrent readers. FTS5 full-text search covers article search, and an in-process int8-quantized vector index with exact float32 reranking covers embedding similarity. Everything lives in one file, `edition.db`, so no external database server is needed. Back up by stopping Edition and copying that file.
 - **AI pipeline:** Uses LunaRoute (`https://gw.lunaroute.com/v1`) for embeddings (`/v1/embeddings`), fast calibrated yes/no decisions (`/v1/systemone`, e.g., `djev` or `pplx-decider-v1.3`), and structured JSON generation (`/v1/responses`, e.g., `deepseek-4.1-flash-background`). All models are runtime-configurable through environment variables.
 
 ## Quick start (Docker Compose)
@@ -72,11 +72,13 @@ flowchart LR
 
    Edit `.env` and set `LUNAROUTE_API_KEY` (and optionally `EDITION_PASSWORD` or `EDITION_PASSWORD_HASH` if exposing Edition outside a private Tailscale network). Leave password variables blank to run without login on a private network.
 
-2. Build and start PostgreSQL and Edition:
+2. Build and start Edition:
 
    ```bash
    docker compose up -d --build
    ```
+
+   The database persists in the `edition_data` Docker volume at `/data/edition.db`.
 
 3. Open `http://localhost:8080` (or `http://<your-host>:8080` over Tailscale). Check server health at:
 
@@ -90,7 +92,7 @@ See [`.env.example`](.env.example) for the complete list. Key environment variab
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | `postgres://edition:edition@127.0.0.1:55432/edition?sslmode=disable` | PostgreSQL connection string |
+| `EDITION_DB_PATH` | `edition.db` | SQLite database file (`/data/edition.db` under Docker Compose) |
 | `EDITION_ADDR` | `:8080` | HTTP listen address |
 | `EDITION_PORT` | `8080` | Host port exposed by `compose.yaml` |
 | `EDITION_PASSWORD` / `EDITION_PASSWORD_HASH` | *(empty)* | Optional single-user login password or bcrypt hash |
@@ -100,10 +102,15 @@ See [`.env.example`](.env.example) for the complete list. Key environment variab
 | `EDITION_EMBED_MODEL` | `emb-qwen3` | Embedding model for vectors |
 | `EDITION_DECIDER_MODEL` | `pplx-decider-v1.3` | Decision model (`djev`, `pplx-decider-v1.3`, or `clairic-flash`) |
 | `EDITION_LLM_MODEL` | `deepseek-4.1-flash-background` | Full LLM for neutral overviews and topic naming |
+| `EDITION_ALLOW_PRIVATE_FEEDS` | `false` | Allow feed fetches that resolve to private or loopback IP addresses (local testing only) |
+| `EDITION_POLLER_WORKERS` | `8` | Concurrent feed poll workers |
+| `EDITION_CLUSTER_WINDOW_DAYS` | `30` | Lookback window in days for automatic topic discovery |
 | `EDITION_STORY_SIM_THRESHOLD` | `0.72` | Cosine similarity floor for story cluster candidates |
 | `EDITION_STORY_DECIDE_THRESHOLD` | `0.70` | Decision probability floor to merge into a story cluster |
 | `EDITION_TOPIC_DECIDE_THRESHOLD` | `0.65` | Decision probability floor for topic assignment |
 | `EDITION_DIM_THRESHOLD` | `-0.35` | Affinity score threshold below which items soft-dim |
+| `EDITION_EMBED_BACKFILL` | `true` | Embed historical articles missing an embedding in the background |
+| `EDITION_TIMEZONE` | `UTC` | IANA timezone for edition titles and daypart labels |
 
 ## CLI commands
 
@@ -114,11 +121,23 @@ Build the standalone binary with `make build`:
 ./edition import-freshrss --db /path/to/freshrss.sqlite --cluster-days 30
 ./edition recluster --days 30 [--topics-only] [--run-now]
 ./edition cluster-eval --out ./eval-report --days 7 --embed emb-qwen3 --deciders djev,pplx-decider-v1.3
+./edition embed-backfill [--batch-size 64] [--limit 0]
 ```
 
 - **`import-freshrss`**: Imports categories, feeds, articles, read state, and starred favorites from a FreshRSS SQLite database, then enqueues embedding and clustering jobs for recent entries.
 - **`recluster`**: Re-runs story clustering and/or topic discovery across the specified lookback window.
 - **`cluster-eval`**: Benchmarks embedding and decision model combinations against your real imported feeds and writes an HTML comparison report.
+- **`embed-backfill`**: Embeds historical articles that are missing an embedding for the configured model, newest first.
+
+### Migrating from PostgreSQL
+
+An existing PostgreSQL Edition database can be copied into SQLite with the `pg2sqlite` command. The Postgres connection is read-only:
+
+```bash
+go run ./cmd/pg2sqlite --pg 'postgres://edition:edition@127.0.0.1:55432/edition?sslmode=disable' --sqlite edition.db
+```
+
+The migrator preserves primary keys, rebuilds FTS and vector statistics, verifies row counts and ID ranges, and removes the target on failure. Pass `--overwrite` to replace an existing non-empty target.
 
 ## Keyboard shortcuts
 
@@ -142,11 +161,11 @@ Build the standalone binary with `make build`:
 
 ## Development
 
-Requires Go 1.26+, Node.js 22+, and PostgreSQL 17 with `pgvector`.
+Requires Go 1.26+ and Node.js 22+ only. No external database server is needed; backend tests create temporary SQLite files and clean up after themselves.
 
 ```bash
-# Run backend tests against an isolated test database
-EDITION_TEST_DATABASE_URL="postgres://edition:edition@127.0.0.1:55433/edition_test?sslmode=disable" go test -count=1 ./...
+# Run backend tests against self-contained temporary SQLite files
+go test -race -count=1 ./...
 
 # Run frontend unit tests, typecheck, and production bundle
 npm --prefix web test -- --run

@@ -53,7 +53,7 @@ func TestAPITopicPreviewEndpoint(t *testing.T) {
 	}
 
 	// 2. With previewer wired -> returns 200 OK with Cache-Control: no-store and matches.
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	previewer := &stubTopicPreviewer{
 		result: &model.TopicPreview{
 			Matches: []model.TopicPreviewArticle{
@@ -73,10 +73,10 @@ func TestAPITopicPreviewEndpoint(t *testing.T) {
 		},
 	}
 	router := api.NewRouter(api.RouterDeps{
-		Stream:    service.NewStreamService(pool),
-		Mutations: service.NewMutationService(pool, nil),
-		Feeds:     service.NewFeedService(pool, nil, nil, nil),
-		Topics:    service.NewTopicService(pool, nil).WithPreviewer(previewer),
+		Stream:    service.NewStreamService(d),
+		Mutations: service.NewMutationService(d, nil),
+		Feeds:     service.NewFeedService(d, nil, nil, nil),
+		Topics:    service.NewTopicService(d, nil).WithPreviewer(previewer),
 		SPAFS:     fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<!doctype html>")}},
 	})
 	srv := httptest.NewServer(router)

@@ -15,8 +15,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
-
-	"github.com/jackc/pgx/v5/pgxpool"
+	"time"
 
 	"github.com/obra/edition/internal/app"
 	"github.com/obra/edition/internal/clustering"
@@ -92,16 +91,16 @@ func parseFlags(fs *flag.FlagSet, args []string, stderr io.Writer) (int, bool) {
 }
 
 // openDatabase opens the configured database and applies migrations.
-func openDatabase(ctx context.Context, cfg config.Config) (*pgxpool.Pool, error) {
-	pool, err := db.Open(ctx, cfg.DatabaseURL)
+func openDatabase(ctx context.Context, cfg config.Config) (*db.DB, error) {
+	d, err := db.Open(ctx, cfg.DatabasePath)
 	if err != nil {
 		return nil, err
 	}
-	if err := db.Migrate(ctx, pool); err != nil {
-		pool.Close()
+	if err := db.Migrate(ctx, d); err != nil {
+		d.Close()
 		return nil, fmt.Errorf("migrate database: %w", err)
 	}
-	return pool, nil
+	return d, nil
 }
 
 // runServe runs the HTTP server until SIGINT or SIGTERM.
@@ -146,7 +145,8 @@ type importStats struct {
 	JobsEnqueued    int `json:"jobs_enqueued"`
 }
 
-// runImportFreshRSS imports a FreshRSS SQLite snapshot into Postgres.
+// runImportFreshRSS imports a FreshRSS SQLite snapshot into Edition's SQLite
+// database.
 func runImportFreshRSS(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("import-freshrss", flag.ContinueOnError)
 	dbPath := fs.String("db", "", "path to the FreshRSS SQLite database (required)")
@@ -171,14 +171,14 @@ func runImportFreshRSS(args []string, stdout, stderr io.Writer) int {
 	}
 
 	ctx := context.Background()
-	pool, err := openDatabase(ctx, cfg)
+	d, err := openDatabase(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "edition import-freshrss: %v\n", err)
 		return 1
 	}
-	defer pool.Close()
+	defer d.Close()
 
-	stats, err := importer.ImportFreshRSS(ctx, pool, jobs.NewQueue(pool), importer.FreshRSSOptions{
+	stats, err := importer.ImportFreshRSS(ctx, d, jobs.NewQueue(d), importer.FreshRSSOptions{
 		DBPath:      *dbPath,
 		ClusterDays: *clusterDays,
 		BatchSize:   *batchSize,
@@ -240,15 +240,15 @@ func runClusterEval(args []string, stdout, stderr io.Writer) int {
 	}
 
 	ctx := context.Background()
-	pool, err := openDatabase(ctx, cfg)
+	d, err := openDatabase(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "edition cluster-eval: %v\n", err)
 		return 1
 	}
-	defer pool.Close()
+	defer d.Close()
 
 	client := lunaroute.NewClient(cfg.LunaRouteBaseURL, cfg.LunaRouteAPIKey, nil)
-	summary, err := clustering.RunClusterEval(ctx, pool, client, client, client, clustering.EvalOptions{
+	summary, err := clustering.RunClusterEval(ctx, d, client, client, client, clustering.EvalOptions{
 		Days:          *days,
 		EmbedModels:   splitCSV(*embedModels),
 		DeciderModels: splitCSV(*deciderModels),
@@ -307,26 +307,28 @@ func runRecluster(args []string, stdout, stderr io.Writer) int {
 	}
 
 	ctx := context.Background()
-	pool, err := openDatabase(ctx, cfg)
+	d, err := openDatabase(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "edition recluster: %v\n", err)
 		return 1
 	}
-	defer pool.Close()
+	defer d.Close()
 
-	queue := jobs.NewQueue(pool)
+	queue := jobs.NewQueue(d)
 	embedCount, clusterCount := 0, 0
 
 	if !*topicsOnly {
-		rows, err := pool.Query(ctx, `
+		rows, err := d.Query(ctx, `
 			SELECT a.id,
 			       EXISTS (
 			           SELECT 1 FROM article_embeddings e
-			           WHERE e.article_id = a.id AND e.model = $2
+			           WHERE e.article_id = a.id AND e.model = ?
 			       )
 			FROM articles a
-			WHERE a.published_at >= now() - ($1::int * interval '1 day')
-			ORDER BY a.id`, *days, cfg.EmbedModel)
+			WHERE a.published_at >= ?
+			ORDER BY a.id`,
+			cfg.EmbedModel,
+			db.FormatTime(time.Now().UTC().Add(-time.Duration(*days)*24*time.Hour)))
 		if err != nil {
 			fmt.Fprintf(stderr, "edition recluster: query recent articles: %v\n", err)
 			return 1
@@ -390,7 +392,7 @@ func runRecluster(args []string, stdout, stderr io.Writer) int {
 		embedCount, clusterCount)
 
 	if *runNow {
-		application, err := app.New(ctx, cfg, app.WithPool(pool))
+		application, err := app.New(ctx, cfg, app.WithDB(d))
 		if err != nil {
 			fmt.Fprintf(stderr, "edition recluster: %v\n", err)
 			return 1
@@ -453,15 +455,15 @@ func runEmbedBackfill(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := openDatabase(ctx, cfg)
+	d, err := openDatabase(ctx, cfg)
 	if err != nil {
 		fmt.Fprintf(stderr, "edition embed-backfill: %v\n", err)
 		return 1
 	}
-	defer pool.Close()
+	defer d.Close()
 
 	client := lunaroute.NewClient(cfg.LunaRouteBaseURL, cfg.LunaRouteAPIKey, nil)
-	embedder := clustering.NewArticleEmbedder(pool, client, jobs.NewQueue(pool), cfg.EmbedModel)
+	embedder := clustering.NewArticleEmbedder(d, client, jobs.NewQueue(d), cfg.EmbedModel)
 
 	embedded := 0
 	for *limit == 0 || embedded < *limit {

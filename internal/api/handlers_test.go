@@ -18,8 +18,6 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/obra/edition/internal/api"
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
@@ -70,25 +68,27 @@ func (p *recordingPoller) PollFeedNow(ctx context.Context, feedID int64) error {
 // article vote, then its cluster's vote, then the average of its topic votes.
 // Articles are dimmed when the resulting affinity is <= -0.35.
 type sqlRanker struct {
-	pool *pgxpool.Pool
+	db *db.DB
 }
 
 var _ model.ScoreRecomputer = (*sqlRanker)(nil)
 
 func (r *sqlRanker) RecomputeRecent(ctx context.Context) error {
-	if _, err := r.pool.Exec(ctx, `
+	// SQLite's parser needs a WHERE clause on an INSERT ... SELECT before
+	// ON CONFLICT, or it reads ON as the ON clause of a join.
+	if _, err := r.db.Exec(ctx, `
 		WITH scored AS (
 			SELECT a.id AS article_id,
 				COALESCE(
-					(SELECT fb.value::real
+					(SELECT CAST(fb.value AS REAL)
 					   FROM feedback fb
 					  WHERE fb.target_type = 'article' AND fb.target_id = a.id),
-					(SELECT fb.value::real
+					(SELECT CAST(fb.value AS REAL)
 					   FROM story_cluster_articles sca
 					   JOIN feedback fb
 					     ON fb.target_type = 'cluster' AND fb.target_id = sca.cluster_id
 					  WHERE sca.article_id = a.id),
-					(SELECT avg(fb.value)::real
+					(SELECT avg(fb.value)
 					   FROM article_topics at
 					   JOIN feedback fb
 					     ON fb.target_type = 'topic' AND fb.target_id = at.topic_id
@@ -98,11 +98,13 @@ func (r *sqlRanker) RecomputeRecent(ctx context.Context) error {
 			FROM articles a
 		)
 		INSERT INTO article_scores (article_id, affinity_score, is_dimmed, updated_at)
-		SELECT article_id, affinity, affinity <= -0.35, now() FROM scored
+		SELECT article_id, affinity, affinity <= -0.35, ? FROM scored
+		WHERE true
 		ON CONFLICT (article_id) DO UPDATE
-		SET affinity_score = EXCLUDED.affinity_score,
-		    is_dimmed = EXCLUDED.is_dimmed,
-		    updated_at = now()`); err != nil {
+		SET affinity_score = excluded.affinity_score,
+		    is_dimmed = excluded.is_dimmed,
+		    updated_at = excluded.updated_at`,
+		db.FormatTime(time.Now().UTC())); err != nil {
 		return fmt.Errorf("recompute article scores: %w", err)
 	}
 	return nil
@@ -136,7 +138,7 @@ type apiOPMLOutline struct {
 // sqlOPMLCodec implements model.OPMLCodec by parsing and writing OPML 2.0 XML
 // and reading/writing the feeds table through SQL.
 type sqlOPMLCodec struct {
-	pool *pgxpool.Pool
+	db *db.DB
 }
 
 var _ model.OPMLCodec = (*sqlOPMLCodec)(nil)
@@ -163,13 +165,17 @@ func (c *sqlOPMLCodec) ImportOPML(ctx context.Context, r io.Reader) (int, error)
 				if title == "" {
 					title = outline.XMLURL
 				}
-				tag, err := c.pool.Exec(ctx, `
-					INSERT INTO feeds (kind, url, title) VALUES ('rss', $1, $2)
+				tag, err := c.db.Exec(ctx, `
+					INSERT INTO feeds (kind, url, title) VALUES ('rss', ?, ?)
 					ON CONFLICT (url) DO NOTHING`, outline.XMLURL, title)
 				if err != nil {
 					return fmt.Errorf("import feed %q: %w", outline.XMLURL, err)
 				}
-				imported += int(tag.RowsAffected())
+				affected, err := tag.RowsAffected()
+				if err != nil {
+					return fmt.Errorf("count imported feed %q: %w", outline.XMLURL, err)
+				}
+				imported += int(affected)
 			}
 			if err := walk(outline.Children); err != nil {
 				return err
@@ -184,7 +190,7 @@ func (c *sqlOPMLCodec) ImportOPML(ctx context.Context, r io.Reader) (int, error)
 }
 
 func (c *sqlOPMLCodec) ExportOPML(ctx context.Context, w io.Writer) error {
-	rows, err := c.pool.Query(ctx, `SELECT url, title FROM feeds ORDER BY lower(title), id`)
+	rows, err := c.db.Query(ctx, `SELECT url, title FROM feeds ORDER BY lower(title), id`)
 	if err != nil {
 		return fmt.Errorf("query OPML feeds: %w", err)
 	}
@@ -219,10 +225,10 @@ func (c *sqlOPMLCodec) ExportOPML(ctx context.Context, w io.Writer) error {
 	return encoder.Flush()
 }
 
-// apiTestApp wires a real Postgres schema, real services, and a real HTTP
+// apiTestApp wires a real SQLite schema, real services, and a real HTTP
 // server behind the router under test.
 type apiTestApp struct {
-	pool       *pgxpool.Pool
+	db         *db.DB
 	server     *httptest.Server
 	client     *http.Client
 	discoverer *recordingDiscoverer
@@ -232,7 +238,7 @@ type apiTestApp struct {
 func newAPITestApp(t *testing.T, auth *api.AuthManager) *apiTestApp {
 	t.Helper()
 
-	pool := db.NewTestPool(t)
+	d := db.NewTestDB(t)
 	discoverer := &recordingDiscoverer{feeds: []model.DiscoveredFeed{
 		{URL: "https://discover.example/feed.xml", Title: "Discovered Feed", Type: "rss"},
 	}}
@@ -245,10 +251,10 @@ func newAPITestApp(t *testing.T, auth *api.AuthManager) *apiTestApp {
 
 	router := api.NewRouter(api.RouterDeps{
 		Auth:      auth,
-		Stream:    service.NewStreamService(pool),
-		Mutations: service.NewMutationService(pool, &sqlRanker{pool: pool}),
-		Feeds:     service.NewFeedService(pool, discoverer, poller, &sqlOPMLCodec{pool: pool}),
-		Topics:    service.NewTopicService(pool, nil),
+		Stream:    service.NewStreamService(d),
+		Mutations: service.NewMutationService(d, &sqlRanker{db: d}),
+		Feeds:     service.NewFeedService(d, discoverer, poller, &sqlOPMLCodec{db: d}),
+		Topics:    service.NewTopicService(d, nil),
 		SPAFS: fstest.MapFS{
 			"index.html": &fstest.MapFile{Data: []byte(apiTestIndexHTML)},
 		},
@@ -258,7 +264,7 @@ func newAPITestApp(t *testing.T, auth *api.AuthManager) *apiTestApp {
 	t.Cleanup(server.Close)
 
 	return &apiTestApp{
-		pool:       pool,
+		db:         d,
 		server:     server,
 		client:     &http.Client{Jar: jar},
 		discoverer: discoverer,
@@ -352,8 +358,8 @@ func decodeAPIError(t *testing.T, resp *http.Response, wantStatus int) string {
 func (a *apiTestApp) seedFeed(t *testing.T, ctx context.Context, url, title string) int64 {
 	t.Helper()
 	var id int64
-	if err := a.pool.QueryRow(ctx,
-		`INSERT INTO feeds (kind, url, title) VALUES ('rss', $1, $2) RETURNING id`,
+	if err := a.db.WriteQueryRow(ctx,
+		`INSERT INTO feeds (kind, url, title) VALUES ('rss', ?, ?) RETURNING id`,
 		url, title).Scan(&id); err != nil {
 		t.Fatalf("seed feed %q: %v", url, err)
 	}
@@ -363,12 +369,12 @@ func (a *apiTestApp) seedFeed(t *testing.T, ctx context.Context, url, title stri
 func (a *apiTestApp) seedArticle(t *testing.T, ctx context.Context, feedID int64, guid string, publishedAt time.Time, isRead bool) int64 {
 	t.Helper()
 	var id int64
-	if err := a.pool.QueryRow(ctx, `
+	if err := a.db.WriteQueryRow(ctx, `
 		INSERT INTO articles (feed_id, guid, url, title, published_at, is_read, read_at)
-		VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 THEN now() ELSE NULL END)
+		VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? THEN ? ELSE NULL END)
 		RETURNING id`,
 		feedID, guid, "https://api.example/articles/"+guid, "Article "+guid,
-		publishedAt, isRead).Scan(&id); err != nil {
+		db.FormatTime(publishedAt), isRead, isRead, db.FormatTime(time.Now().UTC())).Scan(&id); err != nil {
 		t.Fatalf("seed article %q: %v", guid, err)
 	}
 	return id
@@ -377,8 +383,8 @@ func (a *apiTestApp) seedArticle(t *testing.T, ctx context.Context, feedID int64
 func (a *apiTestApp) seedTopic(t *testing.T, ctx context.Context, slug, name string) int64 {
 	t.Helper()
 	var id int64
-	if err := a.pool.QueryRow(ctx,
-		`INSERT INTO topics (slug, name, description) VALUES ($1, $2, $3) RETURNING id`,
+	if err := a.db.WriteQueryRow(ctx,
+		`INSERT INTO topics (slug, name, description) VALUES (?, ?, ?) RETURNING id`,
 		slug, name, name+" description").Scan(&id); err != nil {
 		t.Fatalf("seed topic %q: %v", slug, err)
 	}
@@ -387,17 +393,20 @@ func (a *apiTestApp) seedTopic(t *testing.T, ctx context.Context, slug, name str
 
 func (a *apiTestApp) seedCluster(t *testing.T, ctx context.Context, headline string, memberIDs ...int64) int64 {
 	t.Helper()
+	now := time.Now().UTC()
 	var id int64
-	if err := a.pool.QueryRow(ctx, `
+	if err := a.db.WriteQueryRow(ctx, `
 		INSERT INTO story_clusters (headline, overview_html, first_published_at, last_published_at, article_count)
-		VALUES ($1, $2, now() - interval '3 hours', now() - interval '1 hour', $3)
+		VALUES (?, ?, ?, ?, ?)
 		RETURNING id`,
-		headline, "<p>"+headline+"</p>", len(memberIDs)).Scan(&id); err != nil {
+		headline, "<p>"+headline+"</p>",
+		db.FormatTime(now.Add(-3*time.Hour)), db.FormatTime(now.Add(-time.Hour)),
+		len(memberIDs)).Scan(&id); err != nil {
 		t.Fatalf("seed cluster %q: %v", headline, err)
 	}
 	for _, articleID := range memberIDs {
-		if _, err := a.pool.Exec(ctx,
-			`INSERT INTO story_cluster_articles (cluster_id, article_id) VALUES ($1, $2)`,
+		if _, err := a.db.Exec(ctx,
+			`INSERT INTO story_cluster_articles (cluster_id, article_id) VALUES (?, ?)`,
 			id, articleID); err != nil {
 			t.Fatalf("add article %d to cluster %d: %v", articleID, id, err)
 		}
@@ -407,8 +416,8 @@ func (a *apiTestApp) seedCluster(t *testing.T, ctx context.Context, headline str
 
 func (a *apiTestApp) assignTopic(t *testing.T, ctx context.Context, articleID, topicID int64) {
 	t.Helper()
-	if _, err := a.pool.Exec(ctx,
-		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES ($1, $2, 0.9)`,
+	if _, err := a.db.Exec(ctx,
+		`INSERT INTO article_topics (article_id, topic_id, confidence) VALUES (?, ?, 0.9)`,
 		articleID, topicID); err != nil {
 		t.Fatalf("assign article %d to topic %d: %v", articleID, topicID, err)
 	}
@@ -417,8 +426,8 @@ func (a *apiTestApp) assignTopic(t *testing.T, ctx context.Context, articleID, t
 func (a *apiTestApp) rawFeedUnread(t *testing.T, ctx context.Context, feedID int64) int {
 	t.Helper()
 	var count int
-	if err := a.pool.QueryRow(ctx,
-		`SELECT count(*)::int FROM articles WHERE feed_id = $1 AND NOT is_read`,
+	if err := a.db.QueryRow(ctx,
+		`SELECT count(*) FROM articles WHERE feed_id = ? AND NOT is_read`,
 		feedID).Scan(&count); err != nil {
 		t.Fatalf("count raw unread for feed %d: %v", feedID, err)
 	}
@@ -710,7 +719,7 @@ func TestAPIMarkAllReadAndUndoBulk(t *testing.T) {
 func (a *apiTestApp) articleReadState(t *testing.T, ctx context.Context, articleID int64) bool {
 	t.Helper()
 	var isRead bool
-	if err := a.pool.QueryRow(ctx, `SELECT is_read FROM articles WHERE id = $1`, articleID).Scan(&isRead); err != nil {
+	if err := a.db.QueryRow(ctx, `SELECT is_read FROM articles WHERE id = ?`, articleID).Scan(&isRead); err != nil {
 		t.Fatalf("load article %d read state: %v", articleID, err)
 	}
 	return isRead

@@ -912,7 +912,7 @@ func TestFTS5InsertUpdateDeleteAndNonTextUpdate(t *testing.T) {
 	if err := d.WriteQueryRow(ctx, `
 		INSERT INTO articles (feed_id, guid, url, title, content_text, extracted_text, published_at)
 		VALUES (?, 'fts', 'https://example.com/fts', 'Postgres 18 arrives',
-		        'pgvector ships HNSW by default', 'readability extraction body', ?)
+		        'vector search ships HNSW by default', 'readability extraction body', ?)
 		RETURNING id`, feedID, db.Now()).Scan(&articleID); err != nil {
 		t.Fatalf("insert article: %v", err)
 	}

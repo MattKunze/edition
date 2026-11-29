@@ -463,6 +463,11 @@ func requireTestPostgres(t *testing.T) string {
 	return dsn
 }
 
+// brokenWriter fails every write, standing in for a closed stdout pipe.
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
 func TestMigratePostgresToSQLiteEndToEnd(t *testing.T) {
 	baseDSN := requireTestPostgres(t)
 	ctx := context.Background()
@@ -523,6 +528,16 @@ func TestMigratePostgresToSQLiteEndToEnd(t *testing.T) {
 	}
 	if !reflect.DeepEqual(printed.Tables, wantCounts) {
 		t.Fatalf("printed summary tables = %v, want %v", printed.Tables, wantCounts)
+	}
+
+	// A failed summary write must not delete the already-verified database.
+	if _, err := Migrate(ctx, migrateDSN, targetPath, Options{
+		BatchSize: 2, Overwrite: true, Progress: io.Discard, Summary: brokenWriter{},
+	}); err == nil {
+		t.Fatal("Migrate succeeded with a broken summary writer")
+	}
+	if _, err := os.Stat(targetPath); err != nil {
+		t.Fatalf("verified sqlite target was removed after summary failure: %v", err)
 	}
 
 	d, err := db.Open(ctx, targetPath)

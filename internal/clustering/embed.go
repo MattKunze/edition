@@ -132,6 +132,7 @@ func (e *ArticleEmbedder) EmbedArchiveBatch(ctx context.Context, batchSize int) 
 	if err := rows.Err(); err != nil {
 		return 0, fmt.Errorf("load unembedded articles: %w", err)
 	}
+	rows.Close()
 	if len(articles) == 0 {
 		return 0, nil
 	}

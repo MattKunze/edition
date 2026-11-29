@@ -1,31 +1,11 @@
 services:
-  postgres:
-    image: pgvector/pgvector:pg17
-    environment:
-      POSTGRES_USER: edition
-      POSTGRES_PASSWORD: edition
-      POSTGRES_DB: edition
-    ports:
-      - "127.0.0.1:${EDITION_PG_PORT:-55432}:5432"
-    volumes:
-      - edition_pgdata:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U edition -d edition"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-    restart: unless-stopped
-
   edition:
     build: .
-    depends_on:
-      postgres:
-        condition: service_healthy
     ports:
       - "0.0.0.0:${EDITION_PORT:-8080}:8080"
     environment:
-      DATABASE_URL: postgres://edition:edition@postgres:5432/edition?sslmode=disable
-      EDITION_ADDR: ":8080"
+      EDITION_DB_PATH: ${EDITION_DB_PATH:-/data/edition.db}
+      EDITION_ADDR: ${EDITION_ADDR:-:8080}
       EDITION_PASSWORD: ${EDITION_PASSWORD:-}
       EDITION_PASSWORD_HASH: ${EDITION_PASSWORD_HASH:-}
       EDITION_SESSION_SECRET: ${EDITION_SESSION_SECRET:-}
@@ -35,7 +15,17 @@ services:
       EDITION_DECIDER_MODEL: ${EDITION_DECIDER_MODEL:-pplx-decider-v1.3}
       EDITION_LLM_MODEL: ${EDITION_LLM_MODEL:-deepseek-4.1-flash-background}
       EDITION_ALLOW_PRIVATE_FEEDS: ${EDITION_ALLOW_PRIVATE_FEEDS:-false}
+      EDITION_POLLER_WORKERS: ${EDITION_POLLER_WORKERS:-8}
+      EDITION_CLUSTER_WINDOW_DAYS: ${EDITION_CLUSTER_WINDOW_DAYS:-30}
+      EDITION_STORY_SIM_THRESHOLD: ${EDITION_STORY_SIM_THRESHOLD:-0.72}
+      EDITION_STORY_DECIDE_THRESHOLD: ${EDITION_STORY_DECIDE_THRESHOLD:-0.70}
+      EDITION_TOPIC_DECIDE_THRESHOLD: ${EDITION_TOPIC_DECIDE_THRESHOLD:-0.65}
+      EDITION_DIM_THRESHOLD: ${EDITION_DIM_THRESHOLD:--0.35}
+      EDITION_EMBED_BACKFILL: ${EDITION_EMBED_BACKFILL:-true}
+      EDITION_TIMEZONE: ${EDITION_TIMEZONE:-UTC}
+    volumes:
+      - edition_data:/data
     restart: unless-stopped
 
 volumes:
-  edition_pgdata:
+  edition_data:

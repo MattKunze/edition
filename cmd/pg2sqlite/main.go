@@ -147,7 +147,7 @@ func Migrate(ctx context.Context, pgDSN, sqlitePath string, opts Options) (*Stat
 		}
 	}
 
-	return buildTarget(ctx, sqlitePath, func(target *db.DB) (*Stats, error) {
+	stats, err := buildTarget(ctx, sqlitePath, func(target *db.DB) (*Stats, error) {
 		if err := db.Migrate(ctx, target); err != nil {
 			return nil, fmt.Errorf("create sqlite schema: %w", err)
 		}
@@ -158,11 +158,17 @@ func Migrate(ctx context.Context, pgDSN, sqlitePath string, opts Options) (*Stat
 		if err := verifyMigration(ctx, pool, target); err != nil {
 			return nil, err
 		}
-		if err := writeSummary(opts.Summary, stats); err != nil {
-			return nil, fmt.Errorf("write summary: %w", err)
-		}
 		return stats, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	// The summary is written only after buildTarget has closed the verified
+	// database, so a broken stdout pipe cannot delete a good migration.
+	if err := writeSummary(opts.Summary, stats); err != nil {
+		return nil, fmt.Errorf("write summary: %w", err)
+	}
+	return stats, nil
 }
 
 // buildTarget opens sqlitePath and lets fill populate it. On failure the

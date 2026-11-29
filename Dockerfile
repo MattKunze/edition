@@ -18,9 +18,13 @@ RUN CGO_ENABLED=0 go build -tags embed -o /out/edition ./cmd/edition
 
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata \
-    && addgroup -S edition \
-    && adduser -S -G edition edition
+    && addgroup -g 1000 -S edition \
+    && adduser -u 1000 -S -G edition edition \
+    && mkdir -p /data \
+    && chown edition:edition /data
 COPY --from=build /out/edition /usr/local/bin/edition
+ENV EDITION_DB_PATH=/data/edition.db
+VOLUME ["/data"]
 USER edition
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/edition"]

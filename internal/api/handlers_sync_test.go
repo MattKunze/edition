@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 )
 
@@ -22,10 +23,10 @@ func TestAPISyncEndpointGzipAndValidation(t *testing.T) {
 	decodeAPIResponse(t, feedResp, http.StatusCreated, &feed)
 
 	past := time.Now().UTC().Add(-10 * time.Minute)
-	if _, err := app.pool.Exec(t.Context(), `
+	if _, err := app.db.Exec(t.Context(), `
 		INSERT INTO articles (feed_id, guid, url, title, content_html, content_text, published_at, fetched_at, state_updated_at)
-		VALUES ($1, 'sync-g1', 'https://sync-api.example/1', 'Sync Hello', '<p>Hello sync</p>', 'Hello sync', $2, $2, $2)`,
-		feed.ID, past); err != nil {
+		VALUES (?, 'sync-g1', 'https://sync-api.example/1', 'Sync Hello', '<p>Hello sync</p>', 'Hello sync', ?, ?, ?)`,
+		feed.ID, db.FormatTime(past), db.FormatTime(past), db.FormatTime(past)); err != nil {
 		t.Fatalf("insert article: %v", err)
 	}
 

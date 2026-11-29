@@ -2,10 +2,10 @@
 
 build:
 	npm --prefix web run build
-	go build -tags embed -o edition ./cmd/edition
+	CGO_ENABLED=0 go build -tags embed -o edition ./cmd/edition
 
 test:
-	go test ./...
+	go test -race ./...
 	npm --prefix web test -- --run
 
 vet:
