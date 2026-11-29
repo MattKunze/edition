@@ -67,6 +67,7 @@ const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Jump',
     rows: [
+      { keys: ['g h'], description: 'Jump to Front Page' },
       { keys: ['g a'], description: 'Jump to All Unread' },
       { keys: ['g s'], description: 'Jump to Saved' },
       { keys: ['g t'], description: 'Open the quick topic / feed switcher' },

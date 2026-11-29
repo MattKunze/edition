@@ -1,16 +1,20 @@
 import type { JSX } from 'react'
 import type { StreamScope } from '../api/types'
-import { IconBookmark, IconInbox, IconLibrary, IconSearch } from './Icons'
+import {
+  IconBookmark,
+  IconInbox,
+  IconLibrary,
+  IconNewspaper,
+} from './Icons'
 
 export interface MobileTabBarProps {
   activeScope: StreamScope
-  searchOpen: boolean
   libraryOpen: boolean
   unreadCount: number
   savedCount: number
+  onSelectFrontPage: () => void
   onSelectStream: () => void
   onSelectSaved: () => void
-  onToggleSearch: () => void
   onOpenLibrary: () => void
 }
 
@@ -22,17 +26,17 @@ function tabClass(active: boolean): string {
 
 export function MobileTabBar({
   activeScope,
-  searchOpen,
   libraryOpen,
   unreadCount,
   savedCount,
+  onSelectFrontPage,
   onSelectStream,
   onSelectSaved,
-  onToggleSearch,
   onOpenLibrary,
 }: MobileTabBarProps): JSX.Element {
-  const streamActive = !searchOpen && !libraryOpen && activeScope !== 'saved'
-  const savedActive = !searchOpen && !libraryOpen && activeScope === 'saved'
+  const editionActive = !libraryOpen && activeScope === 'frontpage'
+  const streamActive = !libraryOpen && activeScope === 'all'
+  const savedActive = !libraryOpen && activeScope === 'saved'
 
   return (
     <nav
@@ -43,6 +47,16 @@ export function MobileTabBar({
       <div className="mx-auto flex max-w-md items-center justify-around gap-1">
         <button
           type="button"
+          aria-current={editionActive ? 'page' : undefined}
+          onClick={onSelectFrontPage}
+          className={tabClass(editionActive)}
+        >
+          <IconNewspaper className="h-[21px] w-[21px]" />
+          <span className="text-[11px] font-medium leading-tight">Edition</span>
+        </button>
+
+        <button
+          type="button"
           aria-current={streamActive ? 'page' : undefined}
           onClick={onSelectStream}
           className={tabClass(streamActive)}
@@ -51,12 +65,13 @@ export function MobileTabBar({
             <IconInbox className="h-[21px] w-[21px]" />
             {unreadCount > 0 ? (
               <span
+                data-testid="mobile-unread-dot"
                 aria-hidden="true"
                 className="absolute -right-1 -top-0.5 h-2 w-2 rounded-full bg-cobalt ring-2 ring-canvas"
               />
             ) : null}
           </span>
-          <span className="text-[11px] font-medium leading-tight">Stream</span>
+          <span className="text-[11px] font-medium leading-tight">Unread</span>
         </button>
 
         <button
@@ -72,16 +87,6 @@ export function MobileTabBar({
             ) : null}
           </span>
           <span className="text-[11px] font-medium leading-tight">Saved</span>
-        </button>
-
-        <button
-          type="button"
-          aria-pressed={searchOpen}
-          onClick={onToggleSearch}
-          className={tabClass(searchOpen)}
-        >
-          <IconSearch className="h-[21px] w-[21px]" />
-          <span className="text-[11px] font-medium leading-tight">Search</span>
         </button>
 
         <button

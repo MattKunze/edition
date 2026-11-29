@@ -3,6 +3,7 @@ import type { JSX } from 'react'
 import { apiClient } from './api/client'
 import type { Article, StreamScope } from './api/types'
 import { FeedManagerModal } from './components/FeedManagerModal'
+import { FrontPage } from './components/FrontPage'
 import { IconCloudOff, IconRefresh, IconSearch } from './components/Icons'
 import { LoginScreen } from './components/LoginScreen'
 import { MobileTabBar } from './components/MobileTabBar'
@@ -11,7 +12,6 @@ import { ShortcutsModal } from './components/ShortcutsModal'
 import { Sidebar } from './components/Sidebar'
 import { StreamList } from './components/StreamList'
 import { TopicManagerModal } from './components/TopicManagerModal'
-import { TopicPills } from './components/TopicPills'
 import { focusKey, useKeyboardNav } from './hooks/useKeyboardNav'
 import type { FocusTarget } from './hooks/useKeyboardNav'
 import { usePullToRefresh } from './hooks/usePullToRefresh'
@@ -21,6 +21,9 @@ import { useReaderStore } from './state/readerStore'
 import type { ReaderStore } from './state/readerStore'
 
 function streamTitle(store: ReaderStore): string {
+  if (store.scope === 'frontpage') {
+    return 'Front Page'
+  }
   if (store.scope === 'saved') {
     return 'Saved'
   }
@@ -78,7 +81,7 @@ function toggleInSet(
 }
 
 export default function App(): JSX.Element {
-  const store = useReaderStore(undefined, { initialScope: 'all' })
+  const store = useReaderStore()
 
   if (!store.auth) {
     return (
@@ -453,6 +456,9 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }
 
   function markAll(): void {
+    if (store.scope === 'frontpage') {
+      return
+    }
     if (items.length > 50) {
       const confirmed = window.confirm(
         `Mark all ${items.length} items in this stream read?`,
@@ -537,6 +543,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     onMarkAllRead: markAll,
     onJumpAllUnread: () => store.selectScope('all'),
     onJumpSaved: () => store.selectScope('saved'),
+    onJumpFrontPage: () => store.selectScope('frontpage'),
     onOpenQuickSwitcher: () => setQuickSwitcherOpen(true),
     onFocusSearch: () => searchRef.current?.focus(),
     onToggleShortcuts: () => setShortcutsOpen((open) => !open),
@@ -624,6 +631,16 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     selectScope('all', null)
   }
 
+  function handleMobileFrontPageTab(): void {
+    setMobileOpen(false)
+    setMobileSearchOpen(false)
+    if (store.scope === 'frontpage') {
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
+    selectScope('frontpage', null)
+  }
+
   function handleMobileSavedTab(): void {
     setMobileOpen(false)
     setMobileSearchOpen(false)
@@ -636,6 +653,9 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
 
   function handleToggleMobileSearch(): void {
     setMobileOpen(false)
+    if (store.scope === 'frontpage') {
+      selectScope('all', null)
+    }
     setMobileSearchOpen((wasOpen) => {
       const next = !wasOpen
       if (next) {
@@ -643,6 +663,11 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       }
       return next
     })
+  }
+
+  function openTopicFromFrontPage(topicId: number): void {
+    store.setFilter('all')
+    selectScope('topic', topicId)
   }
 
   async function deleteTopicById(id: number): Promise<void> {
@@ -729,50 +754,54 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           <h1 className="min-w-0 truncate text-base font-semibold tracking-[-0.015em] text-ink">
             {title}
           </h1>
-          <div
-            role="group"
-            aria-label="Sort order"
-            className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
-          >
-            <button
-              type="button"
-              aria-pressed={sort === 'ranked'}
-              onClick={() => store.setSort('ranked')}
-              className={segmentClass(sort === 'ranked')}
-            >
-              Ranked
-            </button>
-            <button
-              type="button"
-              aria-pressed={sort === 'chrono'}
-              onClick={() => store.setSort('chrono')}
-              className={segmentClass(sort === 'chrono')}
-            >
-              Chrono<span className="hidden xl:inline">logical</span>
-            </button>
-          </div>
-          <div
-            role="group"
-            aria-label="Read filter"
-            className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
-          >
-            <button
-              type="button"
-              aria-pressed={filter === 'unread'}
-              onClick={() => store.setFilter('unread')}
-              className={segmentClass(filter === 'unread')}
-            >
-              Unread
-            </button>
-            <button
-              type="button"
-              aria-pressed={filter === 'all'}
-              onClick={() => store.setFilter('all')}
-              className={segmentClass(filter === 'all')}
-            >
-              All
-            </button>
-          </div>
+          {store.scope !== 'frontpage' ? (
+            <>
+              <div
+                role="group"
+                aria-label="Sort order"
+                className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
+              >
+                <button
+                  type="button"
+                  aria-pressed={sort === 'ranked'}
+                  onClick={() => store.setSort('ranked')}
+                  className={segmentClass(sort === 'ranked')}
+                >
+                  Ranked
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={sort === 'chrono'}
+                  onClick={() => store.setSort('chrono')}
+                  className={segmentClass(sort === 'chrono')}
+                >
+                  Chrono<span className="hidden xl:inline">logical</span>
+                </button>
+              </div>
+              <div
+                role="group"
+                aria-label="Read filter"
+                className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
+              >
+                <button
+                  type="button"
+                  aria-pressed={filter === 'unread'}
+                  onClick={() => store.setFilter('unread')}
+                  className={segmentClass(filter === 'unread')}
+                >
+                  Unread
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={filter === 'all'}
+                  onClick={() => store.setFilter('all')}
+                  className={segmentClass(filter === 'all')}
+                >
+                  All
+                </button>
+              </div>
+            </>
+          ) : null}
           <div className="ml-auto flex min-w-0 items-center gap-1.5 lg:gap-2">
             {activeFeed ? (
               <div className="flex shrink-0 items-center gap-1">
@@ -866,17 +895,24 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 aria-label="Search"
                 placeholder="Search..."
                 value={query}
+                onFocus={() => {
+                  if (store.scope === 'frontpage') {
+                    selectScope('all', null)
+                  }
+                }}
                 onChange={(event) => store.setQuery(event.target.value)}
                 className="h-8 w-28 rounded-lg border border-transparent bg-surface pl-8 pr-2.5 text-[13px] text-ink placeholder:text-subtle transition-colors duration-150 focus:border-cobalt focus:bg-canvas focus:outline-none lg:w-40 xl:w-48"
               />
             </div>
-            <button
-              type="button"
-              onClick={markAll}
-              className="h-8 shrink-0 whitespace-nowrap rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink lg:px-2.5"
-            >
-              Mark all read
-            </button>
+            {store.scope !== 'frontpage' ? (
+              <button
+                type="button"
+                onClick={markAll}
+                className="h-8 shrink-0 whitespace-nowrap rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink lg:px-2.5"
+              >
+                Mark all read
+              </button>
+            ) : null}
             <button
               type="button"
               aria-label="Keyboard shortcuts"
@@ -903,19 +939,20 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             data-testid="mobile-header-row"
             className="edition-mobile-header-row flex h-12 items-center gap-2 safe-px-4"
           >
-            {store.scope === 'all' && filter === 'unread' ? (
+            {store.scope === 'topic' || store.scope === 'feed' ? (
               <button
                 type="button"
-                onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-                className="min-w-0 flex-1 truncate text-left font-serif text-[22px] font-semibold leading-none tracking-[-0.03em] text-ink"
+                data-testid="mobile-back-to-edition"
+                aria-label="Back to Edition"
+                onClick={() => selectScope('frontpage', null)}
+                className="shrink-0 whitespace-nowrap rounded-lg border border-border bg-canvas px-2 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
               >
-                Edition
+                ← Edition
               </button>
-            ) : (
-              <h1 className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-[-0.015em] text-ink">
-                {title}
-              </h1>
-            )}
+            ) : null}
+            <h1 className="min-w-0 flex-1 truncate text-[17px] font-semibold tracking-[-0.015em] text-ink">
+              {title}
+            </h1>
             {activeFeed ? (
               <button
                 type="button"
@@ -936,51 +973,78 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 Edit
               </button>
             ) : null}
-            <div
-              role="group"
-              aria-label="Sort order"
-              className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
+            {store.scope !== 'frontpage' ? (
+              <div
+                role="group"
+                aria-label="Sort order"
+                className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
+              >
+                <button
+                  type="button"
+                  aria-pressed={sort === 'ranked'}
+                  onClick={() => store.setSort('ranked')}
+                  className={compactSegmentClass(sort === 'ranked')}
+                >
+                  Ranked
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={sort === 'chrono'}
+                  onClick={() => store.setSort('chrono')}
+                  className={compactSegmentClass(sort === 'chrono')}
+                >
+                  Chrono
+                </button>
+              </div>
+            ) : null}
+            <button
+              type="button"
+              aria-label="Search"
+              onClick={handleToggleMobileSearch}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-canvas text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
             >
-              <button
-                type="button"
-                aria-pressed={sort === 'ranked'}
-                onClick={() => store.setSort('ranked')}
-                className={compactSegmentClass(sort === 'ranked')}
-              >
-                Ranked
-              </button>
-              <button
-                type="button"
-                aria-pressed={sort === 'chrono'}
-                onClick={() => store.setSort('chrono')}
-                className={compactSegmentClass(sort === 'chrono')}
-              >
-                Chrono
-              </button>
-            </div>
-            <div
-              role="group"
-              aria-label="Read filter"
-              className="hidden shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80 sm:flex"
-            >
-              <button
-                type="button"
-                aria-pressed={filter === 'unread'}
-                onClick={() => store.setFilter('unread')}
-                className={compactSegmentClass(filter === 'unread')}
-              >
-                Unread
-              </button>
-              <button
-                type="button"
-                aria-pressed={filter === 'all'}
-                onClick={() => store.setFilter('all')}
-                className={compactSegmentClass(filter === 'all')}
-              >
-                All
-              </button>
-            </div>
+              <IconSearch className="h-4 w-4" />
+            </button>
           </div>
+
+          {store.scope === 'all' ||
+          store.scope === 'topic' ||
+          store.scope === 'feed' ? (
+            <div
+              data-testid="mobile-stream-bar"
+              className="flex flex-wrap items-center gap-2 border-t border-border-subtle safe-px-4 py-2"
+            >
+              <div
+                role="group"
+                aria-label="Mobile read filter"
+                className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
+              >
+                <button
+                  type="button"
+                  aria-pressed={filter === 'all'}
+                  onClick={() => store.setFilter('all')}
+                  className={compactSegmentClass(filter === 'all')}
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={filter === 'unread'}
+                  onClick={() => store.setFilter('unread')}
+                  className={compactSegmentClass(filter === 'unread')}
+                >
+                  Unread
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={markAll}
+                className="h-9 shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
+              >
+                Read all
+              </button>
+            </div>
+          ) : null}
 
           {mobileSearchOpen || query.length > 0 ? (
             <div
@@ -999,28 +1063,6 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                   className="h-9 w-full rounded-lg border border-transparent bg-surface pl-8 pr-3 text-sm text-ink placeholder:text-subtle focus:border-cobalt focus:bg-canvas focus:outline-none"
                 />
               </div>
-              <div
-                role="group"
-                aria-label="Mobile read filter"
-                className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
-              >
-                <button
-                  type="button"
-                  aria-pressed={filter === 'unread'}
-                  onClick={() => store.setFilter('unread')}
-                  className={compactSegmentClass(filter === 'unread')}
-                >
-                  Unread
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={filter === 'all'}
-                  onClick={() => store.setFilter('all')}
-                  className={compactSegmentClass(filter === 'all')}
-                >
-                  All
-                </button>
-              </div>
               <button
                 type="button"
                 onClick={markAll}
@@ -1031,18 +1073,6 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             </div>
           ) : null}
         </header>
-        <div
-          data-testid="topic-pills-shell"
-          className="edition-mobile-chrome border-b border-border bg-canvas pr-[var(--safe-right)] pl-[var(--safe-left)] md:hidden"
-        >
-          <TopicPills
-            sidebar={store.sidebar}
-            activeScope={store.scope}
-            scopeId={store.scopeId}
-            onSelectScope={selectScope}
-          />
-        </div>
-
         {store.isOffline || store.pendingSyncCount > 0 ? (
           <div
             role="status"
@@ -1129,48 +1159,77 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               </span>
             </div>
           ) : null}
-          <StreamList
-            items={items}
-            sort={store.sort}
-            focus={focus}
-            openSubArticles={openSubArticles}
-            openArticles={openArticles}
-            foldedClusters={foldedClusters}
-            peekUnfolded={peekUnfolded}
-            articlesById={store.articles}
-            loadingArticleIds={loadingArticleIds}
-            loading={store.loading}
-            swipe={swipe}
-            onSelect={setFocus}
-            onToggleSubArticles={toggleClusterSources}
-            onToggleSubArticle={toggleSubArticle}
-            onToggleStandalone={toggleStandalone}
-            onPeek={peekItem}
-            onArticleRead={(articleId, isRead) =>
-              void store.toggleArticleRead(articleId, isRead)
-            }
-            onClusterRead={(item, isRead) =>
-              void store.toggleClusterRead(item.id, { item, isRead })
-            }
-            onSave={(articleId, isSaved) =>
-              void store.toggleSave(articleId, isSaved)
-            }
-            onFeedback={(targetType, targetId, value) =>
-              void store.setFeedback(targetType, targetId, value)
-            }
-          />
-          {store.hasMore ? (
-            <div className="mx-auto max-w-[780px] border-t border-border safe-px-stream py-6">
-              <button
-                type="button"
-                onClick={() => void store.loadMore()}
-                disabled={store.loadingMore}
-                className="rounded-lg border border-border bg-canvas px-4 py-2 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {store.loadingMore ? 'Loading...' : 'Load more'}
-              </button>
-            </div>
-          ) : null}
+          {store.scope === 'frontpage' ? (
+            <FrontPage
+              edition={store.edition}
+              editionList={store.editionList}
+              selectedEditionId={store.selectedEditionId}
+              editionLoading={store.editionLoading}
+              generating={store.editionGenerating}
+              aiEnabled={store.aiEnabled}
+              sidebar={store.sidebar}
+              isOffline={store.isOffline}
+              onSelectTopic={openTopicFromFrontPage}
+              onSelectAllUnread={() => selectScope('all', null)}
+              onRefreshEdition={() => void store.refreshEdition()}
+              onSelectEdition={(id) => void store.selectEdition(id)}
+              onMarkTopicRead={(id) => void store.markTopicRead(id)}
+              onTopicFeedback={(topicId, value) =>
+                void store.setFeedback('topic', topicId, value)
+              }
+            />
+          ) : (
+            <>
+              <StreamList
+                items={items}
+                sort={store.sort}
+                focus={focus}
+                openSubArticles={openSubArticles}
+                openArticles={openArticles}
+                foldedClusters={foldedClusters}
+                peekUnfolded={peekUnfolded}
+                articlesById={store.articles}
+                loadingArticleIds={loadingArticleIds}
+                loading={store.loading}
+                swipe={swipe}
+                previousCoverageByKey={store.previousCoverageByKey}
+                loadingCoverageKeys={store.loadingCoverageKeys}
+                coverageErrorsByKey={store.coverageErrorsByKey}
+                onSelect={setFocus}
+                onToggleSubArticles={toggleClusterSources}
+                onToggleSubArticle={toggleSubArticle}
+                onToggleStandalone={toggleStandalone}
+                onPeek={peekItem}
+                onLoadPreviousCoverage={(kind, id, refreshCoverage) =>
+                  void store.loadPreviousCoverage(kind, id, refreshCoverage)
+                }
+                onArticleRead={(articleId, isRead) =>
+                  void store.toggleArticleRead(articleId, isRead)
+                }
+                onClusterRead={(item, isRead) =>
+                  void store.toggleClusterRead(item.id, { item, isRead })
+                }
+                onSave={(articleId, isSaved) =>
+                  void store.toggleSave(articleId, isSaved)
+                }
+                onFeedback={(targetType, targetId, value) =>
+                  void store.setFeedback(targetType, targetId, value)
+                }
+              />
+              {store.hasMore ? (
+                <div className="mx-auto max-w-[780px] border-t border-border safe-px-stream py-6">
+                  <button
+                    type="button"
+                    onClick={() => void store.loadMore()}
+                    disabled={store.loadingMore}
+                    className="rounded-lg border border-border bg-canvas px-4 py-2 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {store.loadingMore ? 'Loading...' : 'Load more'}
+                  </button>
+                </div>
+              ) : null}
+            </>
+          )}
         </main>
       </div>
 
@@ -1239,13 +1298,12 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
 
       <MobileTabBar
         activeScope={store.scope}
-        searchOpen={mobileSearchOpen}
         libraryOpen={mobileOpen}
         unreadCount={store.sidebar?.all_unread ?? 0}
         savedCount={store.sidebar?.saved_count ?? 0}
+        onSelectFrontPage={handleMobileFrontPageTab}
         onSelectStream={handleMobileStreamTab}
         onSelectSaved={handleMobileSavedTab}
-        onToggleSearch={handleToggleMobileSearch}
         onOpenLibrary={() => {
           setMobileSearchOpen(false)
           setMobileOpen((open) => !open)

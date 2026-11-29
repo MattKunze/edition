@@ -53,6 +53,7 @@ export interface KeyboardNavOptions {
   onMarkAllRead: () => void
   onJumpAllUnread: () => void
   onJumpSaved: () => void
+  onJumpFrontPage: () => void
   onOpenQuickSwitcher: () => void
   onFocusSearch: () => void
   onToggleShortcuts: () => void
@@ -242,6 +243,10 @@ export function useKeyboardNav(options: KeyboardNavOptions): void {
         }
         if (event.key === 's') {
           opts.onJumpSaved()
+          return
+        }
+        if (event.key === 'h') {
+          opts.onJumpFrontPage()
           return
         }
         if (event.key === 't') {

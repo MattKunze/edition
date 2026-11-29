@@ -96,6 +96,7 @@ export interface ReaderStore {
     value: -1 | 0 | 1,
   ) => Promise<void>
   markAllRead: () => Promise<void>
+  markTopicRead: (topicId: number) => Promise<void>
   undoMarkAllRead: () => Promise<void>
   canUndoMarkAll: boolean
   unreadBeforeMarkAll: number
@@ -1821,6 +1822,77 @@ export function useReaderStore(
     undoMarkAllRead,
   ])
 
+  const markTopicRead = useCallback(
+    async (topicId: number) => {
+      const topic = sidebarRef.current?.topics.find(
+        (entry) => entry.id === topicId,
+      )
+      const topicName = topic?.name ?? 'topic'
+      const snapshotSidebar = sidebarRef.current
+      const snapshotEdition = editionRef.current
+      const beforeTimestamp = new Date().toISOString()
+      setError(null)
+      setSidebar((prev) =>
+        prev
+          ? {
+              ...prev,
+              topics: prev.topics.map((entry) =>
+                entry.id === topicId
+                  ? { ...entry, unread_count: 0 }
+                  : entry,
+              ),
+            }
+          : prev,
+      )
+      setEdition((prev) =>
+        prev
+          ? {
+              ...prev,
+              topic_briefs: prev.topic_briefs.map((brief) =>
+                brief.topic_id === topicId
+                  ? { ...brief, unread_count: 0 }
+                  : brief,
+              ),
+            }
+          : prev,
+      )
+
+      if (isBrowserOffline()) {
+        setIsOffline(true)
+        await queueOfflineMutation({
+          kind: 'mark_all_read',
+          scope: 'topic',
+          scopeId: topicId,
+          beforeTimestamp,
+          articleIds: [],
+        })
+        setToast({
+          message: `Marked ${topicName} read (will sync when online)`,
+        })
+        return
+      }
+
+      try {
+        await apiClient.markAllRead({
+          scope: 'topic',
+          id: topicId,
+          before_timestamp: beforeTimestamp,
+        })
+        setToast({ message: `Marked ${topicName} read` })
+        await refreshSidebar()
+      } catch (err) {
+        if (snapshotSidebar) {
+          setSidebar(snapshotSidebar)
+        }
+        if (snapshotEdition) {
+          setEdition(snapshotEdition)
+        }
+        setError(describeError(err, 'mark topic read'))
+      }
+    },
+    [queueOfflineMutation, refreshSidebar],
+  )
+
   return {
     auth,
     authLoading,
@@ -1873,6 +1945,7 @@ export function useReaderStore(
     toggleSave,
     setFeedback,
     markAllRead,
+    markTopicRead,
     undoMarkAllRead,
     canUndoMarkAll: undoIds.length > 0,
     unreadBeforeMarkAll,

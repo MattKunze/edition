@@ -12,6 +12,7 @@ import {
   IconChevron,
   IconCloudOff,
   IconMinus,
+  IconNewspaper,
   IconPlus,
   IconRefresh,
   IconSearch,
@@ -130,7 +131,7 @@ export function Sidebar({
 
   function isSelected(scope: StreamScope, id?: number): boolean {
     if (activeScope !== scope) return false
-    if (scope === 'all' || scope === 'saved') return true
+    if (scope === 'frontpage' || scope === 'all' || scope === 'saved') return true
     return scopeId === id
   }
 
@@ -158,6 +159,16 @@ export function Sidebar({
 
         <div className="flex-1 overflow-y-auto px-2.5 pb-4">
           <nav aria-label="Scopes" className="space-y-0.5">
+            <button
+              type="button"
+              data-testid="scope-frontpage"
+              aria-current={isSelected('frontpage') ? 'page' : undefined}
+              onClick={() => onSelectScope('frontpage')}
+              className={`${rowBase} ${isSelected('frontpage') ? rowSelected : rowIdle}`}
+            >
+              <IconNewspaper className="h-3.5 w-3.5 shrink-0 text-subtle" />
+              <span className="min-w-0 flex-1 truncate">Front Page</span>
+            </button>
             <button
               type="button"
               data-testid="scope-all"

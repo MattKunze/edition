@@ -23,6 +23,7 @@ function makeCallbacks() {
     onMarkAllRead: vi.fn<() => void>(),
     onJumpAllUnread: vi.fn<() => void>(),
     onJumpSaved: vi.fn<() => void>(),
+    onJumpFrontPage: vi.fn<() => void>(),
     onOpenQuickSwitcher: vi.fn<() => void>(),
     onFocusSearch: vi.fn<() => void>(),
     onToggleShortcuts: vi.fn<() => void>(),
@@ -354,8 +355,13 @@ describe('useKeyboardNav', () => {
     expect(callbacks.onMarkAllRead).toHaveBeenCalledTimes(2)
   })
 
-  it('g chords jump to all unread, saved, and the quick switcher', () => {
+  it('g chords jump to Front Page, all unread, saved, and the quick switcher', () => {
     const { callbacks, send } = setup()
+
+    send('g')
+    expect(callbacks.onJumpFrontPage).not.toHaveBeenCalled()
+    send('h')
+    expect(callbacks.onJumpFrontPage).toHaveBeenCalledTimes(1)
 
     send('g')
     expect(callbacks.onJumpAllUnread).not.toHaveBeenCalled()

@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
   Article,
   AuthStatus,
+  Edition,
+  EditionSummary,
   SidebarData,
   StreamItem,
   StreamPage,
@@ -205,6 +207,41 @@ const streamPageFixture: StreamPage = {
   has_more: false,
 }
 
+const editionSummaryFixture: EditionSummary = {
+  id: 50,
+  cadence: 'edition',
+  title: 'Sunday, Nov 29 · Morning Edition',
+  period_start: '2026-11-29T04:00:00Z',
+  period_end: '2026-11-29T08:00:00Z',
+  source_article_count: 14,
+  created_at: '2026-11-29T08:01:00Z',
+}
+
+const editionFixture: Edition = {
+  ...editionSummaryFixture,
+  summary_md: 'Top of the morning.',
+  summary_html: '<p>Top of the morning across your feeds.</p>',
+  topic_briefs: [
+    {
+      id: 1,
+      edition_id: 50,
+      topic_id: 7,
+      topic_name: 'Nixie',
+      topic_slug: 'nixie',
+      topic_source: 'auto',
+      sort_order: 0,
+      summary_md: 'Nixie briefing.',
+      summary_html: '<p>Nixie briefing paragraph.</p>',
+      cited_article_ids: [],
+      story_count: 2,
+      unread_count: 3,
+      is_dimmed: false,
+      feedback_value: 0,
+      created_at: '2026-11-29T08:00:00Z',
+    },
+  ],
+}
+
 function readerRoutes(overrides: Routes = {}): Routes {
   const feedbackRoute: FetchRoute = ({ init }) => {
     const body = JSON.parse(String(init?.body)) as {
@@ -221,6 +258,14 @@ function readerRoutes(overrides: Routes = {}): Routes {
   return {
     'GET /api/auth/status': () => jsonResponse(clone(authDisabled)),
     'GET /api/sidebar': () => jsonResponse(clone(sidebarFixture)),
+    'GET /api/editions/latest': () =>
+      jsonResponse({
+        edition: clone(editionFixture),
+        generating: false,
+        ai_enabled: true,
+      }),
+    'GET /api/editions': () => jsonResponse(clone([editionSummaryFixture])),
+    'POST /api/editions/refresh': () => jsonResponse({ status: 'queued' }, 202),
     'GET /api/stream': () => jsonResponse(clone(streamPageFixture)),
     'GET /api/articles/1': () =>
       jsonResponse(
@@ -259,9 +304,17 @@ function readerRoutes(overrides: Routes = {}): Routes {
   }
 }
 
-async function renderLoadedApp(routes: Routes = readerRoutes()) {
+async function renderFrontPageApp(routes: Routes = readerRoutes()) {
   const fetchMock = installFetch(routes)
   render(<App />)
+  await screen.findByTestId('front-page')
+  await flushAsyncWork()
+  return fetchMock
+}
+
+async function renderLoadedApp(routes: Routes = readerRoutes()) {
+  const fetchMock = await renderFrontPageApp(routes)
+  fireEvent.click(within(screen.getByTestId('sidebar')).getByTestId('scope-all'))
   await screen.findByText('Standalone Lead Story')
   await flushAsyncWork()
   return fetchMock
@@ -305,6 +358,69 @@ afterEach(() => {
 })
 
 describe('App', () => {
+  it('TestLandsOnFrontPageAndOpensTopicStreamWithReadAndUnreadPosts', async () => {
+    const readItem: StreamItem = {
+      ...clone(standaloneItem),
+      id: 9,
+      headline: 'Already Read Story',
+      is_read: true,
+      articles: [],
+    }
+    const fetchMock = await renderFrontPageApp(
+      readerRoutes({
+        'GET /api/stream': ({ url }) =>
+          jsonResponse({
+            items:
+              url.searchParams.get('scope') === 'topic'
+                ? [clone(standaloneItem), readItem]
+                : clone(streamPageFixture.items),
+            has_more: false,
+          }),
+      }),
+    )
+
+    expect(screen.getByTestId('front-page')).toBeInTheDocument()
+    expect(screen.queryByTestId('topic-pills')).not.toBeInTheDocument()
+    expect(
+      document.querySelector('[data-testid="topic-pills-shell"]'),
+    ).toBeNull()
+    expect(
+      screen.getByText('Top of the morning across your feeds.'),
+    ).toBeInTheDocument()
+
+    const frontPage = screen.getByTestId('front-page')
+    fireEvent.click(within(frontPage).getByRole('button', { name: /^Nixie/ }))
+
+    expect(await screen.findByText('Already Read Story')).toBeInTheDocument()
+    expect(screen.getByText('Standalone Lead Story')).toBeInTheDocument()
+    expect(
+      screen.getByText('Already Read Story').closest('li'),
+    ).toHaveAttribute('data-read', 'true')
+
+    const streamUrls = fetchMock.mock.calls
+      .map(([input]) => new URL(String(input), 'http://localhost'))
+      .filter((url) => url.pathname === '/api/stream')
+    const topicCall = streamUrls.find(
+      (url) => url.searchParams.get('scope') === 'topic',
+    )
+    expect(topicCall?.searchParams.get('id')).toBe('7')
+    expect(topicCall?.searchParams.get('filter')).toBe('all')
+
+    const streamBar = screen.getByTestId('mobile-stream-bar')
+    expect(
+      within(streamBar).getByRole('button', { name: 'All' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      within(streamBar).getByRole('button', { name: 'Unread' }),
+    ).toHaveAttribute('aria-pressed', 'false')
+
+    const back = screen.getByTestId('mobile-back-to-edition')
+    expect(back).toHaveTextContent('← Edition')
+    fireEvent.click(back)
+    expect(await screen.findByTestId('front-page')).toBeInTheDocument()
+    expect(screen.queryByTestId('topic-pills')).not.toBeInTheDocument()
+  })
+
   it('TestLoadsStreamInRankedMode', async () => {
     const consoleError = vi.spyOn(console, 'error')
     const fetchMock = await renderLoadedApp()
@@ -797,15 +913,33 @@ describe('App', () => {
   })
 
   it('TestMobileBottomTabBarNavigatesOpensSearchAndOpensLibrary', async () => {
-    await renderLoadedApp()
+    await renderFrontPageApp()
 
     const tabBar = screen.getByTestId('mobile-tab-bar')
 
-    // Search tab reveals mobile search bar with Unread/All filter and Read all.
-    fireEvent.click(within(tabBar).getByRole('button', { name: 'Search' }))
+    // The home tab is selected on the Front Page.
+    expect(
+      within(tabBar).getByRole('button', { name: 'Edition' }),
+    ).toHaveAttribute('aria-current', 'page')
+
+    // Unread tab opens the All Unread stream.
+    fireEvent.click(within(tabBar).getByRole('button', { name: 'Unread' }))
+    await screen.findByTestId('stream-list')
+    expect(
+      within(tabBar).getByRole('button', { name: 'Unread' }),
+    ).toHaveAttribute('aria-current', 'page')
+
+    // The mobile header Search button reveals the mobile search bar.
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
     const mobileSearch = screen.getByTestId('mobile-search-bar')
     expect(within(mobileSearch).getByLabelText('Search stories')).toBeInTheDocument()
-    fireEvent.click(within(mobileSearch).getByRole('button', { name: 'All' }))
+
+    // The visible All | Unread switch on the mobile stream bar shows read posts.
+    fireEvent.click(
+      within(screen.getByTestId('mobile-stream-bar')).getByRole('button', {
+        name: 'All',
+      }),
+    )
     await waitFor(() =>
       expect(screen.getAllByRole('heading', { name: 'All Stories' }).length).toBeGreaterThan(0),
     )
@@ -822,15 +956,19 @@ describe('App', () => {
   })
 
   it('TestFourEdgeSafeAreaLayoutClassesAreWiredAcrossMobileSurfaces', async () => {
-    await renderLoadedApp()
+    await renderFrontPageApp()
 
     expect(screen.getByTestId('mobile-header-row')).toHaveClass('safe-px-4')
-    expect(screen.getByTestId('topic-pills-shell')).toHaveClass(
-      'pr-[var(--safe-right)]',
-      'pl-[var(--safe-left)]',
-    )
+    expect(screen.getByTestId('front-page')).toHaveClass('safe-px-stream')
     expect(screen.getByTestId('mobile-tab-bar')).toHaveClass('safe-px-2')
-    expect(screen.getByTestId('stream-list')).toHaveClass('safe-px-stream')
     expect(screen.getByTestId('sidebar')).toHaveClass('pl-[var(--safe-left)]')
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByTestId('scope-all'),
+    )
+    expect(await screen.findByTestId('stream-list')).toHaveClass(
+      'safe-px-stream',
+    )
+    expect(screen.getByTestId('mobile-stream-bar')).toHaveClass('safe-px-4')
   })
 })

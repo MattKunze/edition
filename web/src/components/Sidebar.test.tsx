@@ -11,7 +11,6 @@ import type {
 } from '../api/types'
 import { FeedManagerModal, type FeedManagerModalProps } from './FeedManagerModal'
 import { Sidebar, type SidebarProps } from './Sidebar'
-import { TopicPills } from './TopicPills'
 
 const TOPICS: SidebarTopic[] = [
   {
@@ -178,6 +177,19 @@ function renderModal(overrides: Partial<FeedManagerModalProps> = {}) {
 }
 
 describe('Sidebar', () => {
+  it('shows Front Page as the top scope and selects it', async () => {
+    const user = userEvent.setup()
+    const props = renderSidebar({ activeScope: 'frontpage' })
+
+    const frontPage = screen.getByTestId('scope-frontpage')
+    expect(frontPage).toHaveTextContent('Front Page')
+    expect(frontPage).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('scope-all')).not.toHaveAttribute('aria-current')
+
+    await user.click(frontPage)
+    expect(props.onSelectScope).toHaveBeenCalledWith('frontpage')
+  })
+
   it('renders All Unread and Saved with counts and selects both scopes', async () => {
     const user = userEvent.setup()
     const props = renderSidebar()
@@ -326,41 +338,6 @@ describe('Sidebar', () => {
     expect(syncButton).toBeEnabled()
     await user.click(syncButton)
     expect(onSyncNow).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('TopicPills', () => {
-  it('renders All plus active topics in score order and reports selections', async () => {
-    const user = userEvent.setup()
-    const onSelectScope = vi.fn()
-    render(
-      <TopicPills
-        sidebar={makeSidebar()}
-        activeScope="topic"
-        scopeId={5}
-        onSelectScope={onSelectScope}
-      />,
-    )
-
-    const nav = screen.getByTestId('topic-pills')
-    expect(nav).toHaveClass('overflow-x-auto', 'flex', 'gap-2', 'whitespace-nowrap')
-    const pills = within(nav).getAllByRole('button')
-    expect(pills.map((pill) => pill.textContent)).toEqual(['All', 'AI', 'Sports', 'Health', 'Climate'])
-    expect(within(nav).getByRole('button', { name: 'Sports' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    )
-    expect(within(nav).getByRole('button', { name: 'All' })).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    )
-    expect(within(nav).queryByRole('button', { name: 'Dimmed Topic' })).not.toBeInTheDocument()
-    expect(within(nav).queryByRole('button', { name: 'Downvoted' })).not.toBeInTheDocument()
-
-    await user.click(within(nav).getByRole('button', { name: 'All' }))
-    expect(onSelectScope).toHaveBeenCalledWith('all')
-    await user.click(within(nav).getByRole('button', { name: 'AI' }))
-    expect(onSelectScope).toHaveBeenCalledWith('topic', 1)
   })
 })
 

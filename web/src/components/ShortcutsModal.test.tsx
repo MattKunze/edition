@@ -38,6 +38,7 @@ describe('ShortcutsModal', () => {
         'v',
         'r',
         'Shift+A',
+        'g h',
         'g a',
         'g s',
         'g t',
