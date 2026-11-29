@@ -677,6 +677,50 @@ describe('StreamList', () => {
     expect(overview).toHaveClass('line-clamp-5')
   })
 
+  it('TestOverviewSelectionDoesNotToggleClamp', () => {
+    const cluster = makeCluster()
+    render(<StreamList {...baseProps([cluster], { compactCards: true })} />)
+
+    const overview = screen.getByText('Overview briefing text')
+      .parentElement as HTMLElement
+    expect(overview).toHaveClass('line-clamp-5')
+
+    const selectionSpy = vi.spyOn(window, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      toString: () => 'Overview briefing',
+    } as unknown as Selection)
+
+    fireEvent.click(overview)
+    expect(overview).toHaveClass('line-clamp-5')
+
+    selectionSpy.mockRestore()
+    fireEvent.click(overview)
+    expect(overview).not.toHaveClass('line-clamp-5')
+  })
+
+  it('TestLeavingCompactViewResetsExpandedClusterOverview', () => {
+    const cluster = makeCluster()
+    const { rerender } = render(
+      <StreamList {...baseProps([cluster], { compactCards: true })} />,
+    )
+
+    const overview = screen.getByText('Overview briefing text')
+      .parentElement as HTMLElement
+    expect(overview).toHaveClass('line-clamp-5')
+    fireEvent.click(overview)
+    expect(overview).not.toHaveClass('line-clamp-5')
+
+    rerender(<StreamList {...baseProps([cluster], { compactCards: false })} />)
+    expect(
+      screen.getByText('Overview briefing text').parentElement,
+    ).not.toHaveClass('line-clamp-5')
+
+    rerender(<StreamList {...baseProps([cluster], { compactCards: true })} />)
+    expect(
+      screen.getByText('Overview briefing text').parentElement,
+    ).toHaveClass('line-clamp-5')
+  })
+
   it('TestCompactCardsOnDesktopRenderCompactPreviewAndToggleBehavior', () => {
     installDesktopViewport()
     const article = makeItem({
@@ -1131,6 +1175,43 @@ describe('StreamList', () => {
 
     fireEvent.click(collapse)
     expect(onToggleStandalone).toHaveBeenCalledWith(79)
+  })
+
+  it('TestFullCardExpandedStandaloneKeepsCollapseControl', () => {
+    const item = makeItem({ id: 79, headline: 'Open article' })
+    const article = makeArticle({
+      id: 79,
+      title: 'Open article',
+      content_html: '<p>Expanded body</p>',
+      extracted_html: '<p>Expanded body</p>',
+      extraction_status: 'ok',
+    })
+    const onToggleStandalone = vi.fn()
+    const props = {
+      compactCards: false,
+      openArticles: new Set([79]),
+      articlesById: { 79: article },
+      onToggleStandalone,
+    }
+
+    installCompactViewport()
+    const mobile = render(<StreamList {...baseProps([item], props)} />)
+    const mobileCollapse = screen.getByRole('button', {
+      name: 'Collapse article',
+    })
+    expect(mobileCollapse).toHaveTextContent('Collapse')
+    fireEvent.click(mobileCollapse)
+    expect(onToggleStandalone).toHaveBeenCalledWith(79)
+    mobile.unmount()
+
+    installDesktopViewport()
+    render(<StreamList {...baseProps([item], props)} />)
+    const desktopCollapse = screen.getByRole('button', {
+      name: 'Collapse article',
+    })
+    expect(desktopCollapse).toHaveTextContent('Collapse')
+    fireEvent.click(desktopCollapse)
+    expect(onToggleStandalone).toHaveBeenCalledTimes(2)
   })
 
   it('TestMobileCardReclaimsSafeStreamPadding', () => {

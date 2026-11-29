@@ -716,6 +716,44 @@ describe('App', () => {
     expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
   })
 
+  it('TestDesktopArrowKeysExpandCollapsedSourcesThenOpenAndCollapseArticle', async () => {
+    installMatchMedia(false)
+    window.localStorage.setItem(
+      'edition.uxSettings.v1',
+      JSON.stringify({ cardView: 'full', collapseSources: 'always' }),
+    )
+    await renderLoadedApp()
+
+    fireEvent.click(screen.getByText('Cluster Fixture Headline'))
+    await waitFor(() => expect(focusedKey()).toBe('item-1'))
+
+    expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /2 sources/ }),
+    ).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.keyDown(document, { key: 'ArrowRight' })
+    expect(await screen.findByText('Sources (2)')).toBeInTheDocument()
+    expect(screen.getByText('Member Alpha Title')).toBeInTheDocument()
+    expect(focusedKey()).toBe('item-1')
+
+    fireEvent.keyDown(document, { key: 'ArrowRight' })
+    expect(
+      await screen.findByText('Member article body alpha'),
+    ).toBeInTheDocument()
+    await waitFor(() => expect(focusedKey()).toBe('sub-1-0'))
+
+    fireEvent.keyDown(document, { key: 'ArrowLeft' })
+    await waitFor(() =>
+      expect(
+        screen.queryByText('Member article body alpha'),
+      ).not.toBeInTheDocument(),
+    )
+    expect(screen.getByText('Alpha brief text')).toBeInTheDocument()
+    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    expect(focusedKey()).toBe('sub-1-0')
+  })
+
   it('TestArrowRightOnStandaloneOpensHydratedBodyAndLeftCollapsesIt', async () => {
     await renderLoadedApp()
 

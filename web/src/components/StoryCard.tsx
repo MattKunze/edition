@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import type { JSX, ReactNode } from 'react'
 import type {
   Article,
@@ -381,6 +381,11 @@ export function StoryCard({
   const [coverageOpen, setCoverageOpen] = useState(false)
   const [tuneOpen, setTuneOpen] = useState(false)
   const coveragePanelId = useId()
+
+  useEffect(() => {
+    if (!compactCards) setOverviewExpanded(false)
+  }, [compactCards])
+
   const topFocused = focus.itemIndex === index && focus.subIndex === null
   const focusCard = (): void => onFocus({ itemIndex: index, subIndex: null })
   const isItemSaved =
@@ -549,7 +554,7 @@ export function StoryCard({
           </button>
         </h2>
 
-        {compactCards && standaloneOpen && item.kind === 'article' ? (
+        {standaloneOpen && item.kind === 'article' ? (
           <button
             type="button"
             aria-label="Collapse article"
@@ -570,6 +575,13 @@ export function StoryCard({
                   compactCards
                     ? (event) => {
                         if ((event.target as HTMLElement).closest('a')) return
+                        const selection = window.getSelection()
+                        if (
+                          selection &&
+                          !selection.isCollapsed &&
+                          selection.toString().trim().length > 0
+                        )
+                          return
                         setOverviewExpanded((expanded) => !expanded)
                       }
                     : undefined
