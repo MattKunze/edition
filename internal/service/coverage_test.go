@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -98,6 +99,13 @@ func coverageAxisVector(axis int) []float32 {
 // coveragePlaneVector returns a unit vector in the first two dimensions.
 func coveragePlaneVector(first, second float32) []float32 {
 	vec := make([]float32, coverageDims)
+	vec[0] = first
+	vec[1] = second
+	return vec
+}
+
+func coverageSizedPlaneVector(dims int, first, second float32) []float32 {
+	vec := make([]float32, dims)
 	vec[0] = first
 	vec[1] = second
 	return vec
@@ -471,5 +479,45 @@ func TestCoverageServiceFallbackDimensionsWithoutDecider(t *testing.T) {
 	}
 	if storedDims != 4 || storedText == "" {
 		t.Fatalf("stored on-demand embedding dims=%d text=%q, want 4 dims", storedDims, storedText)
+	}
+}
+
+// TestCoverageServiceStandardDimensionQueries exercises the exact vector and
+// halfvec cast expressions used by the 768- and 3584-dim partial HNSW indexes.
+func TestCoverageServiceStandardDimensionQueries(t *testing.T) {
+	for _, dims := range []int{768, 3584} {
+		t.Run(fmt.Sprintf("%dd", dims), func(t *testing.T) {
+			pool := db.NewTestPool(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+
+			now := time.Now().UTC().Truncate(time.Second)
+			feed := seedCoverageFeed(t, ctx, pool, "Dimension Wire", fmt.Sprintf("https://dimension-%d.example/rss", dims))
+
+			current := seedCoverageArticle(t, ctx, pool, feed, "Dimension current story", now.Add(-time.Hour), false)
+			seedCoverageEmbedding(t, ctx, pool, current, coverageEmbedModel, dims, coverageSizedPlaneVector(dims, 1, 0))
+
+			related := seedCoverageArticle(t, ctx, pool, feed, "Dimension related story", now.Add(-10*24*time.Hour), true)
+			seedCoverageEmbedding(t, ctx, pool, related, coverageEmbedModel, dims, coverageSizedPlaneVector(dims, 0.8, 0.6))
+
+			unrelated := seedCoverageArticle(t, ctx, pool, feed, "Dimension unrelated story", now.Add(-10*24*time.Hour), true)
+			seedCoverageEmbedding(t, ctx, pool, unrelated, coverageEmbedModel, dims, coverageSizedPlaneVector(dims, 0, 1))
+
+			svc := service.NewCoverageService(pool, nil, nil, coverageEmbedModel, "")
+			coverage, err := svc.GetArticlePreviousCoverage(ctx, current, false)
+			if err != nil {
+				t.Fatalf("GetArticlePreviousCoverage for %d dims: %v", dims, err)
+			}
+			if len(coverage.Items) != 1 {
+				t.Fatalf("%d-dim coverage items = %d, want 1 (%+v)", dims, len(coverage.Items), coverage.Items)
+			}
+			item := coverage.Items[0]
+			if item.ID != related {
+				t.Fatalf("%d-dim coverage item = %+v, want related article %d", dims, item, related)
+			}
+			if math.Abs(item.Confidence-0.8) > 1e-3 {
+				t.Fatalf("%d-dim coverage confidence = %v, want 0.8", dims, item.Confidence)
+			}
+		})
 	}
 }
