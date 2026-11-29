@@ -3,15 +3,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_UX_SETTINGS,
   STORAGE_KEY,
+  areSourcesCollapsedByDefault,
+  isCompactCardView,
   loadUxSettings,
   saveUxSettings,
   useUxSettings,
+  type CardViewPreference,
+  type CollapseSourcesPreference,
   type UxSettings,
 } from './uxSettings'
 
 const CUSTOM: UxSettings = {
   autoMarkReadOnScroll: false,
-  collapseSourcesOnMobile: false,
+  cardView: 'full',
+  collapseSources: 'never',
   swipeRightAction: 'mute',
   swipeLeftAction: 'off',
   duoGutterMode: 'bottom',
@@ -56,7 +61,8 @@ describe('uxSettings storage', () => {
       STORAGE_KEY,
       JSON.stringify({
         autoMarkReadOnScroll: 'yes',
-        collapseSourcesOnMobile: false,
+        cardView: 'huge',
+        collapseSources: 'sometimes',
         swipeRightAction: 'mute',
         swipeLeftAction: 'delete',
         duoGutterMode: 'diagonal',
@@ -67,9 +73,21 @@ describe('uxSettings storage', () => {
 
     expect(loadUxSettings()).toEqual({
       ...DEFAULT_UX_SETTINGS,
-      collapseSourcesOnMobile: false,
       swipeRightAction: 'mute',
       textSize: 'large',
+    })
+  })
+
+  it('keeps valid card view and collapse source preferences', () => {
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ cardView: 'compact', collapseSources: 'always' }),
+    )
+
+    expect(loadUxSettings()).toEqual({
+      ...DEFAULT_UX_SETTINGS,
+      cardView: 'compact',
+      collapseSources: 'always',
     })
   })
 
@@ -84,6 +102,42 @@ describe('uxSettings storage', () => {
     })
     expect(() => saveUxSettings(CUSTOM)).not.toThrow()
   })
+})
+
+describe('viewport preference helpers', () => {
+  const CARD_VIEW_CASES: ReadonlyArray<[CardViewPreference, boolean, boolean]> = [
+    ['auto', true, true],
+    ['auto', false, false],
+    ['compact', true, true],
+    ['compact', false, true],
+    ['full', true, false],
+    ['full', false, false],
+  ]
+
+  const COLLAPSE_SOURCES_CASES: ReadonlyArray<
+    [CollapseSourcesPreference, boolean, boolean]
+  > = [
+    ['mobile', true, true],
+    ['mobile', false, false],
+    ['always', true, true],
+    ['always', false, true],
+    ['never', true, false],
+    ['never', false, false],
+  ]
+
+  it.each(CARD_VIEW_CASES)(
+    'isCompactCardView(%s, mobile=%s) is %s',
+    (cardView, mobile, expected) => {
+      expect(isCompactCardView(cardView, mobile)).toBe(expected)
+    },
+  )
+
+  it.each(COLLAPSE_SOURCES_CASES)(
+    'areSourcesCollapsedByDefault(%s, mobile=%s) is %s',
+    (collapseSources, mobile, expected) => {
+      expect(areSourcesCollapsedByDefault(collapseSources, mobile)).toBe(expected)
+    },
+  )
 })
 
 describe('useUxSettings', () => {

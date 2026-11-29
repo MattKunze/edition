@@ -116,7 +116,7 @@ describe('SettingsModal', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('shows all six controls with plain-language helper text', () => {
+  it('shows all controls with plain-language helper text', () => {
     renderModal()
 
     expect(
@@ -126,8 +126,16 @@ describe('SettingsModal', () => {
       screen.getByRole('switch', { name: 'Mark read on scroll' }),
     ).toHaveAttribute('aria-checked', 'true')
     expect(
-      screen.getByRole('switch', { name: 'Collapse cluster sources on mobile' }),
-    ).toHaveAttribute('aria-checked', 'true')
+      within(screen.getByRole('group', { name: 'Card view' })).getByRole(
+        'button',
+        { name: 'Auto (mobile)' },
+      ),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      within(
+        screen.getByRole('group', { name: 'Collapse cluster sources' }),
+      ).getByRole('button', { name: 'Mobile only' }),
+    ).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('group', { name: 'Swipe right' })).toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Swipe left' })).toBeInTheDocument()
     expect(
@@ -142,7 +150,12 @@ describe('SettingsModal', () => {
     ).toBeInTheDocument()
     expect(
       screen.getByText(
-        'Keep multi-source story links closed until you tap to expand them on phones.',
+        'Compact view shows a 5-line preview with a small thumbnail on the right. Auto uses compact on phones and full on tablet and desktop.',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Keep multi-source story links closed until you expand them.',
       ),
     ).toBeInTheDocument()
     expect(
@@ -152,27 +165,66 @@ describe('SettingsModal', () => {
     ).toBeInTheDocument()
   })
 
-  it('reflects stored settings and toggles both switches', async () => {
+  it('reflects stored settings and toggles the reading switch', async () => {
     const user = userEvent.setup()
     const props = renderModal({
       settings: customSettings({
         autoMarkReadOnScroll: false,
-        collapseSourcesOnMobile: false,
+        cardView: 'full',
+        collapseSources: 'never',
       }),
     })
 
     const autoRead = screen.getByRole('switch', { name: 'Mark read on scroll' })
-    const collapse = screen.getByRole('switch', {
-      name: 'Collapse cluster sources on mobile',
-    })
     expect(autoRead).toHaveAttribute('aria-checked', 'false')
-    expect(collapse).toHaveAttribute('aria-checked', 'false')
+    expect(
+      within(screen.getByRole('group', { name: 'Card view' })).getByRole(
+        'button',
+        { name: 'Full' },
+      ),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      within(
+        screen.getByRole('group', { name: 'Collapse cluster sources' }),
+      ).getByRole('button', { name: 'Never' }),
+    ).toHaveAttribute('aria-pressed', 'true')
 
     await user.click(autoRead)
     expect(props.onChange).toHaveBeenCalledWith({ autoMarkReadOnScroll: true })
+  })
 
-    await user.click(collapse)
-    expect(props.onChange).toHaveBeenCalledWith({ collapseSourcesOnMobile: true })
+  it('changes every card view option', async () => {
+    const user = userEvent.setup()
+    const props = renderModal()
+    const group = screen.getByRole('group', { name: 'Card view' })
+
+    await user.click(within(group).getByRole('button', { name: 'Compact' }))
+    expect(props.onChange).toHaveBeenCalledWith({ cardView: 'compact' })
+
+    await user.click(within(group).getByRole('button', { name: 'Full' }))
+    expect(props.onChange).toHaveBeenCalledWith({ cardView: 'full' })
+
+    await user.click(
+      within(group).getByRole('button', { name: 'Auto (mobile)' }),
+    )
+    expect(props.onChange).toHaveBeenCalledWith({ cardView: 'auto' })
+  })
+
+  it('changes every collapse cluster sources option', async () => {
+    const user = userEvent.setup()
+    const props = renderModal()
+    const group = screen.getByRole('group', {
+      name: 'Collapse cluster sources',
+    })
+
+    await user.click(within(group).getByRole('button', { name: 'Always' }))
+    expect(props.onChange).toHaveBeenCalledWith({ collapseSources: 'always' })
+
+    await user.click(within(group).getByRole('button', { name: 'Never' }))
+    expect(props.onChange).toHaveBeenCalledWith({ collapseSources: 'never' })
+
+    await user.click(within(group).getByRole('button', { name: 'Mobile only' }))
+    expect(props.onChange).toHaveBeenCalledWith({ collapseSources: 'mobile' })
   })
 
   it('changes every swipe right action', async () => {

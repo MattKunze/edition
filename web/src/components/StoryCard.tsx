@@ -71,7 +71,7 @@ export interface StoryCardProps {
   expandedClusters?: ReadonlySet<number>
   swipeRightAction?: SwipeAction
   swipeLeftAction?: SwipeAction
-  compactViewport?: boolean
+  compactCards?: boolean
 }
 
 const pillBaseClass =
@@ -88,9 +88,6 @@ const tuneButtonQuietClass =
 
 const actionButtonClass =
   'edition-action-btn inline-flex items-center justify-center gap-1 whitespace-nowrap px-1 text-[11.5px] font-medium sm:gap-1.5 sm:px-2 sm:text-[13px]'
-
-const entryBaseClass =
-  'px-0 py-3 transition-colors duration-150 sm:py-5 sm:pl-5 sm:pr-4'
 
 function unreadDotClass(isRead: boolean): string {
   return isRead
@@ -224,9 +221,11 @@ function swipeTray(
 export function SummaryThumbnail({
   src,
   muted = false,
+  compact = false,
 }: {
   src?: string
   muted?: boolean
+  compact?: boolean
 }): JSX.Element | null {
   const [failed, setFailed] = useState(false)
   const safe = safeExternalUrl(src)
@@ -240,9 +239,9 @@ export function SummaryThumbnail({
       decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`float-right mb-1.5 ml-3 h-[68px] w-[78px] rounded-[9px] bg-surface object-cover ring-1 ring-inset ring-ink/10 transition-[filter,opacity] duration-200 sm:ml-5 sm:h-[92px] sm:w-[136px] sm:rounded-lg ${
-        muted ? 'grayscale opacity-65' : ''
-      }`}
+      className={`float-right mb-1.5 ml-3 h-[68px] w-[78px] rounded-[9px] bg-surface object-cover ring-1 ring-inset ring-ink/10 transition-[filter,opacity] duration-200 ${
+        compact ? '' : 'sm:ml-5 sm:h-[92px] sm:w-[136px] sm:rounded-lg'
+      } ${muted ? 'grayscale opacity-65' : ''}`}
     />
   )
 }
@@ -376,7 +375,7 @@ export function StoryCard({
   expandedClusters,
   swipeRightAction = 'read',
   swipeLeftAction = 'save',
-  compactViewport = false,
+  compactCards = false,
 }: StoryCardProps): JSX.Element {
   const [overviewExpanded, setOverviewExpanded] = useState(false)
   const [coverageOpen, setCoverageOpen] = useState(false)
@@ -460,6 +459,7 @@ export function StoryCard({
       data-focus-index={index}
       data-dimmed={item.is_dimmed ? 'true' : undefined}
       data-read={item.is_read ? 'true' : undefined}
+      data-compact={compactCards ? 'true' : undefined}
       aria-selected={topFocused}
       style={{ scrollMarginTop: 68, touchAction: 'pan-y' }}
       {...swipeHandlers}
@@ -475,12 +475,16 @@ export function StoryCard({
         isMuted={item.is_dimmed}
         swipeRightAction={swipeRightAction}
         swipeLeftAction={swipeLeftAction}
-        surfaceClassName={`${entryBaseClass} border-l-0 ${surfaceBg}`}
+        surfaceClassName={`px-0 py-3 transition-colors duration-150 ${
+          compactCards ? 'sm:pl-5 sm:pr-4' : 'sm:py-5 sm:pl-5 sm:pr-4'
+        } border-l-0 ${surfaceBg}`}
       >
         {/* Calm single-line typographic metadata bar */}
         <div
           data-card-meta="true"
-          className="flex min-w-0 items-center gap-x-2 text-[12px] text-muted sm:text-[13px]"
+          className={`flex min-w-0 items-center gap-x-2 text-[12px] text-muted ${
+            compactCards ? '' : 'sm:text-[13px]'
+          }`}
         >
           <div className="flex min-w-0 flex-1 items-center gap-x-2 overflow-hidden">
             <span aria-hidden="true" className={unreadDotClass(item.is_read)} />
@@ -530,15 +534,13 @@ export function StoryCard({
 
         {/* Editorial serif headline */}
         <h2
-          className={`mt-1 font-serif leading-[1.2] tracking-[-0.02em] text-[18px] sm:mt-1.5 sm:text-[21px] ${
-            item.is_read ? 'font-normal text-muted' : 'font-medium text-ink'
-          }`}
+          className={`mt-1 font-serif leading-[1.2] tracking-[-0.02em] text-[18px] ${compactCards ? '' : 'sm:mt-1.5 sm:text-[21px]'} ${item.is_read ? 'font-normal text-muted' : 'font-medium text-ink'}`}
         >
           <button
             type="button"
             onClick={() => {
               focusCard()
-              if (compactViewport && item.kind === 'article')
+              if (compactCards && item.kind === 'article')
                 onToggleStandalone(item.id)
             }}
             className="max-w-full text-left focus:outline-none focus-visible:underline focus-visible:decoration-cobalt focus-visible:underline-offset-4"
@@ -547,7 +549,7 @@ export function StoryCard({
           </button>
         </h2>
 
-        {compactViewport && standaloneOpen && item.kind === 'article' ? (
+        {compactCards && standaloneOpen && item.kind === 'article' ? (
           <button
             type="button"
             aria-label="Collapse article"
@@ -560,22 +562,22 @@ export function StoryCard({
 
         {item.kind === 'cluster' ? (
           <div className="mt-1.5 flow-root">
-            <SummaryThumbnail src={thumbUrl} muted={item.is_read} />
+            <SummaryThumbnail src={thumbUrl} muted={item.is_read} compact={compactCards} />
             {overviewHtml ? (
               <div
                 data-card-overview="true"
                 onClick={
-                  compactViewport
+                  compactCards
                     ? (event) => {
                         if ((event.target as HTMLElement).closest('a')) return
                         setOverviewExpanded((expanded) => !expanded)
                       }
                     : undefined
                 }
-                className={`edition-prose edition-summary text-[13.5px] leading-[1.48] sm:text-[15px] ${
-                  overviewExpanded
-                    ? 'cursor-pointer md:cursor-auto'
-                    : 'line-clamp-5 cursor-pointer md:cursor-auto md:line-clamp-none'
+                className={`edition-prose edition-summary text-[13.5px] leading-[1.48] ${
+                  compactCards
+                    ? `cursor-pointer ${overviewExpanded ? '' : 'line-clamp-5'}`
+                    : 'sm:text-[15px]'
                 }`}
                 dangerouslySetInnerHTML={{ __html: sanitizeHtml(overviewHtml) }}
               />
@@ -600,7 +602,7 @@ export function StoryCard({
           ) : (
             <p className="mt-3 text-sm text-subtle">Loading article...</p>
           )
-        ) : compactViewport ? (
+        ) : compactCards ? (
           mobileExcerpt || thumbUrl ? (
             <button
               type="button"
@@ -610,9 +612,9 @@ export function StoryCard({
                 focusCard()
                 onToggleStandalone(item.id)
               }}
-              className="mt-1.5 flow-root w-full cursor-pointer text-left md:hidden"
+              className="mt-1.5 flow-root w-full cursor-pointer text-left"
             >
-              <SummaryThumbnail src={thumbUrl} muted={item.is_read} />
+              <SummaryThumbnail src={thumbUrl} muted={item.is_read} compact />
               {mobileExcerpt ? (
                 <span
                   data-card-excerpt="true"
@@ -626,7 +628,7 @@ export function StoryCard({
             </button>
           ) : null
         ) : (
-          <div className="hidden md:block">
+          <div>
             {previewHtml ? (
               <div className="mt-3 flow-root">
                 {previewHasImage ? null : (
@@ -682,7 +684,7 @@ export function StoryCard({
           aria-label={
             item.kind === 'cluster' ? 'Cluster actions' : 'Article actions'
           }
-          className="edition-action-strip mt-2.5 flex flex-nowrap items-center sm:mt-3.5"
+          className={`edition-action-strip ${compactCards ? 'mt-2' : 'mt-2.5 sm:mt-3.5'} flex flex-nowrap items-center`}
         >
           <button
             type="button"

@@ -1678,4 +1678,65 @@ describe('App', () => {
       within(dialog).getByRole('textbox', { name: 'Story cluster overview' }),
     ).toHaveValue('Give every cluster a calm, factual overview.')
   })
+
+  it('TestDesktopCompactCardViewAndCollapseSourcesSettingsApplyImmediately', async () => {
+    installMatchMedia(false)
+    await renderLoadedApp()
+
+    const sidebar = screen.getByTestId('sidebar')
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Settings' }))
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Reading & UX settings',
+    })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Compact' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Always' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Reading & UX settings' }),
+      ).not.toBeInTheDocument(),
+    )
+
+    expect(
+      screen.getByText('Cluster Fixture Headline').closest('li'),
+    ).toHaveAttribute('data-compact', 'true')
+    expect(document.querySelector('[data-card-mobile-preview]')).not.toBeNull()
+    expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
+    expect(screen.queryByText('Member Alpha Title')).not.toBeInTheDocument()
+    expect(screen.queryByText('Member Beta Title')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /2 sources/ }))
+    expect(await screen.findByText('Member Alpha Title')).toBeInTheDocument()
+    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Settings' }))
+    const reopened = await screen.findByRole('dialog', {
+      name: 'Reading & UX settings',
+    })
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Never' }))
+    fireEvent.click(within(reopened).getByRole('button', { name: 'Done' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Reading & UX settings' }),
+      ).not.toBeInTheDocument(),
+    )
+
+    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    expect(screen.getByText('Member Alpha Title')).toBeInTheDocument()
+    expect(screen.getByText('Member Beta Title')).toBeInTheDocument()
+  })
+
+  it('TestMobileCollapseSourcesNeverKeepsClusterSourcesExpanded', async () => {
+    installMatchMedia(true)
+    window.localStorage.setItem(
+      'edition.uxSettings.v1',
+      JSON.stringify({ collapseSources: 'never' }),
+    )
+    await renderLoadedApp()
+
+    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    expect(screen.getByText('Member Alpha Title')).toBeInTheDocument()
+    expect(screen.getByText('Member Beta Title')).toBeInTheDocument()
+  })
 })

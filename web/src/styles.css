@@ -325,6 +325,7 @@ button:active .edition-glass-orb {
     font-size: 13px;
     min-height: 34px;
   }
+
 }
 
 /* One-tap close for an expanded article on compact touch viewports. */
@@ -342,6 +343,12 @@ button:active .edition-glass-orb {
   color: #2c4a5e;
   font-size: 13px;
   font-weight: 600;
+}
+
+@media (min-width: 640px) {
+  .edition-collapse-btn {
+    min-height: 34px;
+  }
 }
 
 /* Beveled Liquid Glass capsule for the Duo cover-screen gutter dock. */

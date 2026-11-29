@@ -59,6 +59,7 @@ export interface StreamListProps {
     targetId: number,
     value: -1 | 0 | 1,
   ) => void
+  compactCards?: boolean
   defaultSourcesCollapsed?: boolean
   expandedClusters?: ReadonlySet<number>
   swipeRightAction?: SwipeAction
@@ -121,12 +122,14 @@ export function StreamList({
   onClusterRead,
   onSave,
   onFeedback,
+  compactCards,
   defaultSourcesCollapsed = false,
   expandedClusters,
   swipeRightAction = 'read',
   swipeLeftAction = 'save',
 }: StreamListProps): JSX.Element {
   const compactViewport = useCompactViewport()
+  const effectiveCompact = compactCards ?? compactViewport
 
   if (loading && items.length === 0) {
     return (
@@ -198,7 +201,7 @@ export function StreamList({
             expandedClusters={expandedClusters}
             swipeRightAction={swipeRightAction}
             swipeLeftAction={swipeLeftAction}
-            compactViewport={compactViewport}
+            compactCards={effectiveCompact}
           />
         </Fragment>
       ))}

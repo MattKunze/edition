@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState, type JSX } from 'react'
 import type { PromptSetting } from '../api/types'
-import type { DuoGutterPreference, SwipeAction, TextSizePreference, UxSettings } from '../lib/uxSettings'
+import type {
+  CardViewPreference, CollapseSourcesPreference, DuoGutterPreference,
+  SwipeAction, TextSizePreference, UxSettings,
+} from '../lib/uxSettings'
 
 export interface SettingsModalProps {
   open: boolean
@@ -31,6 +34,16 @@ const GUTTER_OPTIONS: ReadonlyArray<PillOption<DuoGutterPreference>> = [
 
 const TEXT_SIZE_OPTIONS: ReadonlyArray<PillOption<TextSizePreference>> = [
   { value: 'standard', label: 'Standard' }, { value: 'large', label: 'Large' },
+]
+
+const CARD_VIEW_OPTIONS: ReadonlyArray<PillOption<CardViewPreference>> = [
+  { value: 'auto', label: 'Auto (mobile)' }, { value: 'compact', label: 'Compact' },
+  { value: 'full', label: 'Full' },
+]
+
+const COLLAPSE_SOURCES_OPTIONS: ReadonlyArray<PillOption<CollapseSourcesPreference>> = [
+  { value: 'mobile', label: 'Mobile only' }, { value: 'always', label: 'Always' },
+  { value: 'never', label: 'Never' },
 ]
 
 const headingClass =
@@ -413,10 +426,14 @@ export function SettingsModal({
                 description="Automatically mark posts read as you scroll past them."
                 checked={settings.autoMarkReadOnScroll}
                 onToggle={(autoMarkReadOnScroll) => onChange({ autoMarkReadOnScroll })} />
-              <SwitchRow id="settings-collapse-sources" label="Collapse cluster sources on mobile"
-                description="Keep multi-source story links closed until you tap to expand them on phones."
-                checked={settings.collapseSourcesOnMobile}
-                onToggle={(collapseSourcesOnMobile) => onChange({ collapseSourcesOnMobile })} />
+              <PillGroup label="Card view"
+                description="Compact view shows a 5-line preview with a small thumbnail on the right. Auto uses compact on phones and full on tablet and desktop."
+                value={settings.cardView} options={CARD_VIEW_OPTIONS}
+                onChange={(cardView) => onChange({ cardView })} />
+              <PillGroup label="Collapse cluster sources"
+                description="Keep multi-source story links closed until you expand them."
+                value={settings.collapseSources} options={COLLAPSE_SOURCES_OPTIONS}
+                onChange={(collapseSources) => onChange({ collapseSources })} />
             </div>
           </section>
 

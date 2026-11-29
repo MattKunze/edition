@@ -3,10 +3,13 @@ import { useCallback, useEffect, useState } from 'react'
 export type SwipeAction = 'read' | 'save' | 'mute' | 'off'
 export type DuoGutterPreference = 'auto' | 'right' | 'left' | 'bottom'
 export type TextSizePreference = 'standard' | 'large'
+export type CardViewPreference = 'auto' | 'compact' | 'full'
+export type CollapseSourcesPreference = 'mobile' | 'always' | 'never'
 
 export interface UxSettings {
   autoMarkReadOnScroll: boolean
-  collapseSourcesOnMobile: boolean
+  cardView: CardViewPreference
+  collapseSources: CollapseSourcesPreference
   swipeRightAction: SwipeAction
   swipeLeftAction: SwipeAction
   duoGutterMode: DuoGutterPreference
@@ -17,7 +20,8 @@ export const STORAGE_KEY = 'edition.uxSettings.v1'
 
 export const DEFAULT_UX_SETTINGS: UxSettings = {
   autoMarkReadOnScroll: true,
-  collapseSourcesOnMobile: true,
+  cardView: 'auto',
+  collapseSources: 'mobile',
   swipeRightAction: 'read',
   swipeLeftAction: 'save',
   duoGutterMode: 'auto',
@@ -27,6 +31,19 @@ export const DEFAULT_UX_SETTINGS: UxSettings = {
 const SWIPE_ACTIONS: readonly SwipeAction[] = ['read', 'save', 'mute', 'off']
 const DUO_GUTTER_MODES: readonly DuoGutterPreference[] = ['auto', 'right', 'left', 'bottom']
 const TEXT_SIZES: readonly TextSizePreference[] = ['standard', 'large']
+const CARD_VIEWS: readonly CardViewPreference[] = ['auto', 'compact', 'full']
+const COLLAPSE_SOURCES: readonly CollapseSourcesPreference[] = ['mobile', 'always', 'never']
+
+export function isCompactCardView(cardView: CardViewPreference, isMobileViewport: boolean): boolean {
+  return cardView === 'compact' || (cardView === 'auto' && isMobileViewport)
+}
+
+export function areSourcesCollapsedByDefault(
+  collapseSources: CollapseSourcesPreference,
+  isMobileViewport: boolean,
+): boolean {
+  return collapseSources === 'always' || (collapseSources === 'mobile' && isMobileViewport)
+}
 
 function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
   return typeof value === 'string' && (allowed as readonly string[]).includes(value)
@@ -45,7 +62,8 @@ function coerceUxSettings(value: unknown): UxSettings {
   const d = DEFAULT_UX_SETTINGS
   return {
     autoMarkReadOnScroll: pickBoolean(raw.autoMarkReadOnScroll, d.autoMarkReadOnScroll),
-    collapseSourcesOnMobile: pickBoolean(raw.collapseSourcesOnMobile, d.collapseSourcesOnMobile),
+    cardView: pick(raw.cardView, CARD_VIEWS, d.cardView),
+    collapseSources: pick(raw.collapseSources, COLLAPSE_SOURCES, d.collapseSources),
     swipeRightAction: pick(raw.swipeRightAction, SWIPE_ACTIONS, d.swipeRightAction),
     swipeLeftAction: pick(raw.swipeLeftAction, SWIPE_ACTIONS, d.swipeLeftAction),
     duoGutterMode: pick(raw.duoGutterMode, DUO_GUTTER_MODES, d.duoGutterMode),

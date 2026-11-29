@@ -28,7 +28,7 @@ import type { FocusTarget } from './hooks/useKeyboardNav'
 import { usePullToRefresh } from './hooks/usePullToRefresh'
 import { useScrollAutoRead } from './hooks/useScrollAutoRead'
 import { useSwipeTriage } from './hooks/useSwipeTriage'
-import { useUxSettings, type SwipeAction } from './lib/uxSettings'
+import { areSourcesCollapsedByDefault, isCompactCardView, useUxSettings, type SwipeAction } from './lib/uxSettings'
 import { safeExternalUrl } from './lib/url'
 import { useReaderStore } from './state/readerStore'
 import type { ReaderStore } from './state/readerStore'
@@ -201,7 +201,8 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         : null
   const mobileTabPlacement =
     gutterSide === 'right' ? 'gutter-right' : gutterSide === 'left' ? 'gutter-left' : 'bottom'
-  const defaultSourcesCollapsed = isMobileViewport && settings.collapseSourcesOnMobile
+  const compactCards = isCompactCardView(settings.cardView, isMobileViewport)
+  const defaultSourcesCollapsed = areSourcesCollapsedByDefault(settings.collapseSources, isMobileViewport)
   const autoReadEnabled =
     settings.autoMarkReadOnScroll &&
     (scope === 'all' || scope === 'topic' || scope === 'feed') &&
@@ -269,6 +270,18 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     setPeekUnfolded(new Set())
     setManuallyUnreadKeys(new Set())
   }, [scope, scopeId, sort, filter, query])
+
+  useEffect(() => {
+    setFoldedClusters(new Set())
+    setExpandedClusters(new Set())
+    if (defaultSourcesCollapsed) {
+      setFocus((current) =>
+        current.subIndex === null
+          ? current
+          : { itemIndex: current.itemIndex, subIndex: null },
+      )
+    }
+  }, [defaultSourcesCollapsed])
 
   useEffect(() => {
     setFocus((current) => {
@@ -1554,6 +1567,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 openSubArticles={openSubArticles}
                 openArticles={openArticles}
                 foldedClusters={foldedClusters}
+                compactCards={compactCards}
                 defaultSourcesCollapsed={defaultSourcesCollapsed}
                 expandedClusters={expandedClusters}
                 swipeRightAction={settings.swipeRightAction}

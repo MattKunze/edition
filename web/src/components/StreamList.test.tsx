@@ -150,6 +150,22 @@ function installCompactViewport(): void {
   )
 }
 
+function installDesktopViewport(): void {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
+}
+
 describe('StreamList', () => {
   it('TestClusterExpandsOverviewAndNestedThreeLineBriefs', () => {
     const cluster = makeCluster()
@@ -659,6 +675,118 @@ describe('StreamList', () => {
 
     fireEvent.click(link)
     expect(overview).toHaveClass('line-clamp-5')
+  })
+
+  it('TestCompactCardsOnDesktopRenderCompactPreviewAndToggleBehavior', () => {
+    installDesktopViewport()
+    const article = makeItem({
+      id: 42,
+      headline: 'Compact standalone',
+      preview_html:
+        '<p><img src="https://example.com/photo.jpg" alt="" width="640" />' +
+        'Body copy for the compact card.</p>',
+      articles: [],
+    })
+    const cluster = makeCluster()
+    const onToggleStandalone = vi.fn()
+    const { container, rerender } = render(
+      <StreamList
+        {...baseProps([article, cluster], {
+          compactCards: true,
+          onToggleStandalone,
+        })}
+      />,
+    )
+
+    const card = container.querySelector<HTMLElement>(
+      '[data-focus-key="item-0"]',
+    )
+    expect(card).toHaveAttribute('data-compact', 'true')
+    expect(
+      container.querySelector('[data-focus-key="item-1"]'),
+    ).toHaveAttribute('data-compact', 'true')
+
+    const preview = container.querySelector<HTMLElement>(
+      '[data-card-mobile-preview]',
+    )
+    expect(preview).not.toBeNull()
+    expect(preview).toHaveAttribute('aria-label', 'Open story')
+    expect(preview).not.toHaveClass('md:hidden')
+
+    const thumbnail = preview?.querySelector<HTMLImageElement>(
+      'img[data-summary-thumbnail]',
+    )
+    expect(thumbnail).toHaveClass('h-[68px]', 'w-[78px]')
+    expect(thumbnail).not.toHaveClass('sm:w-[136px]')
+    expect(thumbnail).not.toHaveClass('sm:h-[92px]')
+
+    const overview = screen.getByText('Overview briefing text').parentElement
+    expect(overview).toHaveClass('line-clamp-5')
+    expect(overview).not.toHaveClass('md:line-clamp-none')
+    fireEvent.click(overview as HTMLElement)
+    expect(overview).not.toHaveClass('line-clamp-5')
+    fireEvent.click(overview as HTMLElement)
+    expect(overview).toHaveClass('line-clamp-5')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compact standalone' }))
+    expect(onToggleStandalone).toHaveBeenCalledWith(42)
+    fireEvent.click(preview as HTMLElement)
+    expect(onToggleStandalone).toHaveBeenCalledTimes(2)
+    expect(onToggleStandalone).toHaveBeenCalledWith(42)
+
+    rerender(
+      <StreamList
+        {...baseProps([article, cluster], {
+          compactCards: true,
+          onToggleStandalone,
+          openArticles: new Set([42]),
+          articlesById: {
+            42: makeArticle({
+              id: 42,
+              title: 'Compact standalone',
+              content_html: '<p>Expanded compact body</p>',
+              extracted_html: '<p>Expanded compact body</p>',
+              extraction_status: 'ok',
+            }),
+          },
+        })}
+      />,
+    )
+
+    const collapse = screen.getByRole('button', { name: 'Collapse article' })
+    expect(collapse).toHaveClass('edition-collapse-btn')
+    fireEvent.click(collapse)
+    expect(onToggleStandalone).toHaveBeenCalledWith(42)
+  })
+
+  it('TestFullCardsOnMobileRenderFullPreviewAndUnclampedOverview', () => {
+    installCompactViewport()
+    const article = makeItem({
+      id: 42,
+      headline: 'Full standalone',
+      preview_html: '<p>Body copy for the full card.</p>',
+      articles: [],
+    })
+    const cluster = makeCluster()
+    const { container } = render(
+      <StreamList {...baseProps([article, cluster], { compactCards: false })} />,
+    )
+
+    expect(
+      container.querySelector('[data-focus-key="item-0"]'),
+    ).not.toHaveAttribute('data-compact')
+    expect(
+      container.querySelector('[data-card-mobile-preview]'),
+    ).toBeNull()
+
+    const fullButton = screen.getByRole('button', { name: /Full article/ })
+    expect(fullButton.closest('div.hidden')).toBeNull()
+    expect(screen.getByText('Body copy for the full card.')).toBeInTheDocument()
+
+    const overview = screen.getByText('Overview briefing text').parentElement
+    expect(overview).not.toHaveClass('line-clamp-5')
+    fireEvent.click(overview as HTMLElement)
+    expect(overview).not.toHaveClass('line-clamp-5')
   })
 
   it('TestSwipeHandlersAndOffsetApplyToActiveCard', () => {
