@@ -138,8 +138,8 @@ func TestMigrateSchemaAndVariableDimVectors(t *testing.T) {
 	if err := migRows.Err(); err != nil {
 		t.Fatalf("iterate migration versions: %v", err)
 	}
-	wantVersions := []string{"001_init.sql", "002_custom_topics.sql"}
-	if len(versions) != len(wantVersions) || versions[0] != wantVersions[0] || versions[1] != wantVersions[1] {
+	wantVersions := []string{"001_init.sql", "002_custom_topics.sql", "003_editions_and_coverage.sql"}
+	if len(versions) != len(wantVersions) || versions[0] != wantVersions[0] || versions[1] != wantVersions[1] || versions[2] != wantVersions[2] {
 		t.Fatalf("applied migrations = %v, want %v", versions, wantVersions)
 	}
 

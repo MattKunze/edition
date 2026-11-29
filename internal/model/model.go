@@ -168,6 +168,80 @@ type StreamPage struct {
 	HasMore    bool         `json:"has_more"`
 }
 
+// EditionTopicBrief is one immutable per-topic briefing inside a dated
+// Edition. TopicID is nullable so a deleted topic leaves the historical
+// snapshot intact. UnreadCount, IsDimmed, and FeedbackValue are live topic
+// state enriched when the edition is served.
+type EditionTopicBrief struct {
+	ID              int64     `json:"id"`
+	EditionID       int64     `json:"edition_id"`
+	TopicID         *int64    `json:"topic_id,omitempty"`
+	TopicName       string    `json:"topic_name"`
+	TopicSlug       string    `json:"topic_slug"`
+	TopicSource     string    `json:"topic_source"`
+	SortOrder       int       `json:"sort_order"`
+	SummaryMD       string    `json:"summary_md"`
+	SummaryHTML     string    `json:"summary_html"`
+	CitedArticleIDs []int64   `json:"cited_article_ids"`
+	StoryCount      int       `json:"story_count"`
+	UnreadCount     int       `json:"unread_count"`
+	IsDimmed        bool      `json:"is_dimmed"`
+	FeedbackValue   int16     `json:"feedback_value"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+// EditionSummary is a dated Edition header without its topic briefs.
+type EditionSummary struct {
+	ID                 int64     `json:"id"`
+	Cadence            string    `json:"cadence"`
+	Title              string    `json:"title"`
+	PeriodStart        time.Time `json:"period_start"`
+	PeriodEnd          time.Time `json:"period_end"`
+	SourceArticleCount int       `json:"source_article_count"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
+// Edition is a dated Front Page briefing with its immutable topic snapshots.
+type Edition struct {
+	EditionSummary
+	SummaryMD   string              `json:"summary_md"`
+	SummaryHTML string              `json:"summary_html"`
+	TopicBriefs []EditionTopicBrief `json:"topic_briefs"`
+}
+
+// LatestEditionResponse is the uniform envelope served by GET
+// /api/editions/latest, including when no edition exists yet.
+type LatestEditionResponse struct {
+	Edition    *Edition `json:"edition"`
+	Generating bool     `json:"generating"`
+	AIEnabled  bool     `json:"ai_enabled"`
+}
+
+// PreviousCoverageItem is one earlier article or collapsed story cluster
+// surfaced as background for a current story.
+type PreviousCoverageItem struct {
+	Kind        string    `json:"kind"`
+	ID          int64     `json:"id"`
+	ArticleID   int64     `json:"article_id"`
+	Headline    string    `json:"headline"`
+	FeedTitle   string    `json:"feed_title"`
+	SourceCount int       `json:"source_count"`
+	URL         string    `json:"url"`
+	Snippet     string    `json:"snippet"`
+	PublishedAt time.Time `json:"published_at"`
+	IsRead      bool      `json:"is_read"`
+	Confidence  float64   `json:"confidence"`
+}
+
+// PreviousCoverage is the expandable prior-coverage result for a cluster or
+// article. EmbeddedCoveragePct reports archive embedding progress so the UI
+// can explain partial results during backfill.
+type PreviousCoverage struct {
+	Items               []PreviousCoverageItem `json:"items"`
+	Cached              bool                   `json:"cached"`
+	EmbeddedCoveragePct int                    `json:"embedded_coverage_pct"`
+}
+
 // SidebarTopic is a topic row with its unread and feedback state.
 type SidebarTopic struct {
 	ID            int64   `json:"id"`
@@ -231,6 +305,7 @@ type SyncSnapshot struct {
 	ServerTime       time.Time     `json:"server_time"`
 	Full             bool          `json:"full"`
 	Sidebar          *SidebarData  `json:"sidebar"`
+	LatestEdition    *Edition      `json:"latest_edition,omitempty"`
 	Clusters         []SyncCluster `json:"clusters"`
 	ActiveClusterIDs []int64       `json:"active_cluster_ids"`
 	Articles         []Article     `json:"articles"`
@@ -264,12 +339,13 @@ type DiscoveredFeed struct {
 
 // HealthStatus reports server, database, and pipeline health.
 type HealthStatus struct {
-	Status         string     `json:"status"`
-	DBOK           bool       `json:"db_ok"`
-	PendingJobs    int64      `json:"pending_jobs"`
-	FeedCount      int64      `json:"feed_count"`
-	ArticleCount   int64      `json:"article_count"`
-	LastClusterRun *time.Time `json:"last_cluster_run,omitempty"`
+	Status               string     `json:"status"`
+	DBOK                 bool       `json:"db_ok"`
+	PendingJobs          int64      `json:"pending_jobs"`
+	FeedCount            int64      `json:"feed_count"`
+	ArticleCount         int64      `json:"article_count"`
+	EmbeddedArticleCount int64      `json:"embedded_article_count"`
+	LastClusterRun       *time.Time `json:"last_cluster_run,omitempty"`
 }
 
 // Job is one durable background job from the Postgres queue.

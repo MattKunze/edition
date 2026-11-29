@@ -25,6 +25,8 @@ var allEnvVars = []string{
 	"EDITION_STORY_DECIDE_THRESHOLD",
 	"EDITION_TOPIC_DECIDE_THRESHOLD",
 	"EDITION_DIM_THRESHOLD",
+	"EDITION_EMBED_BACKFILL",
+	"EDITION_TIMEZONE",
 }
 
 func clearEnv(t *testing.T) {
@@ -206,5 +208,34 @@ func TestLoadInvalidValues(t *testing.T) {
 				t.Fatalf("Load() error = %q, want it to mention %s", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestLoadEmbedBackfillAndTimezoneDefaults(t *testing.T) {
+	clearEnv(t)
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() with no overrides: %v", err)
+	}
+	if !cfg.EmbedBackfill {
+		t.Error("EmbedBackfill = false, want true by default")
+	}
+	if want := "UTC"; cfg.Timezone != want {
+		t.Errorf("Timezone = %q, want %q", cfg.Timezone, want)
+	}
+
+	t.Setenv("EDITION_EMBED_BACKFILL", "false")
+	t.Setenv("EDITION_TIMEZONE", "America/New_York")
+
+	cfg, err = config.Load()
+	if err != nil {
+		t.Fatalf("Load() with overrides: %v", err)
+	}
+	if cfg.EmbedBackfill {
+		t.Error("EmbedBackfill = true, want false")
+	}
+	if want := "America/New_York"; cfg.Timezone != want {
+		t.Errorf("Timezone = %q, want %q", cfg.Timezone, want)
 	}
 }

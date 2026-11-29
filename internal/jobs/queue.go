@@ -28,6 +28,7 @@ const (
 	KindTopicDiscover   = "topic_discover"
 	KindTopicBackfill   = "topic_backfill"
 	KindRankRefresh     = "rank_refresh"
+	KindEditionGenerate = "edition_generate"
 )
 
 const (

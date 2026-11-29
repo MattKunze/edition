@@ -27,6 +27,8 @@ type Config struct {
 	StoryDecideThreshold float64
 	TopicDecideThreshold float64
 	DimThreshold         float64
+	EmbedBackfill        bool
+	Timezone             string
 }
 
 const (
@@ -36,6 +38,7 @@ const (
 	defaultEmbedModel       = "emb-qwen3"
 	defaultDeciderModel     = "pplx-decider-v1.3"
 	defaultLLMModel         = "deepseek-4.1-flash-background"
+	defaultTimezone         = "UTC"
 )
 
 // Load reads the configuration from the environment.
@@ -51,6 +54,7 @@ func Load() (Config, error) {
 		EmbedModel:       stringEnv("EDITION_EMBED_MODEL", defaultEmbedModel),
 		DeciderModel:     stringEnv("EDITION_DECIDER_MODEL", defaultDeciderModel),
 		LLMModel:         stringEnv("EDITION_LLM_MODEL", defaultLLMModel),
+		Timezone:         stringEnv("EDITION_TIMEZONE", defaultTimezone),
 	}
 
 	var err error
@@ -73,6 +77,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.DimThreshold, err = float64Env("EDITION_DIM_THRESHOLD", -0.35); err != nil {
+		return Config{}, err
+	}
+	if cfg.EmbedBackfill, err = boolEnv("EDITION_EMBED_BACKFILL", true); err != nil {
 		return Config{}, err
 	}
 
