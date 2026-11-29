@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -437,16 +436,9 @@ func (a *App) registerHandlers() {
 	})
 }
 
-// editionEmptyContent reports the generator's benign empty-input errors. The
-// generator reports "nothing to publish" as a plain error (there is no
-// sentinel), and retrying those five times would only dead-letter the job.
+// editionEmptyContent reports whether the generator found nothing to publish.
 func editionEmptyContent(err error) bool {
-	if err == nil {
-		return false
-	}
-	message := err.Error()
-	return strings.Contains(message, "no active non-dimmed topics") ||
-		strings.Contains(message, "no stories for active topics")
+	return errors.Is(err, clustering.ErrEditionEmpty)
 }
 
 // registerAIHandler installs an AI-backed handler that no-ops when the app has

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"sort"
 	"strings"
@@ -19,16 +20,22 @@ import (
 	"github.com/obra/edition/internal/model"
 )
 
+// ErrEditionEmpty reports that there are no active topics with stories in the
+// lookback window to include in a dated edition.
+var ErrEditionEmpty = errors.New("generate edition: no stories available")
+
 const (
 	editionPrimaryWindow       = 48 * time.Hour
 	editionMinimumWindow       = 6 * time.Hour
 	editionWidenedWindow       = 7 * 24 * time.Hour
-	editionMaxStoriesPerTopic  = 12
-	editionMaxTopicWorkers     = 4
+	editionMaxStoriesPerTopic  = 8
+	editionMaxTopicWorkers     = 6
+	editionTopicTimeout        = 90 * time.Second
+	editionBlurbTimeout        = 90 * time.Second
 	editionCandidateLimit      = 100
-	editionMaxClusterMembers   = 12
-	editionArticleExcerptRunes = 500
-	editionOverviewRunes       = 700
+	editionMaxClusterMembers   = 4
+	editionArticleExcerptRunes = 280
+	editionOverviewRunes       = 400
 )
 
 const editionTopicInstructions = `You write one topic brief for a personal news reader's dated Front Page edition.
@@ -142,7 +149,7 @@ func (g *EditionGenerator) GenerateEdition(ctx context.Context, now time.Time) (
 		return nil, err
 	}
 	if len(topics) == 0 {
-		return nil, fmt.Errorf("generate edition: no active non-dimmed topics")
+		return nil, fmt.Errorf("%w: no active non-dimmed topics", ErrEditionEmpty)
 	}
 
 	included := make([]editionTopic, 0, len(topics))
@@ -161,7 +168,7 @@ func (g *EditionGenerator) GenerateEdition(ctx context.Context, now time.Time) (
 		widenedByTopic[topic.ID] = widened
 	}
 	if len(included) == 0 {
-		return nil, fmt.Errorf("generate edition: no stories for active topics in the last seven days")
+		return nil, fmt.Errorf("%w: no stories for active topics in the last seven days", ErrEditionEmpty)
 	}
 
 	briefs, sourceArticleCount, err := g.generateTopicBriefs(ctx, included, storiesByTopic, widenedByTopic, periodStart, periodEnd)
@@ -540,7 +547,9 @@ func editionTopicInput(topic editionTopic, stories []editionStory, start, end ti
 		for _, article := range story.Articles {
 			fmt.Fprintf(&input, "- Article ID %d | %s | %s | %s\n",
 				article.ID, article.FeedTitle, article.PublishedAt.UTC().Format(time.RFC3339), article.URL)
-			if article.Excerpt != "" {
+			// When a cluster already has a synthesized overview, omit per-member
+			// excerpts so topic prompts stay compact and fast on background LLMs.
+			if (story.Kind != "cluster" || story.Excerpt == "") && article.Excerpt != "" {
 				fmt.Fprintf(&input, "  Excerpt: %s\n", article.Excerpt)
 			}
 		}
@@ -555,11 +564,8 @@ func (g *EditionGenerator) generateTopicBriefs(
 	widenedByTopic map[int64]bool,
 	periodStart, periodEnd time.Time,
 ) ([]model.EditionTopicBrief, int, error) {
-	briefs := make([]model.EditionTopicBrief, len(topics))
+	slots := make([]*model.EditionTopicBrief, len(topics))
 	sourceIDs := make(map[int64]struct{})
-
-	workCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 
 	var (
 		mu       sync.Mutex
@@ -574,7 +580,7 @@ func (g *EditionGenerator) generateTopicBriefs(
 			defer wg.Done()
 			select {
 			case sem <- struct{}{}:
-			case <-workCtx.Done():
+			case <-ctx.Done():
 				return
 			}
 			defer func() { <-sem }()
@@ -588,36 +594,63 @@ func (g *EditionGenerator) generateTopicBriefs(
 				}
 			}
 
-			var out editionTopicBriefOutput
 			input := editionTopicInput(topic, stories, periodStart, periodEnd, widenedByTopic[topic.ID])
-			if err := g.llm.GenerateJSON(workCtx, g.modelName, editionTopicInstructions, input, &out); err != nil {
-				editionRecordError(&mu, &firstErr, cancel, fmt.Errorf("generate brief for topic %q: %w", topic.Name, err))
+			var (
+				out     editionTopicBriefOutput
+				callErr error
+			)
+			for attempt := 0; attempt < 2; attempt++ {
+				if ctx.Err() != nil {
+					return
+				}
+				callCtx, callCancel := context.WithTimeout(ctx, editionTopicTimeout)
+				out = editionTopicBriefOutput{}
+				callErr = g.llm.GenerateJSON(callCtx, g.modelName, editionTopicInstructions, input, &out)
+				callCancel()
+				if callErr == nil && strings.TrimSpace(out.SummaryMD) != "" {
+					break
+				}
+				if callErr == nil {
+					callErr = fmt.Errorf("empty summary")
+				}
+			}
+			if callErr != nil {
+				slog.Warn("skipping topic brief after generation failure",
+					"topic", topic.Name, "error", callErr)
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("generate brief for topic %q: %w", topic.Name, callErr)
+				}
+				mu.Unlock()
 				return
 			}
+
 			summaryMD := strings.TrimSpace(out.SummaryMD)
-			if summaryMD == "" {
-				editionRecordError(&mu, &firstErr, cancel, fmt.Errorf("generate brief for topic %q: empty summary", topic.Name))
-				return
-			}
 			summaryHTML, err := renderEditionMarkdown(g.sanitizeHTML, summaryMD)
 			if err != nil {
-				editionRecordError(&mu, &firstErr, cancel, fmt.Errorf("render brief for topic %q: %w", topic.Name, err))
+				slog.Warn("skipping topic brief after markdown render failure",
+					"topic", topic.Name, "error", err)
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("render brief for topic %q: %w", topic.Name, err)
+				}
+				mu.Unlock()
 				return
 			}
 
 			topicID := topic.ID
-			mu.Lock()
-			briefs[i] = model.EditionTopicBrief{
+			brief := model.EditionTopicBrief{
 				TopicID:         &topicID,
 				TopicName:       topic.Name,
 				TopicSlug:       topic.Slug,
 				TopicSource:     topic.Source,
-				SortOrder:       i,
 				SummaryMD:       summaryMD,
 				SummaryHTML:     summaryHTML,
 				CitedArticleIDs: editionFilterCitations(out.CitedArticleIDs, validIDs),
 				StoryCount:      len(stories),
 			}
+			mu.Lock()
+			slots[i] = &brief
 			for id := range validIDs {
 				sourceIDs[id] = struct{}{}
 			}
@@ -625,19 +658,25 @@ func (g *EditionGenerator) generateTopicBriefs(
 		}(i)
 	}
 	wg.Wait()
-	if firstErr != nil {
-		return nil, 0, firstErr
+	if ctx.Err() != nil {
+		return nil, 0, ctx.Err()
+	}
+
+	briefs := make([]model.EditionTopicBrief, 0, len(topics))
+	for _, slot := range slots {
+		if slot == nil {
+			continue
+		}
+		slot.SortOrder = len(briefs)
+		briefs = append(briefs, *slot)
+	}
+	if len(briefs) == 0 {
+		if firstErr != nil {
+			return nil, 0, firstErr
+		}
+		return nil, 0, fmt.Errorf("generate edition: no topic briefs produced")
 	}
 	return briefs, len(sourceIDs), nil
-}
-
-func editionRecordError(mu *sync.Mutex, target *error, cancel context.CancelFunc, err error) {
-	mu.Lock()
-	if *target == nil {
-		*target = err
-		cancel()
-	}
-	mu.Unlock()
 }
 
 // editionRankScore mirrors the reading stream's rank score so a topic brief
@@ -670,7 +709,9 @@ func (g *EditionGenerator) generateBlurb(ctx context.Context, briefs []model.Edi
 	}
 
 	var out editionBlurbOutput
-	if err := g.llm.GenerateJSON(ctx, g.modelName, editionBlurbInstructions, input.String(), &out); err != nil {
+	blurbCtx, blurbCancel := context.WithTimeout(ctx, editionBlurbTimeout)
+	defer blurbCancel()
+	if err := g.llm.GenerateJSON(blurbCtx, g.modelName, editionBlurbInstructions, input.String(), &out); err != nil {
 		return "", "", fmt.Errorf("generate edition blurb: %w", err)
 	}
 	summaryMD := strings.TrimSpace(out.SummaryMD)

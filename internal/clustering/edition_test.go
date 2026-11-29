@@ -2,6 +2,7 @@ package clustering
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -464,5 +465,75 @@ func TestEditionGeneratorWidensWindowAndSkipsEmptyTopics(t *testing.T) {
 	}
 	if briefs != 1 {
 		t.Fatalf("edition_topic_briefs rows = %d, want 1", briefs)
+	}
+}
+
+type editionPartialFailLLM struct {
+	failTopic string
+	blurb     string
+}
+
+func (f *editionPartialFailLLM) GenerateJSON(_ context.Context, _ string, instructions string, input string, out any) error {
+	if strings.Contains(instructions, "Front Page blurb") {
+		if target, ok := out.(*editionBlurbOutput); ok {
+			target.SummaryMD = f.blurb
+			return nil
+		}
+	}
+	if strings.Contains(input, "Topic: "+f.failTopic) {
+		return errors.New("simulated upstream timeout")
+	}
+	if target, ok := out.(*editionTopicBriefOutput); ok {
+		target.SummaryMD = "Brief for surviving topic."
+		return nil
+	}
+	return nil
+}
+
+func TestEditionGeneratorPartialTopicFailureAndErrEditionEmpty(t *testing.T) {
+	ctx := context.Background()
+	pool := db.NewTestPool(t)
+	now := time.Date(2026, 11, 29, 4, 0, 0, 0, time.UTC)
+
+	emptyGen := NewEditionGenerator(pool, &editionPartialFailLLM{blurb: "unused"}, "test-llm", "UTC", nil)
+	if _, err := emptyGen.GenerateEdition(ctx, now); !errors.Is(err, ErrEditionEmpty) {
+		t.Fatalf("empty GenerateEdition error = %v, want ErrEditionEmpty", err)
+	}
+
+	feedID := storyTestFeed(t, pool, "Partial", "https://partial.example/rss")
+	goodTopic := editionTestTopic(t, pool, "good-topic", "Good Topic", "Good stories", "auto", "")
+	badTopic := editionTestTopic(t, pool, "bad-topic", "Flaky Topic", "Flaky stories", "auto", "")
+
+	a1 := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      feedID,
+		Title:       "Good Story",
+		URL:         "https://partial.example/good",
+		ContentText: "Surviving topic article body.",
+		PublishedAt: now.Add(-2 * time.Hour),
+	})
+	a2 := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      feedID,
+		Title:       "Flaky Story",
+		URL:         "https://partial.example/flaky",
+		ContentText: "Failing topic article body.",
+		PublishedAt: now.Add(-1 * time.Hour),
+	})
+	editionTestTagArticle(t, pool, a1, goodTopic)
+	editionTestTagArticle(t, pool, a2, badTopic)
+
+	gen := NewEditionGenerator(pool, &editionPartialFailLLM{
+		failTopic: "Flaky Topic",
+		blurb:     "Edition published despite one flaky topic.",
+	}, "test-llm", "UTC", nil)
+
+	edition, err := gen.GenerateEdition(ctx, now)
+	if err != nil {
+		t.Fatalf("GenerateEdition with one failing topic returned error: %v", err)
+	}
+	if len(edition.TopicBriefs) != 1 || edition.TopicBriefs[0].TopicName != "Good Topic" {
+		t.Fatalf("TopicBriefs = %+v, want only Good Topic", edition.TopicBriefs)
+	}
+	if edition.TopicBriefs[0].SortOrder != 0 {
+		t.Fatalf("SortOrder = %d, want contiguous 0", edition.TopicBriefs[0].SortOrder)
 	}
 }
