@@ -598,6 +598,82 @@ describe('useReaderStore', () => {
     expect(result.current.canUndoMarkAll).toBe(false)
   })
 
+  it('TestMarkTopicReadUsesTopicScopeAndRefreshesSidebar', async () => {
+    const fetchMock = installFetch(
+      readerRoutes({
+        'POST /api/stream/mark-all-read': () =>
+          jsonResponse({ affected_article_ids: [] }),
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+    expect(
+      result.current.sidebar?.topics.find((topic) => topic.id === 7)
+        ?.unread_count,
+    ).toBe(1)
+
+    await act(async () => {
+      await result.current.markTopicRead(7)
+    })
+
+    const call = fetchMock.mock.calls.find(
+      ([input, init]) =>
+        String(input) === '/api/stream/mark-all-read' &&
+        init?.method === 'POST',
+    )
+    expect(call).toBeDefined()
+    const body = JSON.parse(String(call![1]?.body)) as {
+      scope: string
+      id: number
+      before_timestamp: string
+    }
+    expect(body.scope).toBe('topic')
+    expect(body.id).toBe(7)
+    expect(Number.isNaN(Date.parse(body.before_timestamp))).toBe(false)
+    expect(result.current.toast?.message).toBe('Marked Nixie read')
+    expect(result.current.error).toBeNull()
+  })
+
+  it('TestOfflineMarkTopicReadQueuesMutation', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    let online = true
+    const onLineSpy = vi
+      .spyOn(navigator, 'onLine', 'get')
+      .mockImplementation(() => online)
+    installFetch(readerRoutes())
+
+    try {
+      const { result, unmount } = renderHook(() =>
+        useReaderStore(offlineStore),
+      )
+      await waitFor(() => expect(result.current.authLoading).toBe(false))
+      act(() => {
+        result.current.selectScope('all', null)
+      })
+      await act(async () => {
+        await result.current.refresh()
+      })
+      await waitFor(() =>
+        expect(
+          result.current.sidebar?.topics.find((topic) => topic.id === 9),
+        ).toBeDefined(),
+      )
+
+      online = false
+      await act(async () => {
+        await result.current.markTopicRead(9)
+      })
+
+      expect(result.current.pendingSyncCount).toBe(1)
+      expect(result.current.toast?.message).toBe(
+        'Marked Other read (will sync when online)',
+      )
+      unmount()
+    } finally {
+      onLineSpy.mockRestore()
+    }
+  })
+
   it('TestPrefetchCachesArticleBodies', async () => {
     const prefetchPage: StreamPage = {
       items: [standaloneItem(21, 2), standaloneItem(22, 2), standaloneItem(23, 2)],
