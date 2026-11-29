@@ -9,22 +9,29 @@ function renderTabBar(
     libraryOpen?: boolean
     unreadCount?: number
     savedCount?: number
+    placement?: 'bottom' | 'gutter-right' | 'gutter-left'
+    searchOpen?: boolean
+    onToggleSearch?: () => void
   } = {},
 ) {
   const onSelectFrontPage = vi.fn()
   const onSelectStream = vi.fn()
   const onSelectSaved = vi.fn()
   const onOpenLibrary = vi.fn()
+  const onToggleSearch = overrides.onToggleSearch
   render(
     <MobileTabBar
       activeScope={overrides.activeScope ?? 'frontpage'}
       libraryOpen={overrides.libraryOpen ?? false}
       unreadCount={overrides.unreadCount ?? 12}
       savedCount={overrides.savedCount ?? 3}
+      placement={overrides.placement}
+      searchOpen={overrides.searchOpen}
       onSelectFrontPage={onSelectFrontPage}
       onSelectStream={onSelectStream}
       onSelectSaved={onSelectSaved}
       onOpenLibrary={onOpenLibrary}
+      onToggleSearch={onToggleSearch}
     />,
   )
   return {
@@ -32,6 +39,7 @@ function renderTabBar(
     onSelectStream,
     onSelectSaved,
     onOpenLibrary,
+    onToggleSearch,
   }
 }
 
@@ -73,6 +81,60 @@ describe('MobileTabBar', () => {
     expect(
       screen.getByRole('button', { name: 'Edition' }),
     ).not.toHaveAttribute('aria-current')
+    expect(screen.queryByTestId('mobile-unread-dot')).not.toBeInTheDocument()
+  })
+
+  it('renders the five-button vertical gutter rail on the right with Search and unread dot', () => {
+    const onToggleSearch = vi.fn()
+    renderTabBar({
+      activeScope: 'all',
+      placement: 'gutter-right',
+      searchOpen: true,
+      onToggleSearch,
+    })
+
+    const tabBar = screen.getByTestId('mobile-tab-bar')
+    expect(tabBar).toHaveAttribute('data-duo-gutter', 'right')
+    expect(tabBar).toHaveClass('edition-duo-gutter-rail')
+    expect(within(tabBar).getAllByRole('button')).toHaveLength(5)
+
+    expect(
+      within(tabBar).getByRole('button', { name: 'Edition' }),
+    ).not.toHaveAttribute('aria-current')
+    expect(
+      within(tabBar).getByRole('button', { name: 'Unread' }),
+    ).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByTestId('mobile-unread-dot')).toBeInTheDocument()
+
+    const search = within(tabBar).getByRole('button', { name: 'Search' })
+    expect(search).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(search)
+    expect(onToggleSearch).toHaveBeenCalledTimes(1)
+
+    expect(
+      within(tabBar).getByRole('button', { name: 'Library' }),
+    ).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('renders the gutter rail on the left edge with the Saved tab active', () => {
+    const onToggleSearch = vi.fn()
+    renderTabBar({
+      activeScope: 'saved',
+      unreadCount: 0,
+      placement: 'gutter-left',
+      searchOpen: false,
+      onToggleSearch,
+    })
+
+    const tabBar = screen.getByTestId('mobile-tab-bar')
+    expect(tabBar).toHaveAttribute('data-duo-gutter', 'left')
+    expect(tabBar).toHaveClass('edition-duo-gutter-rail')
+    expect(
+      within(tabBar).getByRole('button', { name: /Saved/ }),
+    ).toHaveAttribute('aria-current', 'page')
+    expect(
+      within(tabBar).getByRole('button', { name: 'Search' }),
+    ).toHaveAttribute('aria-pressed', 'false')
     expect(screen.queryByTestId('mobile-unread-dot')).not.toBeInTheDocument()
   })
 })

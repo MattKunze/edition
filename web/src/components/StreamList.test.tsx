@@ -239,6 +239,40 @@ describe('StreamList', () => {
     expect(onToggleSubArticles).toHaveBeenCalledWith(500)
   })
 
+  it('TestMobileClusterSourcesStartCollapsedUntilExpandedClustersOpensThem', () => {
+    const cluster = makeCluster()
+    const onToggleSubArticles = vi.fn()
+    const props = {
+      defaultSourcesCollapsed: true,
+      onToggleSubArticles,
+    }
+
+    const { rerender } = render(
+      <StreamList {...baseProps([cluster], props)} />,
+    )
+
+    expect(screen.getByText('Overview briefing text')).toBeInTheDocument()
+    expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
+    expect(screen.queryByText('Techmeme report')).not.toBeInTheDocument()
+    expect(screen.queryByText('FT report')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /2 sources/ }))
+    expect(onToggleSubArticles).toHaveBeenCalledWith(500)
+
+    rerender(
+      <StreamList
+        {...baseProps([cluster], {
+          ...props,
+          expandedClusters: new Set([500]),
+        })}
+      />,
+    )
+
+    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    expect(screen.getByText('Techmeme report')).toBeInTheDocument()
+    expect(screen.getByText('FT report')).toBeInTheDocument()
+  })
+
   it('TestDimmedRendersOneLineStripInBothSorts', () => {
     const normal = makeItem({ id: 1, headline: 'Normal story' })
     const dimmed = makeItem({
@@ -624,8 +658,112 @@ describe('StreamList', () => {
       />,
     )
     const leftTray = document.querySelector('[data-swipe-tray="left"]')
-    expect(leftTray).toHaveTextContent('Less like this')
-    expect(leftTray).toHaveClass('bg-muted', 'text-white')
+    expect(leftTray).toHaveTextContent('Save')
+    expect(leftTray).toHaveClass('bg-amber-save', 'text-white')
+  })
+
+  it('TestLeftSwipeTrayShowsUnsaveForSavedItems', () => {
+    const saved = makeItem({
+      id: 101,
+      is_saved: true,
+      articles: [makeArticle({ is_saved: true })],
+    })
+    const swipeHandlers = {
+      getRowHandlers: () => ({
+        onPointerDown: vi.fn(),
+        onPointerMove: vi.fn(),
+        onPointerUp: vi.fn(),
+        onPointerCancel: vi.fn(),
+      }),
+      activeIndex: 0,
+    }
+    const { rerender } = render(
+      <StreamList
+        {...baseProps([saved], {
+          swipe: { ...swipeHandlers, offsetX: -42, threshold: 72 },
+        })}
+      />,
+    )
+
+    const pullingTray = document.querySelector('[data-swipe-tray="left"]')
+    expect(pullingTray).toHaveTextContent('Unsave')
+    expect(pullingTray).toHaveClass('bg-amber-save/10', 'text-amber-save')
+
+    rerender(
+      <StreamList
+        {...baseProps([saved], {
+          swipe: { ...swipeHandlers, offsetX: -84, threshold: 72 },
+        })}
+      />,
+    )
+
+    const armedTray = document.querySelector('[data-swipe-tray="left"]')
+    expect(armedTray).toHaveTextContent('Unsave')
+    expect(armedTray).toHaveClass('bg-amber-save', 'text-white')
+  })
+
+  it('TestSwipeTraysFollowConfiguredActionsAndHideWhenOff', () => {
+    const item = makeItem()
+    const swipeHandlers = {
+      getRowHandlers: () => ({
+        onPointerDown: vi.fn(),
+        onPointerMove: vi.fn(),
+        onPointerUp: vi.fn(),
+        onPointerCancel: vi.fn(),
+      }),
+      activeIndex: 0,
+    }
+    const swipeWith = (offsetX: number) => ({
+      ...swipeHandlers,
+      offsetX,
+      threshold: 72,
+    })
+
+    const { rerender } = render(
+      <StreamList
+        {...baseProps([item], {
+          swipe: swipeWith(84),
+          swipeRightAction: 'save',
+        })}
+      />,
+    )
+
+    const rightTray = document.querySelector('[data-swipe-tray="right"]')
+    expect(rightTray).toHaveTextContent('Save')
+    expect(rightTray).toHaveClass('bg-amber-save', 'text-white')
+
+    rerender(
+      <StreamList
+        {...baseProps([item], {
+          swipe: swipeWith(-84),
+          swipeLeftAction: 'mute',
+        })}
+      />,
+    )
+
+    const muteTray = document.querySelector('[data-swipe-tray="left"]')
+    expect(muteTray).toHaveTextContent('Less like this')
+    expect(muteTray).toHaveClass('bg-muted', 'text-white')
+
+    rerender(
+      <StreamList
+        {...baseProps([item], {
+          swipe: swipeWith(-84),
+          swipeLeftAction: 'off',
+        })}
+      />,
+    )
+    expect(document.querySelector('[data-swipe-tray="left"]')).toBeNull()
+
+    rerender(
+      <StreamList
+        {...baseProps([item], {
+          swipe: swipeWith(84),
+          swipeRightAction: 'off',
+        })}
+      />,
+    )
+    expect(document.querySelector('[data-swipe-tray="right"]')).toBeNull()
   })
 
   it('TestReadEntriesDesaturateAndGreyOut', () => {

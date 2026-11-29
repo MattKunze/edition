@@ -194,6 +194,30 @@ function applyArticlesSaved(
   return next
 }
 
+function withArticleSaved(
+  item: StreamItem,
+  articleId: number,
+  isSaved: boolean,
+): StreamItem {
+  if (item.kind === 'article' && item.id === articleId) {
+    return { ...item, is_saved: isSaved }
+  }
+  if (!item.articles.some((article) => article.id === articleId)) {
+    return item
+  }
+  const articles = item.articles.map((article) =>
+    article.id === articleId ? { ...article, is_saved: isSaved } : article,
+  )
+  if (item.kind === 'cluster') {
+    return {
+      ...item,
+      is_saved: articles.some((article) => article.is_saved),
+      articles,
+    }
+  }
+  return { ...item, articles }
+}
+
 function withFeedback<
   T extends { is_dimmed: boolean; feedback_value: -1 | 0 | 1 },
 >(target: T, value: -1 | 0 | 1, isDimmed: boolean): T {
@@ -272,20 +296,9 @@ function applyQueuedMutationsToItems(
           : item,
       )
     } else if (m.kind === 'article_save') {
-      next = next.map((item) => {
-        if (item.kind === 'article' && item.id === m.articleId) {
-          return { ...item, is_saved: m.isSaved }
-        }
-        if (!item.articles.some((a) => a.id === m.articleId)) {
-          return item
-        }
-        return {
-          ...item,
-          articles: item.articles.map((a) =>
-            a.id === m.articleId ? { ...a, is_saved: m.isSaved } : a,
-          ),
-        }
-      })
+      next = next.map((item) =>
+        withArticleSaved(item, m.articleId, m.isSaved),
+      )
     } else if (m.kind === 'feedback') {
       if (m.targetType === 'cluster') {
         next = next.map((item) =>
@@ -1548,27 +1561,20 @@ export function useReaderStore(
       const directItem = itemsRef.current.find(
         (item) => item.kind === 'article' && item.id === articleId,
       )
-      const current = cached?.is_saved ?? directItem?.is_saved
+      const clusterMember = itemsRef.current
+        .find(
+          (item) =>
+            item.kind === 'cluster' &&
+            item.articles.some((article) => article.id === articleId),
+        )
+        ?.articles.find((article) => article.id === articleId)
+      const current =
+        cached?.is_saved ?? directItem?.is_saved ?? clusterMember?.is_saved
       const nextSaved = isSaved ?? !(current ?? false)
       setError(null)
       setArticles((prev) => applyArticlesSaved(prev, [articleId], nextSaved))
       setItems((prev) =>
-        prev.map((item) => {
-          if (item.kind === 'article' && item.id === articleId) {
-            return { ...item, is_saved: nextSaved }
-          }
-          if (!item.articles.some((article) => article.id === articleId)) {
-            return item
-          }
-          return {
-            ...item,
-            articles: item.articles.map((article) =>
-              article.id === articleId
-                ? { ...article, is_saved: nextSaved }
-                : article,
-            ),
-          }
-        }),
+        prev.map((item) => withArticleSaved(item, articleId, nextSaved)),
       )
       if (current !== undefined && current !== nextSaved) {
         const delta = nextSaved ? 1 : -1
@@ -1592,22 +1598,9 @@ export function useReaderStore(
           applyArticlesSaved(prev, [resultId], result.is_saved),
         )
         setItems((prev) =>
-          prev.map((item) => {
-            if (item.kind === 'article' && item.id === resultId) {
-              return { ...item, is_saved: result.is_saved }
-            }
-            if (!item.articles.some((article) => article.id === resultId)) {
-              return item
-            }
-            return {
-              ...item,
-              articles: item.articles.map((article) =>
-                article.id === resultId
-                  ? { ...article, is_saved: result.is_saved }
-                  : article,
-              ),
-            }
-          }),
+          prev.map((item) =>
+            withArticleSaved(item, resultId, result.is_saved),
+          ),
         )
       } catch (err) {
         restoreSnapshot(snapshot)

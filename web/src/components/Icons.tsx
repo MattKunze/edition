@@ -319,6 +319,26 @@ export function IconSliders({
   )
 }
 
+export function IconSettings({
+  className = 'h-3.5 w-3.5',
+}: IconProps): JSX.Element {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+    >
+      <circle cx="8" cy="8" r="2.1" />
+      <path d="M8 2.25v1.1M8 12.65v1.1M13.75 8h-1.1M3.35 8h-1.1M12.06 3.94l-.78.78M4.72 11.28l-.78.78M12.06 12.06l-.78-.78M4.72 4.72l-.78-.78" />
+    </svg>
+  )
+}
+
 export function IconNewspaper({
   className = 'h-3.5 w-3.5',
 }: IconProps): JSX.Element {

@@ -5,6 +5,8 @@ export interface SwipeTriageOptions {
   onSwipeRight: (index: number) => void
   onSwipeLeft: (index: number) => void
   threshold?: number
+  rightEnabled?: boolean
+  leftEnabled?: boolean
 }
 
 export interface SwipeRowHandlers {
@@ -96,7 +98,12 @@ export function useSwipeTriage(options: SwipeTriageOptions): SwipeTriageState {
           reset()
           return
         }
-        const clamped = Math.max(-MAX_OFFSET_X, Math.min(MAX_OFFSET_X, dx))
+        const rightEnabled = optionsRef.current.rightEnabled ?? true
+        const leftEnabled = optionsRef.current.leftEnabled ?? true
+        const clamped =
+          (dx > 0 && !rightEnabled) || (dx < 0 && !leftEnabled)
+            ? 0
+            : Math.max(-MAX_OFFSET_X, Math.min(MAX_OFFSET_X, dx))
         if (
           !gesture.buzzed &&
           Math.abs(clamped) >= thresholdRef.current &&

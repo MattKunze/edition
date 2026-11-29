@@ -16,6 +16,7 @@ import {
   IconPlus,
   IconRefresh,
   IconSearch,
+  IconSettings,
 } from './Icons'
 
 export interface SidebarProps {
@@ -27,6 +28,7 @@ export interface SidebarProps {
   onSelectScope: (scope: StreamScope, scopeId?: number | null) => void
   onTopicFeedback: (topicId: number, value: -1 | 0 | 1) => void
   onAddFeed: () => void
+  onOpenSettings?: () => void
   onManageTopics?: () => void
   syncMeta?: SyncMeta | null
   syncing?: boolean
@@ -89,7 +91,7 @@ const rowSelected =
 const rowIdle = 'text-prose hover:bg-surface-hover hover:text-ink'
 
 const feedbackBase =
-  'flex h-6 w-6 items-center justify-center rounded-md transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
+  'flex h-11 w-11 items-center justify-center rounded-lg transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt md:h-6 md:w-6 md:rounded-md'
 const feedbackIdle = 'text-subtle hover:bg-surface-hover hover:text-ink'
 
 export function Sidebar({
@@ -101,6 +103,7 @@ export function Sidebar({
   onSelectScope,
   onTopicFeedback,
   onAddFeed,
+  onOpenSettings,
   onManageTopics,
   syncMeta = null,
   syncing = false,
@@ -420,10 +423,20 @@ export function Sidebar({
           <button
             type="button"
             onClick={onAddFeed}
-            className="flex w-full items-center justify-center rounded-lg border border-border bg-canvas px-3 py-2 text-[13px] font-medium text-prose shadow-[0_1px_2px_rgba(17,19,24,0.04)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt"
+            className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-border bg-canvas px-3 text-[13px] font-medium text-prose shadow-[0_1px_2px_rgba(17,19,24,0.04)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[36px]"
           >
             Manage feeds
           </button>
+          {onOpenSettings ? (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-[13px] font-medium text-muted shadow-[0_1px_2px_rgba(17,19,24,0.04)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[36px]"
+            >
+              <IconSettings className="h-3.5 w-3.5 shrink-0" />
+              Settings
+            </button>
+          ) : null}
         </div>
       </aside>
     </>

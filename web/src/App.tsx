@@ -1,21 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
 import type { JSX } from 'react'
 import { apiClient } from './api/client'
-import type { Article, StreamScope } from './api/types'
+import type { Article, StreamItem, StreamScope } from './api/types'
 import { FeedManagerModal } from './components/FeedManagerModal'
 import { FrontPage } from './components/FrontPage'
-import { IconCloudOff, IconRefresh, IconSearch } from './components/Icons'
+import { IconCloudOff, IconRefresh, IconSearch, IconSettings } from './components/Icons'
 import { LoginScreen } from './components/LoginScreen'
 import { MobileTabBar } from './components/MobileTabBar'
 import { QuickSwitcher } from './components/QuickSwitcher'
+import { SettingsModal } from './components/SettingsModal'
 import { ShortcutsModal } from './components/ShortcutsModal'
 import { Sidebar } from './components/Sidebar'
 import { StreamList } from './components/StreamList'
 import { TopicManagerModal } from './components/TopicManagerModal'
+import { useDuoCoverGutter, type DuoGutterSide } from './hooks/useDuoCoverGutter'
 import { focusKey, useKeyboardNav } from './hooks/useKeyboardNav'
 import type { FocusTarget } from './hooks/useKeyboardNav'
 import { usePullToRefresh } from './hooks/usePullToRefresh'
+import { useScrollAutoRead } from './hooks/useScrollAutoRead'
 import { useSwipeTriage } from './hooks/useSwipeTriage'
+import { useUxSettings, type SwipeAction } from './lib/uxSettings'
 import { safeExternalUrl } from './lib/url'
 import { useReaderStore } from './state/readerStore'
 import type { ReaderStore } from './state/readerStore'
@@ -51,7 +55,7 @@ function segmentClass(active: boolean): string {
 }
 
 function compactSegmentClass(active: boolean): string {
-  return `rounded-[6px] px-2 py-1 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt ${
+  return `inline-flex min-h-[44px] items-center justify-center rounded-[6px] px-2 py-1 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt ${
     active
       ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)]'
       : 'text-muted hover:text-ink'
@@ -64,20 +68,33 @@ function addToSet(current: ReadonlySet<number>, id: number): ReadonlySet<number>
   return next
 }
 
-function removeFromSet(
-  current: ReadonlySet<number>,
-  id: number,
-): ReadonlySet<number> {
+function removeFromSet(current: ReadonlySet<number>, id: number): ReadonlySet<number> {
   const next = new Set(current)
   next.delete(id)
   return next
 }
 
-function toggleInSet(
-  current: ReadonlySet<number>,
-  id: number,
-): ReadonlySet<number> {
+function toggleInSet(current: ReadonlySet<number>, id: number): ReadonlySet<number> {
   return current.has(id) ? removeFromSet(current, id) : addToSet(current, id)
+}
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      window.matchMedia?.(query).matches === true,
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const media = window.matchMedia(query)
+    const handleChange = (): void => setMatches(media.matches)
+    handleChange()
+    media.addEventListener?.('change', handleChange)
+    return () => media.removeEventListener?.('change', handleChange)
+  }, [query])
+
+  return matches
 }
 
 export default function App(): JSX.Element {
@@ -99,6 +116,10 @@ export default function App(): JSX.Element {
 }
 
 function Reader({ store }: { store: ReaderStore }): JSX.Element {
+  const { settings, updateSettings, resetSettings } = useUxSettings()
+  const detectedDuoGutter = useDuoCoverGutter()
+  const isMobileViewport = useMediaQuery('(max-width: 767px)')
+  const isShortLandscape = useMediaQuery('(max-height: 460px)')
   const [focus, setFocus] = useState<FocusTarget>({
     itemIndex: 0,
     subIndex: null,
@@ -112,6 +133,12 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   const [foldedClusters, setFoldedClusters] = useState<ReadonlySet<number>>(
     new Set<number>(),
   )
+  const [expandedClusters, setExpandedClusters] = useState<ReadonlySet<number>>(
+    new Set<number>(),
+  )
+  const [manuallyUnreadKeys, setManuallyUnreadKeys] = useState<ReadonlySet<string>>(
+    new Set<string>(),
+  )
   const [peekUnfolded, setPeekUnfolded] = useState<ReadonlySet<number>>(
     new Set<number>(),
   )
@@ -119,6 +146,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     ReadonlySet<number>
   >(new Set<number>())
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false)
   const [feedManagerOpen, setFeedManagerOpen] = useState(false)
   const [editFeedId, setEditFeedId] = useState<number | null>(null)
@@ -136,6 +164,26 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
 
   const { auth, scope, scopeId, sort, filter, query, refresh } = store
   const { items, prefetchArticles, articles } = store
+  const gutterSide: DuoGutterSide =
+    settings.duoGutterMode === 'auto'
+      ? detectedDuoGutter
+      : settings.duoGutterMode !== 'bottom' &&
+          isMobileViewport &&
+          !isShortLandscape
+        ? settings.duoGutterMode
+        : null
+  const mobileTabPlacement =
+    gutterSide === 'right' ? 'gutter-right' : gutterSide === 'left' ? 'gutter-left' : 'bottom'
+  const defaultSourcesCollapsed = isMobileViewport && settings.collapseSourcesOnMobile
+  const autoReadEnabled =
+    settings.autoMarkReadOnScroll &&
+    (scope === 'all' || scope === 'topic' || scope === 'feed') &&
+    !feedManagerOpen &&
+    !topicManagerOpen &&
+    !settingsOpen &&
+    !shortcutsOpen &&
+    !quickSwitcherOpen &&
+    !mobileOpen
 
   useEffect(() => {
     if (!auth) return
@@ -152,7 +200,9 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     setOpenSubArticles(new Set())
     setOpenArticles(new Set())
     setFoldedClusters(new Set())
+    setExpandedClusters(new Set())
     setPeekUnfolded(new Set())
+    setManuallyUnreadKeys(new Set())
   }, [scope, scopeId, sort, filter, query])
 
   useEffect(() => {
@@ -216,7 +266,10 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     const item = items[index]
     if (!item || item.kind !== 'cluster') return 0
     if (item.is_dimmed && !peekUnfolded.has(item.id)) return 0
-    if (foldedClusters.has(item.id)) return 0
+    const sourcesOpen = defaultSourcesCollapsed
+      ? expandedClusters.has(item.id)
+      : !foldedClusters.has(item.id)
+    if (!sourcesOpen) return 0
     return item.articles.length
   }
 
@@ -268,7 +321,10 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }
 
   function toggleClusterSources(clusterId: number): void {
-    setFoldedClusters((current) => toggleInSet(current, clusterId))
+    const updateClusters = defaultSourcesCollapsed
+      ? setExpandedClusters
+      : setFoldedClusters
+    updateClusters((current) => toggleInSet(current, clusterId))
   }
 
   function peekItem(itemId: number): void {
@@ -297,6 +353,26 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     }
   }
 
+  function setManualUnread(kind: 'article' | 'cluster', id: number, isRead: boolean): void {
+    const key = `${kind}:${id}`
+    setManuallyUnreadKeys((current) => {
+      const next = new Set(current)
+      if (isRead) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  function handleArticleRead(articleId: number, isRead: boolean): void {
+    setManualUnread('article', articleId, isRead)
+    void store.toggleArticleRead(articleId, isRead)
+  }
+
+  function handleClusterRead(item: StreamItem, isRead: boolean): void {
+    setManualUnread('cluster', item.id, isRead)
+    void store.toggleClusterRead(item.id, { item, isRead })
+  }
+
   function expandFocused(): void {
     const item = items[focus.itemIndex]
     if (!item) return
@@ -315,8 +391,15 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     }
 
     if (item.kind === 'cluster') {
-      if (foldedClusters.has(item.id)) {
-        setFoldedClusters((current) => removeFromSet(current, item.id))
+      const sourcesOpen = defaultSourcesCollapsed
+        ? expandedClusters.has(item.id)
+        : !foldedClusters.has(item.id)
+      if (!sourcesOpen) {
+        if (defaultSourcesCollapsed) {
+          setExpandedClusters((current) => addToSet(current, item.id))
+        } else {
+          setFoldedClusters((current) => removeFromSet(current, item.id))
+        }
         return
       }
       if (item.articles.length > 0) {
@@ -362,8 +445,15 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     }
 
     if (item.kind === 'cluster') {
-      if (!foldedClusters.has(item.id)) {
-        setFoldedClusters((current) => addToSet(current, item.id))
+      const sourcesOpen = defaultSourcesCollapsed
+        ? expandedClusters.has(item.id)
+        : !foldedClusters.has(item.id)
+      if (sourcesOpen) {
+        if (defaultSourcesCollapsed) {
+          setExpandedClusters((current) => removeFromSet(current, item.id))
+        } else {
+          setFoldedClusters((current) => addToSet(current, item.id))
+        }
       }
       return
     }
@@ -405,13 +495,13 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     if (focus.subIndex !== null) {
       const article =
         item.kind === 'cluster' ? item.articles[focus.subIndex] : undefined
-      if (article) void store.toggleArticleRead(article.id, !article.is_read)
+      if (article) handleArticleRead(article.id, !article.is_read)
       return
     }
     if (item.kind === 'cluster') {
-      void store.toggleClusterRead(item.id, { item, isRead: !item.is_read })
+      handleClusterRead(item, !item.is_read)
     } else {
-      void store.toggleArticleRead(item.id, !item.is_read)
+      handleArticleRead(item.id, !item.is_read)
     }
   }
 
@@ -439,6 +529,71 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         setFocus({ itemIndex: focus.itemIndex, subIndex: null })
       }
     }
+  }
+
+  function runSwipeAction(action: SwipeAction, index: number): void {
+    const item = items[index]
+    if (!item || action === 'off') return
+
+    if (action === 'read') {
+      const nextRead = !item.is_read
+      const applyRead = (isRead: boolean): void => {
+        if (item.kind === 'cluster') handleClusterRead(item, isRead)
+        else handleArticleRead(item.id, isRead)
+      }
+      applyRead(nextRead)
+      store.showToast({
+        message: nextRead ? 'Marked read' : 'Marked unread',
+        undo: () => applyRead(!nextRead),
+      })
+      return
+    }
+
+    if (action === 'save') {
+      if (item.kind === 'cluster') {
+        const savedIds = item.articles
+          .filter((article) => articles[article.id]?.is_saved ?? article.is_saved)
+          .map((article) => article.id)
+        if (savedIds.length > 0) {
+          void Promise.all(savedIds.map((id) => store.toggleSave(id, false)))
+          store.showToast({
+            message: 'Removed from saved',
+            undo: () => {
+              void Promise.all(savedIds.map((id) => store.toggleSave(id, true)))
+            },
+          })
+          return
+        }
+        const lead = item.articles[0]
+        if (!lead) return
+        void store.toggleSave(lead.id, true)
+        store.showToast({
+          message: 'Saved',
+          undo: () => {
+            void store.toggleSave(lead.id, false)
+          },
+        })
+        return
+      }
+      const isSaved = articles[item.id]?.is_saved ?? item.is_saved
+      void store.toggleSave(item.id, !isSaved)
+      store.showToast({
+        message: isSaved ? 'Removed from saved' : 'Saved',
+        undo: () => {
+          void store.toggleSave(item.id, isSaved)
+        },
+      })
+      return
+    }
+
+    const nextValue: -1 | 0 = item.is_dimmed ? 0 : -1
+    const previousValue = item.feedback_value
+    void store.setFeedback(item.kind, item.id, nextValue)
+    store.showToast({
+      message:
+        nextValue === -1 ? 'Showing less like this' : 'Restored to stream',
+      undo: () => store.setFeedback(item.kind, item.id, previousValue),
+    })
   }
 
   function openOriginalFocused(): void {
@@ -525,7 +680,8 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       !feedManagerOpen &&
       !topicManagerOpen &&
       !shortcutsOpen &&
-      !quickSwitcherOpen,
+      !quickSwitcherOpen &&
+      !settingsOpen,
     focus,
     itemCount: items.length,
     getSubCount: subCount,
@@ -552,34 +708,20 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   })
 
   const swipe = useSwipeTriage({
-    onSwipeRight: (index) => {
-      const item = items[index]
-      if (!item) return
-      const nextRead = !item.is_read
-      if (item.kind === 'cluster') {
-        void store.toggleClusterRead(item.id, { item, isRead: nextRead })
-      } else {
-        void store.toggleArticleRead(item.id, nextRead)
-      }
-      store.showToast({
-        message: nextRead ? 'Marked read' : 'Marked unread',
-        undo: () =>
-          item.kind === 'cluster'
-            ? store.toggleClusterRead(item.id, { item, isRead: !nextRead })
-            : store.toggleArticleRead(item.id, !nextRead),
-      })
-    },
-    onSwipeLeft: (index) => {
-      const item = items[index]
-      if (!item) return
-      const nextValue: -1 | 0 = item.is_dimmed ? 0 : -1
-      const prevValue: -1 | 0 | 1 = item.feedback_value
-      void store.setFeedback(item.kind, item.id, nextValue)
-      store.showToast({
-        message: nextValue === -1 ? 'Showing less like this' : 'Restored to stream',
-        undo: () => store.setFeedback(item.kind, item.id, prevValue),
-      })
-    },
+    rightEnabled: settings.swipeRightAction !== 'off',
+    leftEnabled: settings.swipeLeftAction !== 'off',
+    onSwipeRight: (index) => runSwipeAction(settings.swipeRightAction, index),
+    onSwipeLeft: (index) => runSwipeAction(settings.swipeLeftAction, index),
+  })
+
+  useScrollAutoRead({
+    enabled: autoReadEnabled,
+    items,
+    peekUnfolded,
+    resetKey: `${scope}:${scopeId ?? ''}:${sort}:${filter}:${query}`,
+    navLock: navLockRef,
+    manuallyUnreadKeys,
+    onMarkRead: markAdvancedPast,
   })
 
   const title = streamTitle(store)
@@ -616,6 +758,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     disabled:
       feedManagerOpen ||
       topicManagerOpen ||
+      settingsOpen ||
       shortcutsOpen ||
       quickSwitcherOpen ||
       mobileOpen,
@@ -729,7 +872,11 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }
 
   return (
-    <div className="edition-app-shell edition-reader-shell flex bg-canvas text-ink">
+    <div
+      className="edition-app-shell edition-reader-shell flex bg-canvas text-ink"
+      data-duo-gutter={gutterSide ?? undefined}
+      data-text-size={settings.textSize === 'large' ? 'large' : undefined}
+    >
       <Sidebar
         sidebar={store.sidebar}
         activeScope={store.scope}
@@ -741,6 +888,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           void store.setFeedback('topic', topicId, value)
         }
         onAddFeed={() => openFeedManager(null)}
+        onOpenSettings={() => { setMobileOpen(false); setSettingsOpen(true) }}
         onManageTopics={() => openTopicManager(null)}
         syncMeta={store.syncMeta}
         syncing={store.syncing}
@@ -915,6 +1063,14 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             ) : null}
             <button
               type="button"
+              aria-label="Settings"
+              onClick={() => setSettingsOpen(true)}
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+            >
+              <IconSettings className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
               aria-label="Keyboard shortcuts"
               onClick={() => setShortcutsOpen((open) => !open)}
               className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink lg:flex"
@@ -937,7 +1093,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         <header className="edition-mobile-chrome sticky top-0 z-20 border-b border-border bg-canvas/90 pt-[var(--safe-top)] backdrop-blur-xl md:hidden">
           <div
             data-testid="mobile-header-row"
-            className="edition-mobile-header-row flex h-12 items-center gap-2 safe-px-4"
+            className="edition-mobile-header-row flex min-h-13 items-center gap-2 py-1 safe-px-4"
           >
             {store.scope === 'topic' || store.scope === 'feed' ? (
               <button
@@ -945,7 +1101,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 data-testid="mobile-back-to-edition"
                 aria-label="Back to Edition"
                 onClick={() => selectScope('frontpage', null)}
-                className="shrink-0 whitespace-nowrap rounded-lg border border-border bg-canvas px-2 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+                className="min-h-[44px] shrink-0 whitespace-nowrap rounded-lg border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
               >
                 ← Edition
               </button>
@@ -958,7 +1114,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 type="button"
                 aria-label="Edit feed"
                 onClick={() => openFeedManager(activeFeed.id)}
-                className="shrink-0 rounded-lg border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
+                className="min-h-[44px] shrink-0 rounded-lg border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
               >
                 Edit
               </button>
@@ -968,7 +1124,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 type="button"
                 aria-label="Edit topic"
                 onClick={() => openTopicManager(activeCustomTopic.id)}
-                className="shrink-0 rounded-lg border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
+                className="min-h-[44px] shrink-0 rounded-lg border border-border bg-canvas px-2.5 py-1 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
               >
                 Edit
               </button>
@@ -1000,11 +1156,22 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             <button
               type="button"
               aria-label="Search"
+              data-testid="mobile-header-search"
               onClick={handleToggleMobileSearch}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-canvas text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+              className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-border bg-canvas text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
             >
               <IconSearch className="h-4 w-4" />
             </button>
+            {store.scope === 'frontpage' ? (
+              <button
+                type="button"
+                aria-label="Settings"
+                onClick={() => setSettingsOpen(true)}
+                className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-border bg-canvas text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+              >
+                <IconSettings className="h-4 w-4" />
+              </button>
+            ) : null}
           </div>
 
           {store.scope === 'all' ||
@@ -1039,7 +1206,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               <button
                 type="button"
                 onClick={markAll}
-                className="h-9 shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
+                className="min-h-[44px] shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
               >
                 Read all
               </button>
@@ -1066,7 +1233,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               <button
                 type="button"
                 onClick={markAll}
-                className="h-9 shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
+                className="min-h-[44px] shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
               >
                 Read all
               </button>
@@ -1187,6 +1354,10 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 openSubArticles={openSubArticles}
                 openArticles={openArticles}
                 foldedClusters={foldedClusters}
+                defaultSourcesCollapsed={defaultSourcesCollapsed}
+                expandedClusters={expandedClusters}
+                swipeRightAction={settings.swipeRightAction}
+                swipeLeftAction={settings.swipeLeftAction}
                 peekUnfolded={peekUnfolded}
                 articlesById={store.articles}
                 loadingArticleIds={loadingArticleIds}
@@ -1203,12 +1374,8 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 onLoadPreviousCoverage={(kind, id, refreshCoverage) =>
                   void store.loadPreviousCoverage(kind, id, refreshCoverage)
                 }
-                onArticleRead={(articleId, isRead) =>
-                  void store.toggleArticleRead(articleId, isRead)
-                }
-                onClusterRead={(item, isRead) =>
-                  void store.toggleClusterRead(item.id, { item, isRead })
-                }
+                onArticleRead={handleArticleRead}
+                onClusterRead={handleClusterRead}
                 onSave={(articleId, isSaved) =>
                   void store.toggleSave(articleId, isSaved)
                 }
@@ -1296,14 +1463,25 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         onPreviewTopic={apiClient.previewTopic}
       />
 
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        onChange={updateSettings}
+        onReset={resetSettings}
+        onClose={() => setSettingsOpen(false)}
+      />
+
       <MobileTabBar
         activeScope={store.scope}
         libraryOpen={mobileOpen}
         unreadCount={store.sidebar?.all_unread ?? 0}
         savedCount={store.sidebar?.saved_count ?? 0}
+        placement={mobileTabPlacement}
+        searchOpen={mobileSearchOpen || query.length > 0}
         onSelectFrontPage={handleMobileFrontPageTab}
         onSelectStream={handleMobileStreamTab}
         onSelectSaved={handleMobileSavedTab}
+        onToggleSearch={handleToggleMobileSearch}
         onOpenLibrary={() => {
           setMobileSearchOpen(false)
           setMobileOpen((open) => !open)
@@ -1311,7 +1489,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       />
 
       {store.toast ? (
-        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(4.75rem+var(--safe-bottom))] z-50 flex justify-center safe-px-4 md:bottom-[calc(1.25rem+var(--safe-bottom))]">
+        <div className="edition-mobile-toast pointer-events-none fixed inset-x-0 bottom-[calc(4.75rem+var(--safe-bottom))] z-50 flex justify-center safe-px-4 md:bottom-[calc(1.25rem+var(--safe-bottom))]">
           <div
             role="status"
             className="pointer-events-auto flex max-w-full items-center gap-3 rounded-lg bg-ink px-4 py-2.5 text-[13px] text-white shadow-lg"

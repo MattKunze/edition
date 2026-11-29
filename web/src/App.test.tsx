@@ -255,6 +255,12 @@ function readerRoutes(overrides: Routes = {}): Routes {
     const body = JSON.parse(String(init?.body)) as { is_read: boolean }
     return jsonResponse({ is_read: body.is_read })
   }
+  const saveRoute =
+    (articleId: number): FetchRoute =>
+    ({ init }) => {
+      const body = JSON.parse(String(init?.body)) as { is_saved: boolean }
+      return jsonResponse({ article_id: articleId, is_saved: body.is_saved })
+    }
   return {
     'GET /api/auth/status': () => jsonResponse(clone(authDisabled)),
     'GET /api/sidebar': () => jsonResponse(clone(sidebarFixture)),
@@ -299,6 +305,10 @@ function readerRoutes(overrides: Routes = {}): Routes {
     'POST /api/articles/2/read': readRoute,
     'POST /api/articles/3/read': readRoute,
     'POST /api/articles/4/read': readRoute,
+    'POST /api/articles/1/save': saveRoute(1),
+    'POST /api/articles/2/save': saveRoute(2),
+    'POST /api/articles/3/save': saveRoute(3),
+    'POST /api/articles/4/save': saveRoute(4),
     'POST /api/stream/mark-all-read': () => jsonResponse({ affected_article_ids: [] }),
     ...overrides,
   }
@@ -352,9 +362,78 @@ function postBody(
   return call ? JSON.parse(String(call[1]?.body)) : undefined
 }
 
+function postBodies(
+  fetchMock: ReturnType<typeof installFetch>,
+  path: string,
+): unknown[] {
+  return fetchMock.mock.calls
+    .filter(
+      ([input, init]) =>
+        String(input) === path &&
+        (init?.method ?? 'GET').toUpperCase() === 'POST',
+    )
+    .map(([, init]) => JSON.parse(String(init?.body)))
+}
+
+function feedbackCalls(fetchMock: ReturnType<typeof installFetch>) {
+  return fetchMock.mock.calls.filter(
+    ([input]) =>
+      new URL(String(input), 'http://localhost').pathname === '/api/feedback',
+  )
+}
+
+function installMatchMedia(isMobile: boolean, isShortLandscape = false): void {
+  vi.stubGlobal(
+    'matchMedia',
+    vi.fn((query: string) => ({
+      matches:
+        (isMobile && query === '(max-width: 767px)') ||
+        (isShortLandscape && query === '(max-height: 460px)'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  )
+}
+
+function setScrollY(value: number): void {
+  Object.defineProperty(window, 'scrollY', {
+    configurable: true,
+    writable: true,
+    value,
+  })
+}
+
+function setCardBottom(index: number, bottom: number): void {
+  const card = document.querySelector<HTMLElement>(
+    `[data-focus-key="item-${index}"]`,
+  )
+  if (!card) throw new Error(`card ${index} is not mounted`)
+  card.getBoundingClientRect = () =>
+    ({
+      top: bottom - 200,
+      bottom,
+      height: 200,
+      left: 0,
+      right: 0,
+      width: 0,
+      x: 0,
+      y: bottom - 200,
+      toJSON: () => ({}),
+    }) as DOMRect
+}
+
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  window.localStorage.clear()
+  Reflect.deleteProperty(window, 'scrollY')
+  Reflect.deleteProperty(window, 'requestAnimationFrame')
+  Reflect.deleteProperty(window, 'cancelAnimationFrame')
 })
 
 describe('App', () => {
@@ -970,5 +1049,225 @@ describe('App', () => {
       'safe-px-stream',
     )
     expect(screen.getByTestId('mobile-stream-bar')).toHaveClass('safe-px-4')
+  })
+
+  it('TestSwipeLeftSavesThePostWithoutMutingIt', async () => {
+    const fetchMock = await renderLoadedApp()
+    fetchMock.mockClear()
+
+    const card = screen.getByText('Standalone Lead Story').closest('li')
+    expect(card).not.toBeNull()
+
+    fireEvent.pointerDown(card!, {
+      pointerType: 'touch',
+      clientX: 260,
+      clientY: 100,
+      button: 0,
+    })
+    fireEvent.pointerMove(card!, {
+      pointerType: 'touch',
+      clientX: 80,
+      clientY: 102,
+      button: 0,
+    })
+    fireEvent.pointerUp(card!, {
+      pointerType: 'touch',
+      clientX: 80,
+      clientY: 102,
+      button: 0,
+    })
+
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/articles/1/save')).toEqual({
+        is_saved: true,
+      }),
+    )
+    const toast = await screen.findByRole('status')
+    expect(toast).toHaveTextContent('Saved')
+    expect(
+      within(toast).getByRole('button', { name: 'Undo' }),
+    ).toBeInTheDocument()
+    expect(feedbackCalls(fetchMock)).toHaveLength(0)
+  })
+
+  it('TestClusterSwipeLeftUnsavesSavedMembersAndUndoResavesThem', async () => {
+    const savedCluster: StreamItem = {
+      ...clone(clusterItem),
+      is_saved: true,
+      articles: [
+        { ...clone(memberAlpha), is_saved: false },
+        { ...clone(memberBeta), is_saved: true },
+      ],
+    }
+    const fetchMock = await renderLoadedApp(
+      readerRoutes({
+        'GET /api/stream': () =>
+          jsonResponse({
+            items: [clone(standaloneItem), savedCluster, clone(linkblogItem)],
+            has_more: false,
+          }),
+        'GET /api/articles/3': () =>
+          jsonResponse({ ...clone(memberBeta), is_saved: true }),
+      }),
+    )
+    fetchMock.mockClear()
+
+    const card = screen.getByText('Cluster Fixture Headline').closest('li')
+    expect(card).not.toBeNull()
+
+    fireEvent.pointerDown(card!, {
+      pointerType: 'touch',
+      clientX: 260,
+      clientY: 100,
+      button: 0,
+    })
+    fireEvent.pointerMove(card!, {
+      pointerType: 'touch',
+      clientX: 80,
+      clientY: 102,
+      button: 0,
+    })
+    fireEvent.pointerUp(card!, {
+      pointerType: 'touch',
+      clientX: 80,
+      clientY: 102,
+      button: 0,
+    })
+
+    await waitFor(() =>
+      expect(postBodies(fetchMock, '/api/articles/3/save')).toEqual([
+        { is_saved: false },
+      ]),
+    )
+    expect(postBodies(fetchMock, '/api/articles/2/save')).toEqual([])
+
+    const toast = await screen.findByRole('status')
+    expect(toast).toHaveTextContent('Removed from saved')
+
+    fireEvent.click(within(toast).getByRole('button', { name: 'Undo' }))
+    await waitFor(() =>
+      expect(postBodies(fetchMock, '/api/articles/3/save')).toEqual([
+        { is_saved: false },
+        { is_saved: true },
+      ]),
+    )
+    expect(postBodies(fetchMock, '/api/articles/2/save')).toEqual([])
+  })
+
+  it('TestScrollMarksPassedCardsReadUntilMarkReadOnScrollIsTurnedOff', async () => {
+    Object.defineProperty(window, 'requestAnimationFrame', {
+      configurable: true,
+      writable: true,
+      value: undefined,
+    })
+    const fetchMock = await renderLoadedApp()
+
+    setScrollY(0)
+    setCardBottom(0, 50)
+    setCardBottom(1, 800)
+    setCardBottom(2, 1200)
+
+    await act(async () => {
+      setScrollY(200)
+      window.dispatchEvent(new Event('scroll'))
+    })
+    await flushAsyncWork()
+
+    expect(postBody(fetchMock, '/api/articles/1/read')).toEqual({
+      is_read: true,
+    })
+    await waitFor(() =>
+      expect(
+        screen.getByText('Standalone Lead Story').closest('li'),
+      ).toHaveAttribute('data-read', 'true'),
+    )
+
+    const sidebar = screen.getByTestId('sidebar')
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Settings' }))
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Reading & UX settings',
+    })
+    fireEvent.click(
+      within(dialog).getByRole('switch', { name: 'Mark read on scroll' }),
+    )
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('dialog', { name: 'Reading & UX settings' }),
+      ).not.toBeInTheDocument(),
+    )
+
+    fetchMock.mockClear()
+    setCardBottom(1, 50)
+    await act(async () => {
+      setScrollY(400)
+      window.dispatchEvent(new Event('scroll'))
+    })
+    await flushAsyncWork()
+
+    expect(readMutationCalls(fetchMock)).toHaveLength(0)
+  })
+
+  it('TestMobileClustersStartCollapsedAndExpandOnTap', async () => {
+    installMatchMedia(true)
+    await renderLoadedApp()
+
+    expect(screen.getByRole('button', { name: /2 sources/ })).toBeInTheDocument()
+    expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
+    expect(screen.queryByText('Member Alpha Title')).not.toBeInTheDocument()
+    expect(screen.queryByText('Member Beta Title')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /2 sources/ }))
+
+    expect(await screen.findByText('Member Alpha Title')).toBeInTheDocument()
+    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+  })
+
+  it('TestSettingsMovesMobileTabBarIntoTheRightGutter', async () => {
+    installMatchMedia(true)
+    await renderFrontPageApp()
+
+    const sidebar = screen.getByTestId('sidebar')
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Settings' }))
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Reading & UX settings',
+    })
+    const gutterGroup = within(dialog).getByRole('group', {
+      name: 'Navigation buttons',
+    })
+    fireEvent.click(
+      within(gutterGroup).getByRole('button', { name: 'Right gutter' }),
+    )
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
+
+    await waitFor(() =>
+      expect(screen.getByTestId('mobile-tab-bar')).toHaveAttribute(
+        'data-duo-gutter',
+        'right',
+      ),
+    )
+    const tabBar = screen.getByTestId('mobile-tab-bar')
+    expect(
+      within(tabBar).getByRole('button', { name: 'Search' }),
+    ).toBeInTheDocument()
+    expect(
+      document.querySelector('.edition-reader-shell'),
+    ).toHaveAttribute('data-duo-gutter', 'right')
+  })
+
+  it('TestShortLandscapeDoesNotForceASideGutter', async () => {
+    installMatchMedia(true, true)
+    window.localStorage.setItem(
+      'edition.uxSettings.v1',
+      JSON.stringify({ duoGutterMode: 'right' }),
+    )
+    await renderFrontPageApp()
+
+    expect(screen.getByTestId('mobile-tab-bar')).not.toHaveAttribute(
+      'data-duo-gutter',
+    )
+    expect(
+      document.querySelector('.edition-reader-shell'),
+    ).not.toHaveAttribute('data-duo-gutter')
   })
 })

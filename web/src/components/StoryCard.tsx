@@ -10,6 +10,7 @@ import type { FocusTarget } from '../hooks/useKeyboardNav'
 import { DEFAULT_SWIPE_THRESHOLD } from '../hooks/useSwipeTriage'
 import { articleExcerpt, formatAge } from '../lib/format'
 import { sanitizeHtml } from '../lib/sanitizeHtml'
+import type { SwipeAction } from '../lib/uxSettings'
 import { safeExternalUrl } from '../lib/url'
 import { ExpandedArticle } from './ExpandedArticle'
 import {
@@ -60,10 +61,14 @@ export interface StoryCardProps {
     targetId: number,
     value: -1 | 0 | 1,
   ) => void
+  defaultSourcesCollapsed?: boolean
+  expandedClusters?: ReadonlySet<number>
+  swipeRightAction?: SwipeAction
+  swipeLeftAction?: SwipeAction
 }
 
 const pillBaseClass =
-  'inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[32px]'
+  'inline-flex min-h-[44px] items-center gap-1.5 rounded-full border px-3.5 text-[14px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[32px] sm:px-3 sm:text-[13px]'
 
 const pillQuietClass =
   'border-border bg-canvas text-muted hover:bg-surface-hover hover:text-ink'
@@ -103,52 +108,60 @@ function SwipeRowFrame({
   offsetX = 0,
   threshold = DEFAULT_SWIPE_THRESHOLD,
   isRead,
+  isSaved,
   isMuted,
+  swipeRightAction = 'read',
+  swipeLeftAction = 'save',
   surfaceClassName,
   children,
 }: {
   offsetX?: number
   threshold?: number
   isRead: boolean
+  isSaved: boolean
   isMuted: boolean
+  swipeRightAction?: SwipeAction
+  swipeLeftAction?: SwipeAction
   surfaceClassName: string
   children: ReactNode
 }): JSX.Element {
   const swipingRight = offsetX > 0
   const swipingLeft = offsetX < 0
   const armed = Math.abs(offsetX) >= threshold
+  const rightTray = swipingRight
+    ? swipeTray(swipeRightAction, { isRead, isSaved, isMuted })
+    : null
+  const leftTray = swipingLeft
+    ? swipeTray(swipeLeftAction, { isRead, isSaved, isMuted })
+    : null
 
   return (
     <div className="relative overflow-hidden">
-      {swipingRight ? (
+      {rightTray ? (
         <div
           aria-hidden="true"
           data-swipe-tray="right"
           className={`pointer-events-none absolute inset-0 flex items-center justify-start px-5 transition-colors duration-150 ${
-            armed
-              ? 'bg-cobalt text-white'
-              : 'bg-cobalt-soft text-cobalt'
+            armed ? rightTray.armedClass : rightTray.idleClass
           }`}
         >
           <span className="inline-flex items-center gap-2 text-[13px] font-semibold tracking-[-0.01em]">
-            <IconCheck className="h-4 w-4" />
-            <span>{isRead ? 'Mark unread' : 'Mark read'}</span>
+            {rightTray.icon}
+            <span>{rightTray.label}</span>
           </span>
         </div>
       ) : null}
-      {swipingLeft ? (
+      {leftTray ? (
         <div
           aria-hidden="true"
           data-swipe-tray="left"
           className={`pointer-events-none absolute inset-0 flex items-center justify-end px-5 transition-colors duration-150 ${
-            armed
-              ? 'bg-muted text-white'
-              : 'bg-surface-hover text-prose'
+            armed ? leftTray.armedClass : leftTray.idleClass
           }`}
         >
           <span className="inline-flex items-center gap-2 text-[13px] font-semibold tracking-[-0.01em]">
-            <span>{isMuted ? 'Unmute' : 'Less like this'}</span>
-            <IconMinus className="h-4 w-4" />
+            <span>{leftTray.label}</span>
+            {leftTray.icon}
           </span>
         </div>
       ) : null}
@@ -165,6 +178,37 @@ function SwipeRowFrame({
       </div>
     </div>
   )
+}
+
+function swipeTray(
+  action: SwipeAction,
+  state: { isRead: boolean; isSaved: boolean; isMuted: boolean },
+): { armedClass: string; idleClass: string; label: string; icon: JSX.Element } | null {
+  switch (action) {
+    case 'read':
+      return {
+        armedClass: 'bg-cobalt text-white',
+        idleClass: 'bg-cobalt-soft text-cobalt',
+        label: state.isRead ? 'Mark unread' : 'Mark read',
+        icon: <IconCheck className="h-4 w-4" />,
+      }
+    case 'save':
+      return {
+        armedClass: 'bg-amber-save text-white',
+        idleClass: 'bg-amber-save/10 text-amber-save',
+        label: state.isSaved ? 'Unsave' : 'Save',
+        icon: <IconBookmark filled={!state.isSaved} className="h-4 w-4" />,
+      }
+    case 'mute':
+      return {
+        armedClass: 'bg-muted text-white',
+        idleClass: 'bg-surface-hover text-prose',
+        label: state.isMuted ? 'Unmute' : 'Less like this',
+        icon: <IconMinus className="h-4 w-4" />,
+      }
+    default:
+      return null
+  }
 }
 
 export function SummaryThumbnail({
@@ -197,6 +241,9 @@ interface MutedStripProps {
   item: StreamItem
   index: number
   focused: boolean
+  isSaved: boolean
+  swipeRightAction?: SwipeAction
+  swipeLeftAction?: SwipeAction
   swipeHandlers?: SwipeRowHandlers
   swipeOffsetX?: number
   swipeThreshold?: number
@@ -213,6 +260,9 @@ function MutedStrip({
   item,
   index,
   focused,
+  isSaved,
+  swipeRightAction,
+  swipeLeftAction,
   swipeHandlers,
   swipeOffsetX,
   swipeThreshold,
@@ -237,7 +287,10 @@ function MutedStrip({
         offsetX={swipeOffsetX}
         threshold={swipeThreshold}
         isRead={item.is_read}
+        isSaved={isSaved}
         isMuted={true}
+        swipeRightAction={swipeRightAction}
+        swipeLeftAction={swipeLeftAction}
         surfaceClassName={`py-3 pl-4 pr-3 sm:pl-5 sm:pr-4 ${
           item.is_read ? 'bg-surface-read' : 'bg-canvas'
         }`}
@@ -262,7 +315,7 @@ function MutedStrip({
               event.stopPropagation()
               onPeek(item.id)
             }}
-            className="shrink-0 rounded-md px-2 py-1 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+            className="min-h-[44px] shrink-0 rounded-md px-3 py-1 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink sm:min-h-[32px] sm:px-2"
           >
             Show
           </button>
@@ -273,7 +326,7 @@ function MutedStrip({
               event.stopPropagation()
               onFeedback(item.kind, item.id, 0)
             }}
-            className="shrink-0 rounded-md px-2 py-1 text-[13px] font-medium text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+            className="min-h-[44px] shrink-0 rounded-md px-3 py-1 text-[13px] font-medium text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink sm:min-h-[32px] sm:px-2"
           >
             Undo
           </button>
@@ -309,6 +362,10 @@ export function StoryCard({
   onClusterRead,
   onSave,
   onFeedback,
+  defaultSourcesCollapsed = false,
+  expandedClusters,
+  swipeRightAction = 'read',
+  swipeLeftAction = 'save',
 }: StoryCardProps): JSX.Element {
   const [overviewExpanded, setOverviewExpanded] = useState(false)
   const [coverageOpen, setCoverageOpen] = useState(false)
@@ -316,6 +373,10 @@ export function StoryCard({
   const coveragePanelId = useId()
   const topFocused = focus.itemIndex === index && focus.subIndex === null
   const focusCard = (): void => onFocus({ itemIndex: index, subIndex: null })
+  const isItemSaved =
+    item.kind === 'cluster'
+      ? item.is_saved || item.articles.some((article) => article.is_saved)
+      : (articlesById[item.id]?.is_saved ?? item.is_saved)
 
   if (item.is_dimmed && !peekUnfolded.has(item.id)) {
     return (
@@ -323,6 +384,9 @@ export function StoryCard({
         item={item}
         index={index}
         focused={topFocused}
+        isSaved={isItemSaved}
+        swipeRightAction={swipeRightAction}
+        swipeLeftAction={swipeLeftAction}
         swipeHandlers={swipeHandlers}
         swipeOffsetX={swipeOffsetX}
         swipeThreshold={swipeThreshold}
@@ -336,7 +400,9 @@ export function StoryCard({
   const topics = item.topics.slice(0, 2)
   const overviewHtml = item.overview_html?.trim() ?? ''
   const previewHtml = item.preview_html?.trim() ?? ''
-  const sourcesFolded = foldedClusters.has(item.id)
+  const sourcesFolded = defaultSourcesCollapsed
+    ? !expandedClusters?.has(item.id)
+    : foldedClusters.has(item.id)
   const sourceCount = item.articles.length
   const standaloneOpen = openArticles.has(item.id)
   const standaloneArticle = articlesById[item.id] ?? item.articles[0]
@@ -374,7 +440,10 @@ export function StoryCard({
         offsetX={swipeOffsetX}
         threshold={swipeThreshold}
         isRead={item.is_read}
+        isSaved={isItemSaved}
         isMuted={item.is_dimmed}
+        swipeRightAction={swipeRightAction}
+        swipeLeftAction={swipeLeftAction}
         surfaceClassName={`${entryBaseClass} border-l-0 ${surfaceBg}`}
       >
         {/* Calm single-line typographic metadata bar */}
@@ -461,7 +530,7 @@ export function StoryCard({
                     <button
                       type="button"
                       onClick={() => setOverviewExpanded(true)}
-                      className="mt-2 text-[13px] font-medium text-cobalt hover:text-cobalt-hover md:hidden"
+                      className="mt-2 -ml-2 inline-flex min-h-[44px] items-center px-2 text-[13px] font-medium text-cobalt hover:text-cobalt-hover sm:ml-0 sm:min-h-0 sm:px-0 md:hidden"
                     >
                       Show full overview
                     </button>
@@ -480,7 +549,7 @@ export function StoryCard({
                   type="button"
                   aria-expanded={false}
                   onClick={() => onToggleSubArticles(item.id)}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-border bg-canvas px-3 py-1.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface hover:text-ink"
+                  className="mt-4 inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-border bg-canvas px-3.5 py-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface hover:text-ink sm:min-h-[34px] sm:px-3 sm:py-1.5"
                 >
                   <IconChevron open={false} className="h-3.5 w-3.5 text-subtle" />
                   {`${sourceCount} ${sourceCount === 1 ? 'source' : 'sources'}`}
@@ -495,7 +564,7 @@ export function StoryCard({
                       type="button"
                       aria-expanded={true}
                       onClick={() => onToggleSubArticles(item.id)}
-                      className="inline-flex items-center gap-1.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:text-ink"
+                      className="inline-flex min-h-[44px] items-center gap-1.5 px-2.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:text-ink sm:min-h-[32px] sm:px-2"
                     >
                       <IconChevron open={true} className="h-3.5 w-3.5 text-subtle" />
                       <span>{`Sources (${sourceCount})`}</span>
@@ -505,7 +574,7 @@ export function StoryCard({
                       aria-label="Collapse sources"
                       title="Collapse sources (←)"
                       onClick={() => onToggleSubArticles(item.id)}
-                      className="rounded px-2 py-1 text-[13px] text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+                      className="inline-flex min-h-[44px] items-center rounded px-2.5 text-[13px] text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink sm:min-h-[32px] sm:px-2"
                     >
                       Hide
                     </button>
@@ -567,7 +636,7 @@ export function StoryCard({
             <button
               type="button"
               onClick={() => onToggleStandalone(item.id)}
-              className={`mt-2.5 text-[13px] font-medium transition-colors duration-150 ${
+              className={`mt-2.5 -ml-2 inline-flex min-h-[44px] items-center px-2 text-[13px] font-medium transition-colors duration-150 sm:ml-0 sm:min-h-0 sm:px-0 ${
                 item.is_read
                   ? 'text-muted hover:text-ink'
                   : 'text-cobalt hover:text-cobalt-hover'
@@ -581,6 +650,7 @@ export function StoryCard({
             <SummaryThumbnail src={item.image_url} muted={item.is_read} />
             {standaloneBrief ? (
               <p
+                data-card-excerpt="true"
                 className={`line-clamp-3 max-w-[65ch] text-[15px] leading-[1.64] sm:text-[14.5px] ${
                   item.is_read ? 'text-subtle' : 'text-muted'
                 }`}
@@ -591,7 +661,7 @@ export function StoryCard({
             <button
               type="button"
               onClick={() => onToggleStandalone(item.id)}
-              className={`mt-2.5 text-[13px] font-medium transition-colors duration-150 ${
+              className={`mt-2.5 -ml-2 inline-flex min-h-[44px] items-center px-2 text-[13px] font-medium transition-colors duration-150 sm:ml-0 sm:min-h-0 sm:px-0 ${
                 item.is_read
                   ? 'text-muted hover:text-ink'
                   : 'text-cobalt hover:text-cobalt-hover'

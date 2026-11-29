@@ -812,6 +812,46 @@ describe('useReaderStore', () => {
     expect(result.current.error).toBeNull()
   })
 
+  it('TestToggleSaveOnClusterLeadUpdatesClusterAndSavedCount', async () => {
+    installFetch(
+      readerRoutes({
+        'POST /api/articles/10/save': ({ init }) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            is_saved?: boolean
+          }
+          return jsonResponse({ article_id: 10, is_saved: body.is_saved === true })
+        },
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+    const initialCluster = findItem(result.current.items, 'cluster', 100)
+    expect(initialCluster.is_saved).toBe(false)
+    expect(initialCluster.articles[0]?.is_saved).toBe(false)
+    expect(result.current.sidebar?.saved_count).toBe(0)
+
+    await act(async () => {
+      await result.current.toggleSave(10, true)
+    })
+
+    const savedCluster = findItem(result.current.items, 'cluster', 100)
+    expect(savedCluster.is_saved).toBe(true)
+    expect(savedCluster.articles[0]?.is_saved).toBe(true)
+    expect(savedCluster.articles[1]?.is_saved).toBe(false)
+    expect(result.current.sidebar?.saved_count).toBe(1)
+    expect(result.current.error).toBeNull()
+
+    await act(async () => {
+      await result.current.toggleSave(10, false)
+    })
+
+    const unsavedCluster = findItem(result.current.items, 'cluster', 100)
+    expect(unsavedCluster.is_saved).toBe(false)
+    expect(unsavedCluster.articles[0]?.is_saved).toBe(false)
+    expect(result.current.sidebar?.saved_count).toBe(0)
+    expect(result.current.error).toBeNull()
+  })
+
   it('TestMarkAllReadFailureRollsBackAndShowsBanner', async () => {
     installFetch(
       readerRoutes({

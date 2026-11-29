@@ -20,7 +20,7 @@ export interface SubArticleRowProps {
 }
 
 const iconButtonClass =
-  'inline-flex h-7 w-7 items-center justify-center rounded-md text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
+  'inline-flex h-11 w-11 items-center justify-center rounded-lg text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:h-7 sm:w-7 sm:rounded-md'
 
 export function SubArticleRow({
   article,
@@ -60,7 +60,7 @@ export function SubArticleRow({
               onFocus()
               onToggleOpen()
             }}
-            className="flex min-w-0 flex-1 flex-col items-start text-left focus:outline-none focus-visible:underline focus-visible:decoration-cobalt focus-visible:underline-offset-2"
+            className="flex min-h-[44px] min-w-0 flex-1 flex-col items-start text-left focus:outline-none focus-visible:underline focus-visible:decoration-cobalt focus-visible:underline-offset-2"
           >
             <span className="flex w-full min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap text-[13px] text-subtle">
               <IconChevron open={open} className="h-3 w-3 shrink-0" />

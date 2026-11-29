@@ -297,6 +297,23 @@ describe('Sidebar', () => {
     expect(props.onAddFeed).toHaveBeenCalledTimes(1)
   })
 
+  it('opens settings from the footer when a handler is provided', async () => {
+    const user = userEvent.setup()
+    const onOpenSettings = vi.fn()
+    renderSidebar({ onOpenSettings })
+
+    const settings = screen.getByRole('button', { name: 'Settings' })
+    expect(settings).toHaveClass('min-h-[44px]')
+    await user.click(settings)
+    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+  })
+
+  it('hides the settings button when no handler is provided', () => {
+    renderSidebar()
+
+    expect(screen.queryByRole('button', { name: 'Settings' })).not.toBeInTheDocument()
+  })
+
   it('renders a mobile drawer with a close backdrop', async () => {
     const user = userEvent.setup()
     const onCloseMobile = vi.fn()

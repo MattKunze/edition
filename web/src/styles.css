@@ -131,6 +131,14 @@ body,
 @media (max-height: 460px) and (max-width: 767px) {
   .edition-mobile-header-row {
     height: 2.5rem;
+    min-height: 2.5rem;
+    padding-top: 0.125rem;
+    padding-bottom: 0.125rem;
+  }
+
+  .edition-mobile-header-row button {
+    min-height: 2.25rem;
+    min-width: 2.25rem;
   }
 
   .edition-mobile-tab {
@@ -141,6 +149,58 @@ body,
 
   .edition-main {
     padding-bottom: calc(3.75rem + var(--safe-bottom));
+  }
+}
+
+/* iPhone Duo cover screen PWA: vertical tab rail inside the physical safe-area gutter. */
+.edition-duo-gutter-rail {
+  position: fixed;
+  bottom: max(0.75rem, var(--safe-bottom));
+  max-height: calc(100dvh - 260px - max(0.75rem, var(--safe-bottom)));
+  overflow-y: auto;
+  z-index: 30;
+}
+
+.edition-duo-gutter-rail[data-duo-gutter="right"] {
+  right: 0;
+  width: max(68px, var(--safe-right));
+}
+
+.edition-duo-gutter-rail[data-duo-gutter="left"] {
+  left: 0;
+  width: max(68px, var(--safe-left));
+}
+
+.edition-reader-shell[data-duo-gutter] .edition-main {
+  padding-bottom: calc(1.25rem + var(--safe-bottom));
+}
+
+.edition-reader-shell[data-duo-gutter] .edition-mobile-toast {
+  bottom: calc(1rem + var(--safe-bottom));
+}
+
+.edition-reader-shell[data-duo-gutter] [data-testid="mobile-header-search"] {
+  display: none;
+}
+
+/* A forced gutter must reserve 68px even when the device reports no side inset. */
+@media (max-width: 767px) {
+  .edition-reader-shell[data-duo-gutter="right"] .safe-px-4,
+  .edition-reader-shell[data-duo-gutter="right"] .safe-px-banner,
+  .edition-reader-shell[data-duo-gutter="right"] .safe-px-stream {
+    padding-right: calc(1rem + max(68px, var(--safe-right)));
+  }
+
+  .edition-reader-shell[data-duo-gutter="left"] .safe-px-4,
+  .edition-reader-shell[data-duo-gutter="left"] .safe-px-banner,
+  .edition-reader-shell[data-duo-gutter="left"] .safe-px-stream {
+    padding-left: calc(1rem + max(68px, var(--safe-left)));
+  }
+}
+
+@media (min-width: 768px) {
+  .edition-duo-gutter-rail {
+    display: none;
   }
 }
 
@@ -176,6 +236,39 @@ body,
   .edition-reader-shell .edition-main {
     padding-bottom: calc(2rem + var(--safe-bottom));
   }
+
+  .edition-duo-gutter-rail {
+    display: none;
+  }
+
+  /* Book pose has no physical gutter, so drop the forced 68px padding and search hiding. */
+  .edition-reader-shell[data-duo-gutter="right"] .safe-px-4 {
+    padding-right: calc(1rem + var(--safe-right));
+  }
+
+  .edition-reader-shell[data-duo-gutter="right"] .safe-px-banner {
+    padding-right: calc(1.5rem + var(--safe-right));
+  }
+
+  .edition-reader-shell[data-duo-gutter="right"] .safe-px-stream {
+    padding-right: calc(2rem + var(--safe-right));
+  }
+
+  .edition-reader-shell[data-duo-gutter="left"] .safe-px-4 {
+    padding-left: calc(1rem + var(--safe-left));
+  }
+
+  .edition-reader-shell[data-duo-gutter="left"] .safe-px-banner {
+    padding-left: calc(1.5rem + var(--safe-left));
+  }
+
+  .edition-reader-shell[data-duo-gutter="left"] .safe-px-stream {
+    padding-left: calc(2rem + var(--safe-left));
+  }
+
+  .edition-reader-shell[data-duo-gutter] [data-testid="mobile-header-search"] {
+    display: flex;
+  }
 }
 
 button,
@@ -187,7 +280,7 @@ a,
 
 @media (pointer: coarse) {
   [data-testid="sidebar"] button {
-    min-height: 40px;
+    min-height: 44px;
   }
 
   /* Intentionally unlayered so 16px beats sm:text-sm on wide touch viewports
@@ -225,6 +318,20 @@ body {
 
 .edition-summary {
   font-size: 15px;
+  line-height: 1.66;
+}
+
+[data-text-size="large"] .edition-prose {
+  font-size: 1.125rem;
+  line-height: 1.72;
+}
+
+[data-text-size="large"] .edition-summary {
+  font-size: 1.0625rem;
+}
+
+[data-text-size="large"] [data-card-excerpt] {
+  font-size: 1.0625rem;
   line-height: 1.66;
 }
 

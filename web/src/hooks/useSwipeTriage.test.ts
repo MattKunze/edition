@@ -1,16 +1,21 @@
 import { act, renderHook } from '@testing-library/react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { useSwipeTriage } from './useSwipeTriage'
+import { useSwipeTriage, type SwipeTriageOptions } from './useSwipeTriage'
 
 function pointer(x: number, y: number): ReactPointerEvent<HTMLElement> {
   return { clientX: x, clientY: y } as ReactPointerEvent<HTMLElement>
 }
 
-function setup(threshold?: number) {
+function setup(
+  threshold?: number,
+  overrides: Partial<Pick<SwipeTriageOptions, 'rightEnabled' | 'leftEnabled'>> = {},
+) {
   const onSwipeRight = vi.fn<(index: number) => void>()
   const onSwipeLeft = vi.fn<(index: number) => void>()
-  const hook = renderHook(() => useSwipeTriage({ onSwipeRight, onSwipeLeft, threshold }))
+  const hook = renderHook(() =>
+    useSwipeTriage({ onSwipeRight, onSwipeLeft, threshold, ...overrides }),
+  )
 
   const down = (index: number, x: number, y: number) => {
     act(() => {
@@ -166,5 +171,44 @@ describe('useSwipeTriage', () => {
     expect(onSwipeRight).not.toHaveBeenCalled()
     expect(onSwipeLeft).not.toHaveBeenCalled()
     expect(result.current.offsetX).toBe(0)
+  })
+
+  it('pins the offset to zero and never fires callbacks for disabled directions', () => {
+    const { onSwipeRight, onSwipeLeft, result, down, move, up } = setup(
+      undefined,
+      { rightEnabled: false, leftEnabled: false },
+    )
+
+    down(0, 100, 100)
+    move(0, 220, 100)
+    expect(result.current.offsetX).toBe(0)
+    up(0, 220, 100)
+
+    down(0, 100, 100)
+    move(0, -80, 100)
+    expect(result.current.offsetX).toBe(0)
+    up(0, -80, 100)
+
+    expect(onSwipeRight).not.toHaveBeenCalled()
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+  })
+
+  it('keeps the enabled direction live when the other one is disabled', () => {
+    const { onSwipeRight, onSwipeLeft, result, down, move, up } = setup(
+      undefined,
+      { leftEnabled: false },
+    )
+
+    down(1, 100, 100)
+    move(1, 40, 100)
+    expect(result.current.offsetX).toBe(0)
+    up(1, 40, 100)
+    expect(onSwipeLeft).not.toHaveBeenCalled()
+
+    down(1, 100, 100)
+    move(1, 180, 100)
+    expect(result.current.offsetX).toBe(80)
+    up(1, 180, 100)
+    expect(onSwipeRight).toHaveBeenCalledWith(1)
   })
 })

@@ -8,6 +8,7 @@ import type {
   StreamSort,
 } from '../api/types'
 import type { FocusTarget } from '../hooks/useKeyboardNav'
+import type { SwipeAction } from '../lib/uxSettings'
 import { StoryCard } from './StoryCard'
 
 export interface SwipeRowHandlers {
@@ -58,6 +59,10 @@ export interface StreamListProps {
     targetId: number,
     value: -1 | 0 | 1,
   ) => void
+  defaultSourcesCollapsed?: boolean
+  expandedClusters?: ReadonlySet<number>
+  swipeRightAction?: SwipeAction
+  swipeLeftAction?: SwipeAction
 }
 
 export function itemKey(item: StreamItem): string {
@@ -90,6 +95,10 @@ export function StreamList({
   onClusterRead,
   onSave,
   onFeedback,
+  defaultSourcesCollapsed = false,
+  expandedClusters,
+  swipeRightAction = 'read',
+  swipeLeftAction = 'save',
 }: StreamListProps): JSX.Element {
   if (loading && items.length === 0) {
     return (
@@ -157,6 +166,10 @@ export function StreamList({
             onClusterRead={onClusterRead}
             onSave={onSave}
             onFeedback={onFeedback}
+            defaultSourcesCollapsed={defaultSourcesCollapsed}
+            expandedClusters={expandedClusters}
+            swipeRightAction={swipeRightAction}
+            swipeLeftAction={swipeLeftAction}
           />
         </Fragment>
       ))}

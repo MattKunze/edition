@@ -114,13 +114,13 @@ function bySidebarOrder(a: SidebarTopic, b: SidebarTopic): number {
 }
 
 const primaryButtonClass =
-  'inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-cobalt/25 bg-cobalt-soft px-3.5 text-[13px] font-medium text-cobalt transition-colors duration-150 hover:bg-cobalt-soft/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[32px]'
+  'inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-cobalt/25 bg-cobalt-soft px-4 text-[14px] font-medium text-cobalt transition-colors duration-150 hover:bg-cobalt-soft/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[32px] sm:px-3.5 sm:text-[13px]'
 
 const quietButtonClass =
-  'inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-border bg-canvas px-3.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[32px]'
+  'inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-border bg-canvas px-4 text-[14px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[32px] sm:px-3.5 sm:text-[13px]'
 
 const tuneButtonClass =
-  'inline-flex min-h-[32px] items-center gap-1 rounded-full px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt'
+  'inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-full px-3 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[32px] sm:min-w-0 sm:px-2'
 
 function TopicBriefCard({
   brief,
@@ -150,7 +150,7 @@ function TopicBriefCard({
         type="button"
         onClick={openTopic}
         disabled={topicId == null}
-        className="flex w-full min-w-0 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt disabled:cursor-default"
+        className="flex min-h-[44px] w-full min-w-0 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt disabled:cursor-default"
       >
         {brief.topic_source === 'manual' ? (
           <span
@@ -258,7 +258,7 @@ function TopicDirectory({
             <button
               type="button"
               onClick={() => onSelectTopic(topic.id)}
-              className="flex w-full min-w-0 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
+              className="flex min-h-[44px] w-full min-w-0 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
             >
               {topic.source === 'manual' ? (
                 <span
@@ -319,7 +319,7 @@ function BuildingFirstEdition({
               <button
                 type="button"
                 onClick={() => onSelectTopic(topic.id)}
-                className="flex w-full min-w-0 items-center gap-2 py-2 text-left text-[14px] text-prose transition-colors duration-150 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
+                className="flex min-h-[44px] w-full min-w-0 items-center gap-2 py-2 text-left text-[14px] text-prose transition-colors duration-150 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
               >
                 <span className="min-w-0 flex-1 truncate">{topic.name}</span>
                 <span className="shrink-0 text-[13px] tabular-nums text-muted">
@@ -404,7 +404,7 @@ export function FrontPage({
                       const value = event.target.value
                       onSelectEdition(value === 'latest' ? null : Number(value))
                     }}
-                    className="h-9 rounded-lg border border-border bg-canvas px-2.5 text-base text-ink focus:border-cobalt focus:outline-none"
+                    className="min-h-[44px] rounded-lg border border-border bg-canvas px-2.5 text-base text-ink focus:border-cobalt focus:outline-none sm:min-h-[34px]"
                   >
                     <option value="latest">Latest</option>
                     {editionList.map((entry) => (
@@ -420,7 +420,7 @@ export function FrontPage({
                   type="button"
                   disabled={refreshDisabled}
                   onClick={onRefreshEdition}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[34px]"
                 >
                   <IconRefresh
                     className={`h-3.5 w-3.5 ${
@@ -504,7 +504,7 @@ export function FrontPage({
                   type="button"
                   aria-expanded={mutedOpen}
                   onClick={() => setMutedOpen((open) => !open)}
-                  className="flex w-full items-center gap-1.5 rounded-md py-1 text-[13px] font-medium text-muted transition-colors duration-150 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
+                  className="flex min-h-[44px] w-full items-center gap-1.5 rounded-md py-1 text-[13px] font-medium text-muted transition-colors duration-150 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[32px]"
                 >
                   <IconChevron open={mutedOpen} className="h-3.5 w-3.5 text-subtle" />
                   <span>{`Muted topics (${mutedBriefs.length})`}</span>
@@ -526,7 +526,7 @@ export function FrontPage({
                               if (topicId != null) onSelectTopic(topicId)
                             }}
                             disabled={topicId == null}
-                            className="min-w-0 flex-1 truncate text-left text-[14px] text-prose transition-colors duration-150 hover:text-ink disabled:cursor-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
+                            className="min-h-[44px] min-w-0 flex-1 truncate text-left text-[14px] text-prose transition-colors duration-150 hover:text-ink disabled:cursor-default focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-0"
                           >
                             {brief.topic_name}
                           </button>
