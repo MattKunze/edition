@@ -11,10 +11,8 @@ package model
 
 import (
 	_ "codeberg.org/readeck/go-readability/v2"
-	_ "github.com/jackc/pgx/v5"
 	_ "github.com/microcosm-cc/bluemonday"
 	_ "github.com/mmcdole/gofeed"
-	_ "github.com/pgvector/pgvector-go"
 	_ "github.com/yuin/goldmark"
 	_ "golang.org/x/crypto/bcrypt"
 	_ "golang.org/x/net/html"

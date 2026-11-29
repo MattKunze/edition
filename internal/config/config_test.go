@@ -8,7 +8,7 @@ import (
 )
 
 var allEnvVars = []string{
-	"DATABASE_URL",
+	"EDITION_DB_PATH",
 	"EDITION_ADDR",
 	"EDITION_PASSWORD",
 	"EDITION_PASSWORD_HASH",
@@ -44,8 +44,8 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatalf("Load() with no overrides: %v", err)
 	}
 
-	if want := "postgres://edition:edition@127.0.0.1:55432/edition?sslmode=disable"; cfg.DatabaseURL != want {
-		t.Errorf("DatabaseURL = %q, want %q", cfg.DatabaseURL, want)
+	if want := "edition.db"; cfg.DatabasePath != want {
+		t.Errorf("DatabasePath = %q, want %q", cfg.DatabasePath, want)
 	}
 	if want := ":8080"; cfg.Addr != want {
 		t.Errorf("Addr = %q, want %q", cfg.Addr, want)
@@ -99,7 +99,7 @@ func TestLoadOverrides(t *testing.T) {
 	clearEnv(t)
 
 	overrides := map[string]string{
-		"DATABASE_URL":                   "postgres://u:p@db.example:5432/edition?sslmode=require",
+		"EDITION_DB_PATH":                "/var/lib/edition/edition.db",
 		"EDITION_ADDR":                   "0.0.0.0:9090",
 		"EDITION_PASSWORD":               "hunter2",
 		"EDITION_PASSWORD_HASH":          "$2a$10$abcdefghijklmnopqrstuv",
@@ -126,8 +126,8 @@ func TestLoadOverrides(t *testing.T) {
 		t.Fatalf("Load() with overrides: %v", err)
 	}
 
-	if got, want := cfg.DatabaseURL, overrides["DATABASE_URL"]; got != want {
-		t.Errorf("DatabaseURL = %q, want %q", got, want)
+	if got, want := cfg.DatabasePath, overrides["EDITION_DB_PATH"]; got != want {
+		t.Errorf("DatabasePath = %q, want %q", got, want)
 	}
 	if got, want := cfg.Addr, overrides["EDITION_ADDR"]; got != want {
 		t.Errorf("Addr = %q, want %q", got, want)

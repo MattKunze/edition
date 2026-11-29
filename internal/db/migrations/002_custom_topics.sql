@@ -4,5 +4,7 @@
 
 ALTER TABLE topics
 	ADD COLUMN source TEXT NOT NULL DEFAULT 'auto'
-		CONSTRAINT topics_source_check CHECK (source IN ('auto', 'manual')),
+		CONSTRAINT topics_source_check CHECK (source IN ('auto', 'manual'));
+
+ALTER TABLE topics
 	ADD COLUMN prompt TEXT NOT NULL DEFAULT '';

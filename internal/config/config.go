@@ -10,7 +10,7 @@ import (
 
 // Config holds Edition's runtime configuration.
 type Config struct {
-	DatabaseURL          string
+	DatabasePath         string
 	Addr                 string
 	Password             string
 	PasswordHash         string
@@ -32,7 +32,7 @@ type Config struct {
 }
 
 const (
-	defaultDatabaseURL      = "postgres://edition:edition@127.0.0.1:55432/edition?sslmode=disable"
+	defaultDatabasePath     = "edition.db"
 	defaultAddr             = ":8080"
 	defaultLunaRouteBaseURL = "https://gw.lunaroute.com/v1"
 	defaultEmbedModel       = "emb-qwen3"
@@ -44,7 +44,7 @@ const (
 // Load reads the configuration from the environment.
 func Load() (Config, error) {
 	cfg := Config{
-		DatabaseURL:      stringEnv("DATABASE_URL", defaultDatabaseURL),
+		DatabasePath:     stringEnv("EDITION_DB_PATH", defaultDatabasePath),
 		Addr:             stringEnv("EDITION_ADDR", defaultAddr),
 		Password:         os.Getenv("EDITION_PASSWORD"),
 		PasswordHash:     os.Getenv("EDITION_PASSWORD_HASH"),
