@@ -119,13 +119,33 @@ func (s *MutationService) SetClusterRead(ctx context.Context, clusterID int64, i
 // at least one member assigned to the topic, including members not tagged with
 // the topic themselves.
 func (s *MutationService) MarkStreamRead(ctx context.Context, scope string, scopeID int64, before time.Time) ([]int64, error) {
-	if before.IsZero() {
-		before = time.Now().UTC()
-	}
+	return s.markStreamRead(ctx, scope, scopeID, before, true)
+}
 
+// MarkStreamReadAll marks every currently unread article in the given stream
+// read regardless of published_at, including future-dated articles with
+// timestamps skewed ahead of the server clock. It returns the newly marked
+// article ids sorted ascending. Scope and scopeID follow MarkStreamRead.
+func (s *MutationService) MarkStreamReadAll(ctx context.Context, scope string, scopeID int64) ([]int64, error) {
+	return s.markStreamRead(ctx, scope, scopeID, time.Time{}, false)
+}
+
+// markStreamRead applies the stream update shared by MarkStreamRead and
+// MarkStreamReadAll. When applyBefore is true the update keeps the
+// published_at cutoff, with a zero before meaning now; when false every
+// unread article in the scope is marked.
+func (s *MutationService) markStreamRead(ctx context.Context, scope string, scopeID int64, before time.Time, applyBefore bool) ([]int64, error) {
 	now := db.Now()
+	var cutoff string
+	args := []any{now, now}
+	if applyBefore {
+		if before.IsZero() {
+			before = time.Now().UTC()
+		}
+		cutoff = "AND published_at <= ?"
+		args = append(args, db.FormatTime(before))
+	}
 	var predicate string
-	args := []any{now, now, db.FormatTime(before)}
 	switch scope {
 	case "all":
 		predicate = "true"
@@ -167,7 +187,7 @@ func (s *MutationService) MarkStreamRead(ctx context.Context, scope string, scop
 			read_at = ?,
 			state_updated_at = ?
 		WHERE is_read = false
-		  AND published_at <= ?
+		  `+cutoff+`
 		  AND `+predicate+`
 		RETURNING id`, args...)
 	if err != nil {

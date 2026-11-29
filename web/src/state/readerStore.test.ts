@@ -47,6 +47,19 @@ function installFetch(routes: Routes) {
   return mock
 }
 
+function postBodies(
+  fetchMock: ReturnType<typeof installFetch>,
+  path: string,
+): unknown[] {
+  return fetchMock.mock.calls
+    .filter(
+      ([input, init]) =>
+        String(input) === path &&
+        (init?.method ?? 'GET').toUpperCase() === 'POST',
+    )
+    .map(([, init]) => JSON.parse(String(init?.body)))
+}
+
 const authFixture: AuthStatus = { auth_enabled: false, authenticated: true }
 
 function topicBadge(id: number, slug: string, name: string): TopicBadge {
@@ -576,7 +589,7 @@ describe('useReaderStore', () => {
     expect(result.current.items.every((item) => item.is_read)).toBe(true)
     expect(result.current.canUndoMarkAll).toBe(true)
     expect(result.current.unreadBeforeMarkAll).toBe(2)
-    expect(result.current.toast?.message).toBe('Marked 2 items read')
+    expect(result.current.toast?.message).toBe('Marked 3 articles read')
     expect(result.current.toast?.undo).toBeTypeOf('function')
 
     await act(async () => {
@@ -595,6 +608,25 @@ describe('useReaderStore', () => {
     expect(body.article_ids).toEqual([10, 11, 20])
     expect(body.is_read).toBe(false)
     expect(result.current.items.every((item) => !item.is_read)).toBe(true)
+    expect(result.current.canUndoMarkAll).toBe(false)
+  })
+
+  it('TestMarkAllReadNoAffectedArticlesShowsNoUnreadToastWithoutUndo', async () => {
+    installFetch(
+      readerRoutes({
+        'POST /api/stream/mark-all-read': () =>
+          jsonResponse({ affected_article_ids: [] }),
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+
+    await act(async () => {
+      await result.current.markAllRead()
+    })
+
+    expect(result.current.toast?.message).toBe('No unread articles to mark read')
+    expect(result.current.toast?.undo).toBeUndefined()
     expect(result.current.canUndoMarkAll).toBe(false)
   })
 
@@ -777,6 +809,279 @@ describe('useReaderStore', () => {
       String(input).startsWith('/api/stream'),
     )
     expect(String(streamCalls[streamCalls.length - 1][0])).toContain('cursor=cursor-1')
+  })
+
+  it('TestLoadMoreDeduplicatesOverlappingItems', async () => {
+    installFetch(
+      readerRoutes({
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('cursor') === 'cursor-1'
+            ? jsonResponse({
+                items: [clone(clusterItem), standaloneItem(30, 1)],
+                next_cursor: 'cursor-2',
+                has_more: false,
+              })
+            : jsonResponse(clone(streamPageFixture)),
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+
+    await act(async () => {
+      await result.current.loadMore()
+    })
+
+    expect(
+      result.current.items.map((item) => `${item.kind}:${item.id}`),
+    ).toEqual(['cluster:100', 'article:20', 'article:30'])
+    expect(result.current.loadMoreError).toBeNull()
+  })
+
+  it('TestLoadMoreFailureSetsLoadMoreErrorUntilRetry', async () => {
+    let failing = true
+    installFetch(
+      readerRoutes({
+        'GET /api/stream': ({ url }) => {
+          if (url.searchParams.get('cursor') !== 'cursor-1') {
+            return jsonResponse(clone(streamPageFixture))
+          }
+          return failing
+            ? Promise.reject(new Error('network blip'))
+            : jsonResponse({
+                items: [standaloneItem(30, 1)],
+                next_cursor: 'cursor-2',
+                has_more: false,
+              })
+        },
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+
+    await act(async () => {
+      await result.current.loadMore()
+    })
+    expect(result.current.loadMoreError).toBeTruthy()
+    expect(result.current.error).toBeTruthy()
+    expect(result.current.items).toHaveLength(2)
+
+    failing = false
+    await act(async () => {
+      await result.current.loadMore()
+    })
+    expect(result.current.loadMoreError).toBeNull()
+    expect(result.current.items).toHaveLength(3)
+  })
+
+  it('TestLoadMoreDiscardsStaleResponseAfterScopeChange', async () => {
+    let settleStalePage!: (response: Response) => void
+    const stalePage = new Promise<Response>((resolve) => {
+      settleStalePage = resolve
+    })
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/stream': ({ url }) => {
+          if (url.searchParams.get('cursor') === 'cursor-1') {
+            return stalePage
+          }
+          if (url.searchParams.get('cursor') === 'topic-cursor') {
+            return jsonResponse({
+              items: [standaloneItem(41, 1)],
+              has_more: false,
+            })
+          }
+          if (url.searchParams.get('scope') === 'topic') {
+            return jsonResponse({
+              items: [standaloneItem(40, 1)],
+              next_cursor: 'topic-cursor',
+              has_more: true,
+            })
+          }
+          return jsonResponse(clone(streamPageFixture))
+        },
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+    expect(result.current.hasMore).toBe(true)
+
+    let staleLoad!: Promise<void>
+    act(() => {
+      staleLoad = result.current.loadMore()
+    })
+    expect(result.current.loadingMore).toBe(true)
+
+    act(() => {
+      result.current.selectScope('topic', 7)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(result.current.items.map((item) => item.id)).toEqual([40])
+    expect(result.current.hasMore).toBe(true)
+
+    await act(async () => {
+      settleStalePage(
+        jsonResponse({
+          items: [standaloneItem(30, 1)],
+          next_cursor: 'cursor-2',
+          has_more: false,
+        }),
+      )
+      await staleLoad
+    })
+
+    expect(result.current.items.map((item) => item.id)).toEqual([40])
+    expect(result.current.hasMore).toBe(true)
+    expect(result.current.loadMoreError).toBeNull()
+    expect(result.current.error).toBeNull()
+    expect(result.current.loadingMore).toBe(false)
+
+    // The stale response must not replace the new scope's cursor either.
+    await act(async () => {
+      await result.current.loadMore()
+    })
+    const streamCalls = fetchMock.mock.calls.filter(([input]) =>
+      String(input).startsWith('/api/stream'),
+    )
+    expect(String(streamCalls[streamCalls.length - 1][0])).toContain(
+      'cursor=topic-cursor',
+    )
+    expect(result.current.items.map((item) => item.id)).toEqual([40, 41])
+  })
+
+  it('TestMarkAllReadWholeFeedSendsAllFlagZeroesSidebarAndToastsAffectedCount', async () => {
+    let settleMark!: (response: Response) => void
+    const markResponse = new Promise<Response>((resolve) => {
+      settleMark = resolve
+    })
+    const fetchMock = installFetch(
+      readerRoutes({
+        'POST /api/stream/mark-all-read': () => markResponse,
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+    act(() => {
+      result.current.selectScope('feed', 1)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+
+    let markPromise!: Promise<void>
+    act(() => {
+      markPromise = result.current.markAllRead()
+    })
+
+    expect(
+      result.current.sidebar?.feeds.find((feed) => feed.id === 1)?.unread_count,
+    ).toBe(0)
+    expect(result.current.sidebar?.all_unread).toBe(0)
+    expect(result.current.items.every((item) => item.is_read)).toBe(true)
+
+    await act(async () => {
+      settleMark(
+        jsonResponse({
+          affected_article_ids: Array.from({ length: 67 }, (_, index) => index + 1),
+        }),
+      )
+      await markPromise
+    })
+
+    const body = postBodies(fetchMock, '/api/stream/mark-all-read')[0] as {
+      scope: string
+      id: number
+      all: boolean
+    }
+    expect(body.scope).toBe('feed')
+    expect(body.id).toBe(1)
+    expect(body.all).toBe(true)
+    expect(result.current.toast?.message).toBe('Marked 67 articles read')
+  })
+
+  it('TestMarkAllReadWholeTopicZeroesTopicUnreadOptimistically', async () => {
+    let settleMark!: (response: Response) => void
+    const markResponse = new Promise<Response>((resolve) => {
+      settleMark = resolve
+    })
+    installFetch(
+      readerRoutes({
+        'POST /api/stream/mark-all-read': () => markResponse,
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+    act(() => {
+      result.current.selectScope('topic', 7)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+
+    let markPromise!: Promise<void>
+    act(() => {
+      markPromise = result.current.markAllRead()
+    })
+
+    expect(
+      result.current.sidebar?.topics.find((topic) => topic.id === 7)?.unread_count,
+    ).toBe(0)
+    expect(
+      result.current.sidebar?.topics.find((topic) => topic.id === 9)?.unread_count,
+    ).toBe(1)
+    expect(result.current.sidebar?.all_unread).toBe(1)
+
+    await act(async () => {
+      settleMark(jsonResponse({ affected_article_ids: [10, 11] }))
+      await markPromise
+    })
+    expect(result.current.toast?.message).toBe('Marked 2 articles read')
+  })
+
+  it('TestMarkLoadedReadMarksOnlyLoadedUnreadArticlesAndSupportsUndo', async () => {
+    let settleBulk!: (response: Response) => void
+    const bulkResponse = new Promise<Response>((resolve) => {
+      settleBulk = resolve
+    })
+    const fetchMock = installFetch(
+      readerRoutes({
+        'POST /api/articles/read-bulk': () => bulkResponse,
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+
+    let markPromise!: Promise<void>
+    act(() => {
+      markPromise = result.current.markLoadedRead()
+    })
+
+    expect(result.current.items.every((item) => item.is_read)).toBe(true)
+    expect(result.current.sidebar?.all_unread).toBe(0)
+
+    await act(async () => {
+      settleBulk(jsonResponse({ affected_article_ids: [10, 11, 20] }))
+      await markPromise
+    })
+
+    expect(postBodies(fetchMock, '/api/articles/read-bulk')[0]).toEqual({
+      article_ids: [10, 11, 20],
+      is_read: true,
+    })
+    expect(result.current.toast?.message).toBe('Marked 2 loaded items read')
+    expect(result.current.canUndoMarkAll).toBe(true)
+
+    await act(async () => {
+      await result.current.undoMarkAllRead()
+    })
+
+    const bulkBodies = postBodies(fetchMock, '/api/articles/read-bulk')
+    expect(bulkBodies[bulkBodies.length - 1]).toEqual({
+      article_ids: [10, 11, 20],
+      is_read: false,
+    })
+    expect(result.current.items.every((item) => !item.is_read)).toBe(true)
   })
 
   it('TestArticleReadAndSaveAreOptimistic', async () => {

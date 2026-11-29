@@ -725,6 +725,61 @@ func (a *apiTestApp) articleReadState(t *testing.T, ctx context.Context, article
 	return isRead
 }
 
+// TestAPIMarkAllReadAllFlagIncludesFutureArticles covers the explicit
+// whole-stream mode. Without all, mark-all-read keeps the now/before_timestamp
+// cutoff; with all, future-dated unread articles are marked too and
+// before_timestamp is ignored.
+func TestAPIMarkAllReadAllFlagIncludesFutureArticles(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	app := newAPITestApp(t, nil)
+
+	feed := app.seedFeed(t, ctx, "https://api-mark-all-future.example/feed.xml", "Mark All Future Feed")
+	otherFeed := app.seedFeed(t, ctx, "https://api-mark-all-other.example/feed.xml", "Other Feed")
+	now := time.Now().UTC()
+	past := app.seedArticle(t, ctx, feed, "api-mark-all-past", now.Add(-2*time.Hour), false)
+	future := app.seedArticle(t, ctx, feed, "api-mark-all-future", now.Add(time.Hour), false)
+	otherFuture := app.seedArticle(t, ctx, otherFeed, "api-mark-all-other-future", now.Add(time.Hour), false)
+
+	resp := app.requestJSON(t, http.MethodPost, "/api/stream/mark-all-read", map[string]any{
+		"scope": "feed",
+		"id":    feed,
+	})
+	var marked struct {
+		AffectedArticleIDs []int64 `json:"affected_article_ids"`
+	}
+	decodeAPIResponse(t, resp, http.StatusOK, &marked)
+	if want := []int64{past}; !slices.Equal(marked.AffectedArticleIDs, want) {
+		t.Fatalf("mark-all-read without all ids = %v, want only the past article %v",
+			marked.AffectedArticleIDs, want)
+	}
+	if app.articleReadState(t, ctx, future) {
+		t.Fatal("mark-all-read without all marked a future-dated article read")
+	}
+
+	// all: true ignores before_timestamp, even a malformed one.
+	resp = app.requestJSON(t, http.MethodPost, "/api/stream/mark-all-read", map[string]any{
+		"scope":            "feed",
+		"id":               feed,
+		"all":              true,
+		"before_timestamp": "not-a-timestamp",
+	})
+	decodeAPIResponse(t, resp, http.StatusOK, &marked)
+	if want := []int64{future}; !slices.Equal(marked.AffectedArticleIDs, want) {
+		t.Fatalf("mark-all-read with all ids = %v, want only the future article %v",
+			marked.AffectedArticleIDs, want)
+	}
+	if !app.articleReadState(t, ctx, future) {
+		t.Error("mark-all-read with all left the future-dated article unread")
+	}
+	if app.articleReadState(t, ctx, otherFuture) {
+		t.Error("mark-all-read with all marked an article in another feed")
+	}
+	if got := app.rawFeedUnread(t, ctx, feed); got != 0 {
+		t.Errorf("raw feed unread after mark-all-read with all = %d, want 0", got)
+	}
+}
+
 // TestAPIFeedCRUDAndOPML exercises feed create/duplicate/update/delete plus
 // multipart OPML import and the OPML export headers and body.
 func TestAPIFeedCRUDAndOPML(t *testing.T) {

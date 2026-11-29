@@ -9,6 +9,7 @@ import type {
   FeedbackResponse,
   HealthStatus,
   LatestEditionResponse,
+  MarkAllReadRequest,
   MarkAllReadResponse,
   PreviousCoverage,
   ReadStateResult,
@@ -277,11 +278,7 @@ export const apiClient = {
     })
   },
 
-  markAllRead(payload: {
-    scope: StreamScope
-    id?: number | null
-    before_timestamp: string
-  }): Promise<MarkAllReadResponse> {
+  markAllRead(payload: MarkAllReadRequest): Promise<MarkAllReadResponse> {
     return jsonRequest<MarkAllReadResponse>('/api/stream/mark-all-read', 'POST', payload)
   },
 

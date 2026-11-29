@@ -22,6 +22,7 @@ import { Sidebar } from './components/Sidebar'
 import { StreamList } from './components/StreamList'
 import { TopicManagerModal } from './components/TopicManagerModal'
 import { useDuoCoverGutter, type DuoGutterSide } from './hooks/useDuoCoverGutter'
+import { useInfiniteScroll } from './hooks/useInfiniteScroll'
 import { focusKey, useKeyboardNav } from './hooks/useKeyboardNav'
 import type { FocusTarget } from './hooks/useKeyboardNav'
 import { usePullToRefresh } from './hooks/usePullToRefresh'
@@ -181,9 +182,11 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   const [mobileStreamMenuOpen, setMobileStreamMenuOpen] = useState(false)
+  const [desktopMarkAllOpen, setDesktopMarkAllOpen] = useState(false)
   const searchRef = useRef<HTMLInputElement>(null)
   const mobileSearchRef = useRef<HTMLInputElement>(null)
   const mobileStreamMenuRef = useRef<HTMLDivElement>(null)
+  const desktopMarkAllRef = useRef<HTMLDivElement>(null)
   const navLockRef = useRef(false)
 
   const { auth, scope, scopeId, sort, filter, query, refresh } = store
@@ -220,7 +223,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }, [scope, scopeId])
 
   useEffect(() => {
-    if (!mobileStreamMenuOpen) return
+    if (!mobileStreamMenuOpen && !desktopMarkAllOpen) return
     const onPointerDown = (event: PointerEvent): void => {
       if (
         mobileStreamMenuRef.current &&
@@ -229,11 +232,20 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       ) {
         return
       }
+      if (
+        desktopMarkAllRef.current &&
+        event.target instanceof Node &&
+        desktopMarkAllRef.current.contains(event.target)
+      ) {
+        return
+      }
       setMobileStreamMenuOpen(false)
+      setDesktopMarkAllOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         setMobileStreamMenuOpen(false)
+        setDesktopMarkAllOpen(false)
       }
     }
     document.addEventListener('pointerdown', onPointerDown)
@@ -242,7 +254,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       document.removeEventListener('pointerdown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
     }
-  }, [mobileStreamMenuOpen])
+  }, [mobileStreamMenuOpen, desktopMarkAllOpen])
 
   useEffect(() => {
     void prefetchArticles(focus.itemIndex, 6)
@@ -663,13 +675,23 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     }
   }
 
-  function markAll(): void {
+  function markWholeStreamRead(): void {
     if (store.scope === 'frontpage') {
       return
     }
-    if (items.length > 50) {
+    if (store.scope === 'saved') {
+      void store.markLoadedRead()
+      return
+    }
+    if (wholeScopeUnreadCount > 50) {
+      const subject =
+        store.scope === 'feed'
+          ? 'articles in this feed'
+          : store.scope === 'topic'
+            ? 'articles in this topic'
+            : 'stories'
       const confirmed = window.confirm(
-        `Mark all ${items.length} items in this stream read?`,
+        `Mark all ${wholeScopeUnreadCount} unread ${subject} read?`,
       )
       if (!confirmed) return
     }
@@ -749,7 +771,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     onToggleNotInto: () => toggleFeedbackFocused(-1),
     onOpenOriginal: openOriginalFocused,
     onToggleSort: store.toggleSort,
-    onMarkAllRead: markAll,
+    onMarkAllRead: markWholeStreamRead,
     onJumpAllUnread: () => store.selectScope('all'),
     onJumpSaved: () => store.selectScope('saved'),
     onJumpFrontPage: () => store.selectScope('frontpage'),
@@ -777,11 +799,37 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     onMarkRead: markAdvancedPast,
   })
 
+  const loadMoreSentinelRef = useInfiniteScroll({
+    enabled: store.scope !== 'frontpage',
+    hasMore: store.hasMore,
+    loading: store.loading,
+    loadingMore: store.loadingMore,
+    blocked: store.isOffline || Boolean(store.loadMoreError),
+    onLoadMore: () => void store.loadMore(),
+  })
+
   const title = streamTitle(store)
   const activeFeed =
     store.scope === 'feed' && store.scopeId != null
       ? (store.sidebar?.feeds.find((feed) => feed.id === store.scopeId) ?? null)
       : null
+  const activeTopic =
+    store.scope === 'topic' && store.scopeId != null
+      ? (store.sidebar?.topics.find((topic) => topic.id === store.scopeId) ?? null)
+      : null
+  const wholeScopeLabel =
+    store.scope === 'feed'
+      ? 'Mark whole feed as read'
+      : store.scope === 'topic'
+        ? 'Mark whole topic as read'
+        : 'Mark all stories as read'
+  const wholeScopeUnreadCount =
+    store.scope === 'feed'
+      ? (activeFeed?.unread_count ?? 0)
+      : store.scope === 'topic'
+        ? (activeTopic?.unread_count ?? 0)
+        : (store.sidebar?.all_unread ?? 0)
+  const loadedUnreadCount = items.filter((item) => !item.is_read).length
   const activeCustomTopic =
     store.scope === 'topic' && store.scopeId != null
       ? (store.sidebar?.topics.find(
@@ -1106,14 +1154,53 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 className="h-8 w-28 rounded-lg border border-transparent bg-surface pl-8 pr-2.5 text-[13px] text-ink placeholder:text-subtle transition-colors duration-150 focus:border-cobalt focus:bg-canvas focus:outline-none lg:w-40 xl:w-48"
               />
             </div>
-            {store.scope !== 'frontpage' ? (
-              <button
-                type="button"
-                onClick={markAll}
-                className="h-8 shrink-0 whitespace-nowrap rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink lg:px-2.5"
-              >
-                Mark all read
-              </button>
+            {store.scope !== 'frontpage' && store.scope !== 'saved' ? (
+              <div ref={desktopMarkAllRef} className="relative">
+                <button
+                  type="button"
+                  data-testid="desktop-mark-all-read"
+                  aria-haspopup="menu"
+                  aria-expanded={desktopMarkAllOpen}
+                  onClick={() => setDesktopMarkAllOpen((open) => !open)}
+                  className="h-8 shrink-0 whitespace-nowrap rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink lg:px-2.5"
+                >
+                  Mark all as read
+                </button>
+                {desktopMarkAllOpen ? (
+                  <div
+                    role="menu"
+                    aria-label="Mark all as read"
+                    className="absolute right-0 top-full z-30 mt-1 w-64 rounded-xl border border-border bg-canvas p-1 shadow-lg"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDesktopMarkAllOpen(false)
+                        void store.markLoadedRead()
+                      }}
+                      className="flex min-h-8 w-full items-center rounded-lg px-2.5 text-left text-[13px] text-prose transition-colors duration-150 hover:bg-surface-hover"
+                    >
+                      Mark loaded as read
+                      {loadedUnreadCount > 0 ? ` (${loadedUnreadCount})` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setDesktopMarkAllOpen(false)
+                        markWholeStreamRead()
+                      }}
+                      className="flex min-h-8 w-full items-center rounded-lg px-2.5 text-left text-[13px] text-prose transition-colors duration-150 hover:bg-surface-hover"
+                    >
+                      {wholeScopeLabel}
+                      {wholeScopeUnreadCount > 0
+                        ? ` (${wholeScopeUnreadCount})`
+                        : ''}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
             ) : null}
             <button
               type="button"
@@ -1238,7 +1325,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                   {mobileStreamMenuOpen ? (
                     <div
                       data-testid="mobile-stream-options-popover"
-                      className="edition-glass-popover absolute right-0 top-full z-30 mt-2 w-48 rounded-2xl p-1"
+                      className="edition-glass-popover absolute right-0 top-full z-30 mt-2 w-64 max-w-[calc(100vw-2rem)] rounded-2xl p-1"
                     >
                       <StreamOptionButton
                         label="Ranked"
@@ -1257,13 +1344,34 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                         }}
                       />
                       <div className="my-1 h-px bg-border/70" />
-                      <StreamOptionButton
-                        label="Read all"
-                        onClick={() => {
-                          setMobileStreamMenuOpen(false)
-                          markAll()
-                        }}
-                      />
+                      {store.scope === 'all' ||
+                      store.scope === 'topic' ||
+                      store.scope === 'feed' ? (
+                        <>
+                          <StreamOptionButton
+                            label={`Mark loaded as read${
+                              loadedUnreadCount > 0
+                                ? ` (${loadedUnreadCount})`
+                                : ''
+                            }`}
+                            onClick={() => {
+                              setMobileStreamMenuOpen(false)
+                              void store.markLoadedRead()
+                            }}
+                          />
+                          <StreamOptionButton
+                            label={`${wholeScopeLabel}${
+                              wholeScopeUnreadCount > 0
+                                ? ` (${wholeScopeUnreadCount})`
+                                : ''
+                            }`}
+                            onClick={() => {
+                              setMobileStreamMenuOpen(false)
+                              markWholeStreamRead()
+                            }}
+                          />
+                        </>
+                      ) : null}
                       {activeFeed ? (
                         <StreamOptionButton
                           label="Edit feed"
@@ -1319,10 +1427,16 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               </div>
               <button
                 type="button"
-                onClick={markAll}
+                onClick={() => {
+                  if (query.length > 0) {
+                    void store.markLoadedRead()
+                  } else {
+                    markWholeStreamRead()
+                  }
+                }}
                 className="min-h-[44px] shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
               >
-                Read all
+                {query.length > 0 ? 'Mark results as read' : 'Mark all as read'}
               </button>
             </div>
           ) : null}
@@ -1470,16 +1584,32 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                   void store.setFeedback(targetType, targetId, value)
                 }
               />
-              {store.hasMore ? (
-                <div className="mx-auto max-w-[780px] border-t border-border safe-px-stream py-6">
-                  <button
-                    type="button"
-                    onClick={() => void store.loadMore()}
-                    disabled={store.loadingMore}
-                    className="rounded-lg border border-border bg-canvas px-4 py-2 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {store.loadingMore ? 'Loading...' : 'Load more'}
-                  </button>
+              {store.hasMore || store.loadingMore || store.loadMoreError ? (
+                <div
+                  ref={loadMoreSentinelRef}
+                  data-testid="stream-load-more-sentinel"
+                  className="mx-auto flex max-w-[780px] flex-col items-center gap-2 border-t border-border safe-px-stream py-2"
+                >
+                  {store.loadingMore ? (
+                    <span role="status" className="text-[13px] text-muted">
+                      Loading more stories...
+                    </span>
+                  ) : store.loadMoreError ? (
+                    <>
+                      <span className="text-[13px] text-muted">
+                        Couldn't load more stories
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void store.loadMore()}
+                        className="min-h-11 rounded-lg border border-border bg-canvas px-4 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+                      >
+                        Retry
+                      </button>
+                    </>
+                  ) : (
+                    <span aria-hidden="true" className="h-8" />
+                  )}
                 </div>
               ) : null}
             </>

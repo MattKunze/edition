@@ -57,6 +57,7 @@ export interface ReaderStore {
   articles: Record<number, Article>
   loading: boolean
   loadingMore: boolean
+  loadMoreError: string | null
   hasMore: boolean
   error: string | null
   clearError: () => void
@@ -96,6 +97,7 @@ export interface ReaderStore {
     value: -1 | 0 | 1,
   ) => Promise<void>
   markAllRead: () => Promise<void>
+  markLoadedRead: () => Promise<void>
   markTopicRead: (topicId: number) => Promise<void>
   undoMarkAllRead: () => Promise<void>
   canUndoMarkAll: boolean
@@ -262,6 +264,47 @@ function adjustSidebarReadCounts(
   }
 }
 
+function zeroScopeUnread(
+  sidebar: SidebarData | null,
+  scope: StreamScope,
+  scopeId: number | null,
+): SidebarData | null {
+  if (!sidebar) {
+    return sidebar
+  }
+  if (scope === 'all') {
+    return {
+      ...sidebar,
+      all_unread: 0,
+      topics: sidebar.topics.map((topic) => ({ ...topic, unread_count: 0 })),
+      feeds: sidebar.feeds.map((feed) => ({ ...feed, unread_count: 0 })),
+    }
+  }
+  if (scope === 'feed') {
+    const unread =
+      sidebar.feeds.find((feed) => feed.id === scopeId)?.unread_count ?? 0
+    return {
+      ...sidebar,
+      all_unread: clampZero(sidebar.all_unread - unread),
+      feeds: sidebar.feeds.map((feed) =>
+        feed.id === scopeId ? { ...feed, unread_count: 0 } : feed,
+      ),
+    }
+  }
+  if (scope === 'topic') {
+    const unread =
+      sidebar.topics.find((topic) => topic.id === scopeId)?.unread_count ?? 0
+    return {
+      ...sidebar,
+      all_unread: clampZero(sidebar.all_unread - unread),
+      topics: sidebar.topics.map((topic) =>
+        topic.id === scopeId ? { ...topic, unread_count: 0 } : topic,
+      ),
+    }
+  }
+  return sidebar
+}
+
 function isBrowserOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false
 }
@@ -424,6 +467,7 @@ export function useReaderStore(
   const [articles, setArticles] = useState<Record<number, Article>>({})
   const [loading, setLoading] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
   const [hasMore, setHasMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -1019,7 +1063,14 @@ export function useReaderStore(
   const refresh = useCallback(async () => {
     const refreshGen = ++refreshGenRef.current
     const gen = sessionGenRef.current
+    // A new stream refresh abandons any in-flight loadMore and drops any
+    // previous-scope cursor so infinite scroll cannot fetch with a stale token.
+    cursorRef.current = null
+    setHasMore(false)
+    loadingMoreRef.current = false
+    setLoadingMore(false)
     setError(null)
+    setLoadMoreError(null)
     const streamQuery: StreamQuery = {
       scope,
       id: scopeId ?? undefined,
@@ -1147,13 +1198,26 @@ export function useReaderStore(
     }
   }, [])
 
+  useEffect(() => {
+    setLoadMoreError(null)
+  }, [scope, scopeId, sort, filter, query])
+
   const loadMore = useCallback(async () => {
     const cursor = cursorRef.current
     if (scope === 'frontpage' || !cursor || !hasMore || loadingMoreRef.current) {
       return
     }
+    if (isBrowserOffline()) {
+      setIsOffline(true)
+      return
+    }
+    const sessionGen = sessionGenRef.current
+    const refreshGen = refreshGenRef.current
+    const isStale = () =>
+      sessionGen !== sessionGenRef.current || refreshGen !== refreshGenRef.current
     loadingMoreRef.current = true
     setLoadingMore(true)
+    setLoadMoreError(null)
     setError(null)
     try {
       const page = await apiClient.getStream({
@@ -1164,16 +1228,37 @@ export function useReaderStore(
         q: query || undefined,
         cursor,
       })
-      setItems((prev) => [...prev, ...page.items])
+      if (isStale()) {
+        return
+      }
+      const queued = await offlineStore.listMutations()
+      if (isStale()) {
+        return
+      }
+      const incoming = applyQueuedMutationsToItems(page.items, queued)
+      setItems((prev) => {
+        const seen = new Set(prev.map((item) => `${item.kind}:${item.id}`))
+        const unique = incoming.filter(
+          (item) => !seen.has(`${item.kind}:${item.id}`),
+        )
+        return unique.length === 0 ? prev : [...prev, ...unique]
+      })
       cursorRef.current = page.next_cursor ?? null
       setHasMore(page.has_more)
     } catch (err) {
-      setError(describeError(err, 'load more items'))
+      if (isStale()) {
+        return
+      }
+      const message = describeError(err, 'load more items')
+      setLoadMoreError(message)
+      setError(message)
     } finally {
-      loadingMoreRef.current = false
-      setLoadingMore(false)
+      if (!isStale()) {
+        loadingMoreRef.current = false
+        setLoadingMore(false)
+      }
     }
-  }, [scope, scopeId, sort, filter, query, hasMore])
+  }, [scope, scopeId, sort, filter, query, hasMore, offlineStore])
 
   const prefetchArticles = useCallback(async (fromIndex: number, count = 3) => {
     if (isBrowserOffline()) {
@@ -1610,6 +1695,61 @@ export function useReaderStore(
     [captureSnapshot, queueOfflineMutation, restoreSnapshot],
   )
 
+  const restoreMarkSnapshotState = useCallback((snapshot: MarkAllSnapshot) => {
+    const itemFlags = new Map(
+      snapshot.items.map((entry) => [`${entry.kind}:${entry.id}`, entry.is_read]),
+    )
+    const articleFlags = new Map(
+      snapshot.articles.map((entry) => [entry.id, entry.is_read]),
+    )
+    setItems((prev) =>
+      prev.map((item) => {
+        const flag = itemFlags.get(`${item.kind}:${item.id}`)
+        return flag === undefined ? item : withItemRead(item, flag)
+      }),
+    )
+    setArticles((prev) => {
+      let next = prev
+      for (const [id, flag] of articleFlags) {
+        const article = next[id]
+        if (!article || article.is_read === flag) {
+          continue
+        }
+        if (next === prev) {
+          next = { ...prev }
+        }
+        next[id] = { ...article, is_read: flag }
+      }
+      return next
+    })
+    if (snapshot.sidebar) {
+      setSidebar(snapshot.sidebar)
+    }
+  }, [])
+
+  const captureMarkSnapshot = useCallback(
+    (): MarkAllSnapshot => ({
+      items: itemsRef.current.map((item) => ({
+        kind: item.kind,
+        id: item.id,
+        is_read: item.is_read,
+      })),
+      articles: Object.values(articlesRef.current).map((article) => ({
+        id: article.id,
+        is_read: article.is_read,
+      })),
+      sidebar: sidebarRef.current,
+    }),
+    [],
+  )
+
+  const finishUndoMarkAll = useCallback((): void => {
+    markAllSnapshotRef.current = null
+    undoIdsRef.current = []
+    setUndoIds([])
+    setToast(null)
+  }, [])
+
   const undoMarkAllRead = useCallback(async () => {
     const ids = undoIdsRef.current
     const offlineKey = offlineMarkAllKeyRef.current
@@ -1627,110 +1767,132 @@ export function useReaderStore(
         setPendingSyncCount(remaining.length)
         prevPendingRef.current = remaining.length
         if (snapshot) {
-          const itemFlags = new Map(
-            snapshot.items.map((entry) => [
-              `${entry.kind}:${entry.id}`,
-              entry.is_read,
-            ]),
-          )
-          const articleFlags = new Map(
-            snapshot.articles.map((entry) => [entry.id, entry.is_read]),
-          )
-          setItems((prev) =>
-            prev.map((item) => {
-              const flag = itemFlags.get(`${item.kind}:${item.id}`)
-              return flag === undefined ? item : withItemRead(item, flag)
-            }),
-          )
-          setArticles((prev) => {
-            let next = prev
-            for (const [id, flag] of articleFlags) {
-              const article = next[id]
-              if (!article || article.is_read === flag) continue
-              if (next === prev) next = { ...prev }
-              next[id] = { ...article, is_read: flag }
-            }
-            return next
-          })
-          if (snapshot.sidebar) {
-            setSidebar(snapshot.sidebar)
-          }
+          restoreMarkSnapshotState(snapshot)
         }
         offlineMarkAllKeyRef.current = null
-        markAllSnapshotRef.current = null
-        undoIdsRef.current = []
-        setUndoIds([])
-        setToast(null)
+        finishUndoMarkAll()
         return
       }
       offlineMarkAllKeyRef.current = null
     }
 
+    if (isBrowserOffline()) {
+      const pending = await offlineStore.listMutations()
+      const idSet = new Set(ids)
+      const queued = pending.filter(
+        (mutation) =>
+          mutation.kind === 'article_read' &&
+          mutation.isRead &&
+          idSet.has(mutation.articleId),
+      )
+      if (queued.length > 0) {
+        await Promise.all(
+          queued.map((mutation) => offlineStore.removeMutation(mutation.key)),
+        )
+        const remaining = await offlineStore.listMutations()
+        setPendingSyncCount(remaining.length)
+        prevPendingRef.current = remaining.length
+        if (snapshot) {
+          restoreMarkSnapshotState(snapshot)
+        }
+        finishUndoMarkAll()
+        return
+      }
+    }
+
     try {
       await apiClient.setArticlesRead(ids, false)
       if (snapshot) {
-        const itemFlags = new Map(
-          snapshot.items.map((entry) => [
-            `${entry.kind}:${entry.id}`,
-            entry.is_read,
-          ]),
-        )
-        const articleFlags = new Map(
-          snapshot.articles.map((entry) => [entry.id, entry.is_read]),
-        )
-        setItems((prev) =>
-          prev.map((item) => {
-            const flag = itemFlags.get(`${item.kind}:${item.id}`)
-            return flag === undefined ? item : withItemRead(item, flag)
-          }),
-        )
-        setArticles((prev) => {
-          let next = prev
-          for (const [id, flag] of articleFlags) {
-            const article = next[id]
-            if (!article || article.is_read === flag) {
-              continue
-            }
-            if (next === prev) {
-              next = { ...prev }
-            }
-            next[id] = { ...article, is_read: flag }
-          }
-          return next
-        })
+        restoreMarkSnapshotState(snapshot)
       }
-      markAllSnapshotRef.current = null
-      undoIdsRef.current = []
-      setUndoIds([])
-      setToast(null)
+      finishUndoMarkAll()
       await refreshSidebar()
     } catch (err) {
       setError(describeError(err, 'undo mark all as read'))
     }
-  }, [offlineStore, refreshSidebar])
+  }, [finishUndoMarkAll, offlineStore, refreshSidebar, restoreMarkSnapshotState])
 
-  const markAllRead = useCallback(async () => {
+  const markLoadedRead = useCallback(async () => {
     const snapshotSidebar = sidebarRef.current
     const snapshotItems = itemsRef.current
     const snapshotArticles = articlesRef.current
     const wasUnread = snapshotItems.filter((item) => !item.is_read)
-    const markSnapshot: MarkAllSnapshot = {
-      items: snapshotItems.map((item) => ({
-        kind: item.kind,
-        id: item.id,
-        is_read: item.is_read,
-      })),
-      articles: Object.values(snapshotArticles).map((article) => ({
-        id: article.id,
-        is_read: article.is_read,
-      })),
-      sidebar: snapshotSidebar,
+    const loadedArticleIds = [
+      ...new Set(
+        snapshotItems.flatMap((item) =>
+          (item.kind === 'cluster' ? item.articles : [item])
+            .filter((article) => !article.is_read)
+            .map((article) => article.id),
+        ),
+      ),
+    ]
+    if (loadedArticleIds.length === 0) {
+      setToast({ message: 'No loaded unread items' })
+      return
     }
+
+    const markSnapshot = captureMarkSnapshot()
     setError(null)
     let nextSidebar = snapshotSidebar
     for (const item of wasUnread) {
       nextSidebar = adjustSidebarReadCounts(nextSidebar, item, true)
     }
+    setItems(snapshotItems.map((item) => withItemRead(item, true)))
+    setArticles((prev) => applyArticlesRead(prev, loadedArticleIds, true))
+    setSidebar(nextSidebar)
+    offlineMarkAllKeyRef.current = null
+    markAllSnapshotRef.current = markSnapshot
+    undoIdsRef.current = loadedArticleIds
+    setUndoIds(loadedArticleIds)
+    const markedLabel = `Marked ${wasUnread.length} loaded ${wasUnread.length === 1 ? 'item' : 'items'} read`
+
+    if (isBrowserOffline()) {
+      setIsOffline(true)
+      for (const articleId of loadedArticleIds) {
+        await queueOfflineMutation({
+          kind: 'article_read',
+          articleId,
+          isRead: true,
+        })
+      }
+      setToast({ message: `${markedLabel} (will sync when online)`, undo: undoMarkAllRead })
+      return
+    }
+
+    try {
+      await apiClient.setArticlesRead(loadedArticleIds, true)
+      setToast({ message: markedLabel, undo: undoMarkAllRead })
+      await refreshSidebar()
+    } catch (err) {
+      restoreSnapshot({
+        items: snapshotItems,
+        articles: snapshotArticles,
+        sidebar: snapshotSidebar,
+      })
+      markAllSnapshotRef.current = null
+      undoIdsRef.current = []
+      setUndoIds([])
+      setError(describeError(err, 'mark loaded items read'))
+    }
+  }, [
+    captureMarkSnapshot,
+    queueOfflineMutation,
+    refreshSidebar,
+    restoreSnapshot,
+    undoMarkAllRead,
+  ])
+
+  const markAllRead = useCallback(async () => {
+    if (scope === 'saved') {
+      await markLoadedRead()
+      return
+    }
+    const snapshotSidebar = sidebarRef.current
+    const snapshotItems = itemsRef.current
+    const snapshotArticles = articlesRef.current
+    const wasUnread = snapshotItems.filter((item) => !item.is_read)
+    const markSnapshot = captureMarkSnapshot()
+    setError(null)
     setItems(snapshotItems.map((item) => withItemRead(item, true)))
     setArticles((prev) =>
       applyArticlesRead(
@@ -1739,7 +1901,7 @@ export function useReaderStore(
         true,
       ),
     )
-    setSidebar(nextSidebar)
+    setSidebar(zeroScopeUnread(snapshotSidebar, scope, scopeId))
     setUnreadBeforeMarkAll(snapshotSidebar?.all_unread ?? wasUnread.length)
     const beforeTimestamp = new Date().toISOString()
 
@@ -1760,6 +1922,8 @@ export function useReaderStore(
         }
       }
       setIsOffline(true)
+      // Offline replay intentionally keeps beforeTimestamp so articles
+      // published while offline are not wiped out on reconnect.
       const record = await queueOfflineMutation({
         kind: 'mark_all_read',
         scope,
@@ -1773,7 +1937,7 @@ export function useReaderStore(
       setUndoIds(affectedIds)
       const markedCount = wasUnread.length
       setToast({
-        message: `Marked ${markedCount} ${markedCount === 1 ? 'item' : 'items'} read (will sync when online)`,
+        message: `Marked ${markedCount} ${markedCount === 1 ? 'article' : 'articles'} read (will sync when online)`,
         undo: undoMarkAllRead,
       })
       return
@@ -1784,19 +1948,28 @@ export function useReaderStore(
         scope,
         id: scopeId,
         before_timestamp: beforeTimestamp,
+        all: true,
       })
       const affected = Array.isArray(result.affected_article_ids)
         ? result.affected_article_ids
         : []
       offlineMarkAllKeyRef.current = null
-      markAllSnapshotRef.current = markSnapshot
-      undoIdsRef.current = affected
-      setUndoIds(affected)
-      const markedCount = wasUnread.length
-      setToast({
-        message: `Marked ${markedCount} ${markedCount === 1 ? 'item' : 'items'} read`,
-        undo: undoMarkAllRead,
-      })
+      if (affected.length === 0) {
+        markAllSnapshotRef.current = null
+        undoIdsRef.current = []
+        setUndoIds([])
+        setToast({ message: 'No unread articles to mark read' })
+      } else {
+        markAllSnapshotRef.current = markSnapshot
+        undoIdsRef.current = affected
+        setUndoIds(affected)
+        setToast({
+          message: `Marked ${affected.length} ${
+            affected.length === 1 ? 'article' : 'articles'
+          } read`,
+          undo: undoMarkAllRead,
+        })
+      }
       await refreshSidebar()
     } catch (err) {
       restoreSnapshot({
@@ -1809,7 +1982,9 @@ export function useReaderStore(
   }, [
     scope,
     scopeId,
+    captureMarkSnapshot,
     queueOfflineMutation,
+    markLoadedRead,
     refreshSidebar,
     restoreSnapshot,
     undoMarkAllRead,
@@ -1910,6 +2085,7 @@ export function useReaderStore(
     articles,
     loading,
     loadingMore,
+    loadMoreError,
     hasMore,
     error,
     clearError,
@@ -1938,6 +2114,7 @@ export function useReaderStore(
     toggleSave,
     setFeedback,
     markAllRead,
+    markLoadedRead,
     markTopicRead,
     undoMarkAllRead,
     canUndoMarkAll: undoIds.length > 0,

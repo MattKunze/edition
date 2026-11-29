@@ -44,6 +44,50 @@ function installFetch(routes: Routes) {
   return mock
 }
 
+class MockIntersectionObserver {
+  static instances: MockIntersectionObserver[] = []
+
+  readonly callback: IntersectionObserverCallback
+  readonly options?: IntersectionObserverInit
+  readonly targets: Element[] = []
+  readonly disconnect = vi.fn()
+  readonly unobserve = vi.fn()
+  readonly takeRecords = vi.fn(() => [])
+
+  constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+    this.callback = callback
+    this.options = options
+    MockIntersectionObserver.instances.push(this)
+  }
+
+  observe = (target: Element): void => {
+    this.targets.push(target)
+  }
+
+  trigger(isIntersecting = true): void {
+    const target = this.targets[0]
+    if (!target) {
+      return
+    }
+    this.callback(
+      [{ isIntersecting, target } as IntersectionObserverEntry],
+      this as unknown as IntersectionObserver,
+    )
+  }
+}
+
+function installIntersectionObserver(): void {
+  MockIntersectionObserver.instances = []
+  vi.stubGlobal('IntersectionObserver', MockIntersectionObserver)
+}
+
+function sentinelObserver(): MockIntersectionObserver | undefined {
+  const sentinel = screen.getByTestId('stream-load-more-sentinel')
+  return MockIntersectionObserver.instances.find((observer) =>
+    observer.targets.includes(sentinel),
+  )
+}
+
 async function flushAsyncWork(): Promise<void> {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -310,6 +354,10 @@ function readerRoutes(overrides: Routes = {}): Routes {
     'POST /api/articles/3/save': saveRoute(3),
     'POST /api/articles/4/save': saveRoute(4),
     'POST /api/stream/mark-all-read': () => jsonResponse({ affected_article_ids: [] }),
+    'POST /api/articles/read-bulk': ({ init }) => {
+      const body = JSON.parse(String(init?.body)) as { article_ids: number[] }
+      return jsonResponse({ affected_article_ids: body.article_ids })
+    },
     ...overrides,
   }
 }
@@ -1039,6 +1087,32 @@ describe('App', () => {
     expect(screen.getByRole('button', { name: 'Close sidebar' })).toBeInTheDocument()
   })
 
+  it('TestMobileSearchBarLabelsMarkResultsWhenQueryIsActive', async () => {
+    await renderLoadedApp()
+
+    fireEvent.click(
+      within(screen.getByTestId('mobile-header-row')).getByTestId(
+        'mobile-header-search',
+      ),
+    )
+    const searchBar = await screen.findByTestId('mobile-search-bar')
+    expect(
+      within(searchBar).getByRole('button', { name: 'Mark all as read' }),
+    ).toBeInTheDocument()
+
+    fireEvent.change(within(searchBar).getByLabelText('Search stories'), {
+      target: { value: 'nixie' },
+    })
+
+    await waitFor(() =>
+      expect(
+        within(screen.getByTestId('mobile-search-bar')).getByRole('button', {
+          name: 'Mark results as read',
+        }),
+      ).toBeInTheDocument(),
+    )
+  })
+
   it('TestFourEdgeSafeAreaLayoutClassesAreWiredAcrossMobileSurfaces', async () => {
     await renderFrontPageApp()
 
@@ -1075,6 +1149,7 @@ describe('App', () => {
     expect(optionsButton).toHaveAttribute('aria-expanded', 'true')
     const popover = screen.getByTestId('mobile-stream-options-popover')
     expect(popover).toHaveClass('edition-glass-popover')
+    expect(popover).toHaveClass('w-64', 'max-w-[calc(100vw-2rem)]')
     expect(
       within(popover).getByRole('button', { name: 'Ranked' }),
     ).toHaveAttribute('aria-pressed', 'true')
@@ -1082,8 +1157,14 @@ describe('App', () => {
       within(popover).getByRole('button', { name: 'Chronological' }),
     ).toHaveAttribute('aria-pressed', 'false')
     expect(
-      within(popover).getByRole('button', { name: 'Read all' }),
+      within(popover).getByRole('button', { name: 'Mark loaded as read (3)' }),
     ).toBeInTheDocument()
+    expect(
+      within(popover).getByRole('button', { name: 'Mark all stories as read (5)' }),
+    ).toBeInTheDocument()
+    expect(
+      within(popover).queryByRole('button', { name: 'Read all' }),
+    ).not.toBeInTheDocument()
 
     fireEvent.click(
       within(popover).getByRole('button', { name: 'Chronological' }),
@@ -1105,7 +1186,7 @@ describe('App', () => {
     fireEvent.click(
       within(screen.getByTestId('mobile-stream-options-popover')).getByRole(
         'button',
-        { name: 'Read all' },
+        { name: 'Mark all stories as read (5)' },
       ),
     )
     await waitFor(() =>
@@ -1118,6 +1199,151 @@ describe('App', () => {
     expect(
       screen.queryByTestId('mobile-stream-options-popover'),
     ).not.toBeInTheDocument()
+  })
+
+  it('TestInfiniteScrollSentinelLoadsNextPageAndDeduplicatesOverlappingItems', async () => {
+    installIntersectionObserver()
+    const secondPageStory: StreamItem = {
+      ...clone(standaloneItem),
+      id: 31,
+      headline: 'Second Page Story',
+      url: 'https://example.com/articles/31',
+    }
+    const fetchMock = await renderLoadedApp(
+      readerRoutes({
+        'GET /api/stream': ({ url }) =>
+          jsonResponse(
+            url.searchParams.get('cursor') === 'cursor-1'
+              ? {
+                  items: [clone(standaloneItem), clone(clusterItem), secondPageStory],
+                  has_more: false,
+                }
+              : {
+                  items: clone(streamPageFixture.items),
+                  next_cursor: 'cursor-1',
+                  has_more: true,
+                },
+          ),
+      }),
+    )
+
+    expect(
+      screen.queryByRole('button', { name: 'Load more' }),
+    ).not.toBeInTheDocument()
+    expect(screen.getByTestId('stream-load-more-sentinel')).toBeInTheDocument()
+    await waitFor(() => expect(sentinelObserver()).toBeDefined())
+    expect(sentinelObserver()?.options).toEqual({ rootMargin: '600px 0px' })
+
+    act(() => {
+      sentinelObserver()!.trigger(true)
+    })
+
+    await waitFor(() =>
+      expect(
+        streamCalls(fetchMock).some(([input]) =>
+          String(input).includes('cursor=cursor-1'),
+        ),
+      ).toBe(true),
+    )
+    expect(await screen.findByText('Second Page Story')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getAllByText('Standalone Lead Story')).toHaveLength(1),
+    )
+    expect(screen.getAllByText('Cluster Fixture Headline')).toHaveLength(1)
+  })
+
+  it('TestMobileStreamOptionsOffersWholeFeedAndTopicMarkAllAsRead', async () => {
+    await renderLoadedApp()
+    const sidebar = screen.getByTestId('sidebar')
+    const optionsButton = within(
+      screen.getByTestId('mobile-header-row'),
+    ).getByTestId('mobile-stream-options')
+
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Feeds' }))
+    fireEvent.click(within(sidebar).getByTestId('feed-row-1'))
+    await waitFor(() =>
+      expect(within(sidebar).getByTestId('feed-row-1')).toHaveAttribute(
+        'aria-current',
+        'page',
+      ),
+    )
+    fireEvent.click(optionsButton)
+    expect(
+      await screen.findByRole('button', { name: 'Mark whole feed as read (3)' }),
+    ).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape' })
+
+    const topicRow = within(sidebar)
+      .getAllByTestId('topic-row')
+      .find((row) => row.getAttribute('data-topic-id') === '7')
+    expect(topicRow).toBeDefined()
+    fireEvent.click(within(topicRow!).getByRole('button', { name: /^Nixie/ }))
+    await waitFor(() =>
+      expect(within(topicRow!).getByRole('button', { name: /^Nixie/ })).toHaveAttribute(
+        'aria-current',
+        'page',
+      ),
+    )
+    fireEvent.click(optionsButton)
+    expect(
+      await screen.findByRole('button', { name: 'Mark whole topic as read (3)' }),
+    ).toBeInTheDocument()
+  })
+
+  it('TestDesktopMarkAllReadMenuMarksLoadedItemsOrWholeStream', async () => {
+    const fetchMock = await renderLoadedApp()
+    const button = screen.getByTestId('desktop-mark-all-read')
+    expect(button).toHaveTextContent('Mark all as read')
+    expect(button).toHaveAttribute('aria-haspopup', 'menu')
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+
+    fireEvent.click(button)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    const menu = screen.getByRole('menu')
+    expect(menu).toHaveClass('w-64')
+    expect(
+      within(menu).getByRole('menuitem', { name: 'Mark loaded as read (3)' }),
+    ).toBeInTheDocument()
+    expect(
+      within(menu).getByRole('menuitem', {
+        name: 'Mark all stories as read (5)',
+      }),
+    ).toBeInTheDocument()
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+
+    fireEvent.click(button)
+    fireEvent.pointerDown(document.body)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+
+    fireEvent.click(button)
+    fireEvent.click(
+      within(screen.getByRole('menu')).getByRole('menuitem', {
+        name: 'Mark loaded as read (3)',
+      }),
+    )
+    await waitFor(() =>
+      expect(postBodies(fetchMock, '/api/articles/read-bulk')[0]).toEqual({
+        article_ids: [1, 2, 3, 4],
+        is_read: true,
+      }),
+    )
+    expect(
+      await screen.findByText('Marked 3 loaded items read'),
+    ).toBeInTheDocument()
+
+    fireEvent.click(button)
+    fireEvent.click(
+      within(screen.getByRole('menu')).getByRole('menuitem', {
+        name: 'Mark all stories as read (5)',
+      }),
+    )
+    await waitFor(() =>
+      expect(
+        postBodies(fetchMock, '/api/stream/mark-all-read')[0],
+      ).toMatchObject({ scope: 'all', all: true }),
+    )
   })
 
   it('TestMobileStreamOptionsClosesOnEscapeOutsideClickAndScopeChange', async () => {

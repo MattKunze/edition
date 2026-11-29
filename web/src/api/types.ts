@@ -222,6 +222,13 @@ export interface MarkAllReadResponse {
   affected_article_ids: number[]
 }
 
+export interface MarkAllReadRequest {
+  scope: StreamScope
+  id?: number | null
+  before_timestamp: string
+  all?: boolean
+}
+
 export interface FeedbackResponse {
   target_type: 'article' | 'cluster' | 'topic'
   target_id: number

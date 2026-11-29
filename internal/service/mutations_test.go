@@ -378,6 +378,168 @@ func TestMarkStreamReadAllAndFeedScopes(t *testing.T) {
 	}
 }
 
+func TestMarkStreamReadAllMarksFutureDatedUnreadArticles(t *testing.T) {
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	t.Run("feed", func(t *testing.T) {
+		d := db.NewTestDB(t)
+		svc := service.NewMutationService(d, nil)
+
+		feedID := insertFeed(t, ctx, d, "https://mark-all-feed.example/feed")
+		otherFeedID := insertFeed(t, ctx, d, "https://mark-all-feed-other.example/feed")
+		now := time.Now().UTC()
+		pastID := insertArticle(t, ctx, d, feedID,
+			articleSeed{guid: "mark-all-feed-past", publishedAt: now.Add(-time.Hour), isRead: false})
+		futureID := insertArticle(t, ctx, d, feedID,
+			articleSeed{guid: "mark-all-feed-future", publishedAt: now.Add(time.Hour), isRead: false})
+		readID := insertArticle(t, ctx, d, feedID,
+			articleSeed{guid: "mark-all-feed-read", publishedAt: now.Add(-time.Hour), isRead: true})
+		otherFutureID := insertArticle(t, ctx, d, otherFeedID,
+			articleSeed{guid: "mark-all-other-future", publishedAt: now.Add(time.Hour), isRead: false})
+
+		got, err := svc.MarkStreamReadAll(ctx, "feed", feedID)
+		if err != nil {
+			t.Fatalf("MarkStreamReadAll(feed): %v", err)
+		}
+		want := []int64{pastID, futureID}
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("MarkStreamReadAll(feed) ids = %v, want %v", got, want)
+		}
+		if slices.Contains(got, readID) {
+			t.Errorf("MarkStreamReadAll(feed) ids include already-read article %d", readID)
+		}
+		for _, id := range want {
+			state := loadArticleState(t, ctx, d, id)
+			if !state.isRead {
+				t.Errorf("article %d is_read = false after MarkStreamReadAll(feed), want true", id)
+			}
+			if state.readAt == nil {
+				t.Errorf("article %d read_at = NULL after MarkStreamReadAll(feed), want a timestamp", id)
+			}
+		}
+		if state := loadArticleState(t, ctx, d, readID); !state.isRead {
+			t.Error("MarkStreamReadAll(feed) changed an already-read article")
+		}
+		if state := loadArticleState(t, ctx, d, otherFutureID); state.isRead {
+			t.Error("MarkStreamReadAll(feed) marked an article in another feed")
+		}
+	})
+
+	t.Run("topic", func(t *testing.T) {
+		d := db.NewTestDB(t)
+		svc := service.NewMutationService(d, nil)
+
+		feedID := insertFeed(t, ctx, d, "https://mark-all-topic.example/feed")
+		topicID := insertTopic(t, ctx, d, "mark-all-topic")
+		now := time.Now().UTC()
+		directID := insertArticle(t, ctx, d, feedID,
+			articleSeed{guid: "mark-all-topic-direct", publishedAt: now.Add(-time.Hour), isRead: false})
+		taggedFutureID := insertArticle(t, ctx, d, feedID,
+			articleSeed{guid: "mark-all-topic-tagged-future", publishedAt: now.Add(time.Hour), isRead: false})
+		untaggedFutureID := insertArticle(t, ctx, d, feedID,
+			articleSeed{guid: "mark-all-topic-untagged-future", publishedAt: now.Add(2 * time.Hour), isRead: false})
+		unrelatedFutureID := insertArticle(t, ctx, d, feedID,
+			articleSeed{guid: "mark-all-topic-unrelated-future", publishedAt: now.Add(time.Hour), isRead: false})
+		readID := insertArticle(t, ctx, d, feedID,
+			articleSeed{guid: "mark-all-topic-read", publishedAt: now.Add(-time.Hour), isRead: true})
+		for _, id := range []int64{directID, taggedFutureID, readID} {
+			assignTopic(t, ctx, d, id, topicID)
+		}
+		insertCluster(t, ctx, d, []int64{taggedFutureID, untaggedFutureID})
+		insertCluster(t, ctx, d, []int64{unrelatedFutureID})
+
+		got, err := svc.MarkStreamReadAll(ctx, "topic", topicID)
+		if err != nil {
+			t.Fatalf("MarkStreamReadAll(topic): %v", err)
+		}
+		want := []int64{directID, taggedFutureID, untaggedFutureID}
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("MarkStreamReadAll(topic) ids = %v, want %v", got, want)
+		}
+		if slices.Contains(got, readID) {
+			t.Errorf("MarkStreamReadAll(topic) ids include already-read article %d", readID)
+		}
+		for _, id := range want {
+			if state := loadArticleState(t, ctx, d, id); !state.isRead {
+				t.Errorf("article %d is_read = false after MarkStreamReadAll(topic), want true", id)
+			}
+		}
+		if state := loadArticleState(t, ctx, d, readID); !state.isRead {
+			t.Error("MarkStreamReadAll(topic) changed an already-read article")
+		}
+		if state := loadArticleState(t, ctx, d, unrelatedFutureID); state.isRead {
+			t.Error("MarkStreamReadAll(topic) marked an article outside the topic")
+		}
+	})
+
+	t.Run("all", func(t *testing.T) {
+		d := db.NewTestDB(t)
+		svc := service.NewMutationService(d, nil)
+
+		feedA := insertFeed(t, ctx, d, "https://mark-all-scope-a.example/feed")
+		feedB := insertFeed(t, ctx, d, "https://mark-all-scope-b.example/feed")
+		now := time.Now().UTC()
+		aPastID := insertArticle(t, ctx, d, feedA,
+			articleSeed{guid: "mark-all-scope-a-past", publishedAt: now.Add(-time.Hour), isRead: false})
+		aFutureID := insertArticle(t, ctx, d, feedA,
+			articleSeed{guid: "mark-all-scope-a-future", publishedAt: now.Add(time.Hour), isRead: false})
+		bPastID := insertArticle(t, ctx, d, feedB,
+			articleSeed{guid: "mark-all-scope-b-past", publishedAt: now.Add(-2 * time.Hour), isRead: false})
+		bFutureID := insertArticle(t, ctx, d, feedB,
+			articleSeed{guid: "mark-all-scope-b-future", publishedAt: now.Add(2 * time.Hour), isRead: false})
+		readID := insertArticle(t, ctx, d, feedA,
+			articleSeed{guid: "mark-all-scope-read", publishedAt: now.Add(-time.Hour), isRead: true})
+
+		got, err := svc.MarkStreamReadAll(ctx, "all", 0)
+		if err != nil {
+			t.Fatalf("MarkStreamReadAll(all): %v", err)
+		}
+		want := []int64{aPastID, aFutureID, bPastID, bFutureID}
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Fatalf("MarkStreamReadAll(all) ids = %v, want %v", got, want)
+		}
+		if slices.Contains(got, readID) {
+			t.Errorf("MarkStreamReadAll(all) ids include already-read article %d", readID)
+		}
+		for _, id := range want {
+			if state := loadArticleState(t, ctx, d, id); !state.isRead {
+				t.Errorf("article %d is_read = false after MarkStreamReadAll(all), want true", id)
+			}
+		}
+		if state := loadArticleState(t, ctx, d, readID); !state.isRead {
+			t.Error("MarkStreamReadAll(all) changed an already-read article")
+		}
+	})
+
+	t.Run("invalid input", func(t *testing.T) {
+		d := db.NewTestDB(t)
+		svc := service.NewMutationService(d, nil)
+
+		invalidScopes := []struct {
+			name    string
+			scope   string
+			scopeID int64
+		}{
+			{name: "saved is not markable", scope: "saved", scopeID: 1},
+			{name: "unknown scope", scope: "bogus", scopeID: 1},
+			{name: "topic without a scope id", scope: "topic", scopeID: 0},
+			{name: "feed without a scope id", scope: "feed", scopeID: 0},
+			{name: "feed with a negative scope id", scope: "feed", scopeID: -3},
+		}
+		for _, tc := range invalidScopes {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := svc.MarkStreamReadAll(ctx, tc.scope, tc.scopeID); !errors.Is(err, service.ErrInvalidInput) {
+					t.Fatalf("MarkStreamReadAll(%q, %d) error = %v, want ErrInvalidInput", tc.scope, tc.scopeID, err)
+				}
+			})
+		}
+	})
+}
+
 type recordingRanker struct {
 	store        *db.DB
 	dimArticleID int64

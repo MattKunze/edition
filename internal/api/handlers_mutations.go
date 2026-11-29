@@ -59,29 +59,38 @@ func (h *handlers) clusterRead(w http.ResponseWriter, r *http.Request) {
 	}{ClusterID: id, IsRead: *body.IsRead, AffectedArticleIDs: affected})
 }
 
-// markAllRead marks a whole stream read at a timestamp and returns the
-// article ids the UI can pass back to read-bulk to undo the action.
+// markAllRead marks a whole stream read and returns the article ids the UI can
+// pass back to read-bulk to undo the action. all=true ignores before_timestamp
+// and includes future-dated articles; otherwise the timestamp cutoff applies.
 func (h *handlers) markAllRead(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Scope           string `json:"scope"`
 		ID              int64  `json:"id"`
+		All             bool   `json:"all"`
 		BeforeTimestamp string `json:"before_timestamp"`
 	}
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
 
-	var before time.Time
-	if body.BeforeTimestamp != "" {
-		parsed, err := time.Parse(time.RFC3339, body.BeforeTimestamp)
-		if err != nil {
-			WriteError(w, http.StatusBadRequest, "invalid before_timestamp")
-			return
+	var (
+		affected []int64
+		err      error
+	)
+	if body.All {
+		affected, err = h.mutations.MarkStreamReadAll(r.Context(), body.Scope, body.ID)
+	} else {
+		var before time.Time
+		if body.BeforeTimestamp != "" {
+			parsed, parseErr := time.Parse(time.RFC3339, body.BeforeTimestamp)
+			if parseErr != nil {
+				WriteError(w, http.StatusBadRequest, "invalid before_timestamp")
+				return
+			}
+			before = parsed
 		}
-		before = parsed
+		affected, err = h.mutations.MarkStreamRead(r.Context(), body.Scope, body.ID, before)
 	}
-
-	affected, err := h.mutations.MarkStreamRead(r.Context(), body.Scope, body.ID, before)
 	if err != nil {
 		writeServiceError(w, err)
 		return
