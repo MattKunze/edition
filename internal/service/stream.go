@@ -23,12 +23,20 @@ import (
 // individual articles. A story cluster is one triage unit: it appears once in
 // a stream and contributes at most one unread count per topic.
 type StreamService struct {
-	pool *pgxpool.Pool
+	pool     *pgxpool.Pool
+	editions *EditionService
 }
 
 // NewStreamService returns a StreamService backed by pool.
 func NewStreamService(pool *pgxpool.Pool) *StreamService {
 	return &StreamService{pool: pool}
+}
+
+// WithEditions makes GetSync carry the latest dated edition. A nil service
+// leaves LatestEdition out of every snapshot.
+func (s *StreamService) WithEditions(editions *EditionService) *StreamService {
+	s.editions = editions
+	return s
 }
 
 const sidebarAllUnreadSQL = `

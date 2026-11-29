@@ -14,7 +14,8 @@ func TestStreamServiceGetSyncFullAndIncrementalDelta(t *testing.T) {
 	defer cancel()
 
 	pool := db.NewTestPool(t)
-	streamSvc := service.NewStreamService(pool)
+	streamSvc := service.NewStreamService(pool).
+		WithEditions(service.NewEditionService(pool, nil, false))
 
 	feedID := queryID(t, ctx, pool,
 		`INSERT INTO feeds (url, title) VALUES ('https://sync.example/rss', 'Sync Feed') RETURNING id`)
@@ -57,6 +58,16 @@ func TestStreamServiceGetSyncFullAndIncrementalDelta(t *testing.T) {
 		VALUES ($1, 'g3', 'https://sync.example/3', 'Standalone Post', '<p>Standalone short</p>', 'Standalone short', $2, $2, $2)
 		RETURNING id`, feedID, now.Add(-30*time.Minute))
 
+	// A dated edition exists before the full sync, so the full snapshot must
+	// carry it.
+	fullEdition := queryID(t, ctx, pool, `
+		INSERT INTO editions (
+			cadence, title, period_start, period_end,
+			summary_md, summary_html, source_article_count, created_at
+		) VALUES ('edition', 'Full Sync Edition', $1, $2,
+			'Full sync summary.', '<p>Full sync summary.</p>', 1, $3)
+		RETURNING id`, now.Add(-26*time.Hour), now.Add(-20*time.Hour), now.Add(-time.Minute))
+
 	// Initial full sync.
 	full, err := streamSvc.GetSync(ctx, nil, 100)
 	if err != nil {
@@ -79,6 +90,9 @@ func TestStreamServiceGetSyncFullAndIncrementalDelta(t *testing.T) {
 	}
 	if full.Clusters[0].ImageURL != "https://sync.example/hero.jpg" {
 		t.Fatalf("cluster ImageURL = %q, want hero.jpg", full.Clusters[0].ImageURL)
+	}
+	if full.LatestEdition == nil || full.LatestEdition.ID != fullEdition {
+		t.Fatalf("full sync LatestEdition = %+v, want edition %d", full.LatestEdition, fullEdition)
 	}
 
 	gotIDs := make(map[int64]bool, len(full.Articles))
@@ -115,6 +129,25 @@ func TestStreamServiceGetSyncFullAndIncrementalDelta(t *testing.T) {
 	}
 	if len(deltaEmpty.ActiveClusterIDs) != 1 || deltaEmpty.ActiveClusterIDs[0] != clusterID {
 		t.Fatalf("ActiveClusterIDs = %v, want [%d]", deltaEmpty.ActiveClusterIDs, clusterID)
+	}
+	if deltaEmpty.LatestEdition != nil {
+		t.Fatalf("unchanged delta LatestEdition = %+v, want nil", deltaEmpty.LatestEdition)
+	}
+
+	// A new edition created after the delta cursor must ride the next delta.
+	deltaEdition := queryID(t, ctx, pool, `
+		INSERT INTO editions (
+			cadence, title, period_start, period_end,
+			summary_md, summary_html, source_article_count
+		) VALUES ('edition', 'Delta Edition', $1, $2,
+			'Delta summary.', '<p>Delta summary.</p>', 1)
+		RETURNING id`, now.Add(-12*time.Hour), now.Add(-6*time.Hour))
+	deltaWithEdition, err := streamSvc.GetSync(ctx, &deltaEmpty.ServerTime, 100)
+	if err != nil {
+		t.Fatalf("GetSync delta with new edition: %v", err)
+	}
+	if deltaWithEdition.LatestEdition == nil || deltaWithEdition.LatestEdition.ID != deltaEdition {
+		t.Fatalf("delta LatestEdition = %+v, want edition %d", deltaWithEdition.LatestEdition, deltaEdition)
 	}
 
 	// Mutate one article (mark standalone read) and verify delta returns ONLY that article.

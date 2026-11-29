@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +33,27 @@ const (
 	queueWorkers = 4
 	// topicDiscoveryInterval is how often the server rediscovers topics.
 	topicDiscoveryInterval = 24 * time.Hour
+	// editionSchedulerInterval is how often the server checks for fresh
+	// edition material.
+	editionSchedulerInterval = 6 * time.Hour
+	// editionDedupeWindow buckets scheduled edition generation jobs.
+	editionDedupeWindow = 6 * time.Hour
+	// embedBackfillBatchSize is how many archive articles one backfill pass
+	// embeds.
+	embedBackfillBatchSize = 64
+	// embedBackfillJobYield is how long backfill waits while live pipeline
+	// jobs are pending or running.
+	embedBackfillJobYield = 5 * time.Second
+	// embedBackfillBatchPause spaces archive batches so live embedding keeps
+	// priority on LunaRoute.
+	embedBackfillBatchPause = 500 * time.Millisecond
+	// embedBackfillIdleInterval is how long backfill sleeps once every article
+	// has an embedding.
+	embedBackfillIdleInterval = 30 * time.Minute
+	// embedBackfillInitialBackoff is the first retry delay after an error.
+	embedBackfillInitialBackoff = 5 * time.Second
+	// embedBackfillMaxBackoff caps error retry delays.
+	embedBackfillMaxBackoff = 5 * time.Minute
 	// initialTopicDiscoveryArticles is the minimum number of embedded articles
 	// before startup topic discovery runs.
 	initialTopicDiscoveryArticles = 20
@@ -45,25 +67,28 @@ const (
 
 // App holds every wired subsystem of an Edition server.
 type App struct {
-	Cfg        config.Config
-	Pool       *pgxpool.Pool
-	Queue      *jobs.Queue
-	Poller     *feeds.Poller
-	Hydrator   *feeds.Hydrator
-	Discoverer *feeds.Discoverer
-	OPML       *feeds.OPMLService
-	LunaRoute  *lunaroute.Client
-	Embedder   *clustering.ArticleEmbedder
-	Clusterer  *clustering.StoryClusterer
-	Overviewer *clustering.OverviewGenerator
-	Topics     *clustering.TopicManager
-	Ranker     *ranking.Ranker
-	Stream       *service.StreamService
-	Mutations    *service.MutationService
-	Feeds        *service.FeedService
-	TopicService *service.TopicService
-	Auth         *api.AuthManager
-	Handler    http.Handler
+	Cfg              config.Config
+	Pool             *pgxpool.Pool
+	Queue            *jobs.Queue
+	Poller           *feeds.Poller
+	Hydrator         *feeds.Hydrator
+	Discoverer       *feeds.Discoverer
+	OPML             *feeds.OPMLService
+	LunaRoute        *lunaroute.Client
+	Embedder         *clustering.ArticleEmbedder
+	Clusterer        *clustering.StoryClusterer
+	Overviewer       *clustering.OverviewGenerator
+	Topics           *clustering.TopicManager
+	EditionGenerator *clustering.EditionGenerator
+	Ranker           *ranking.Ranker
+	Stream           *service.StreamService
+	Mutations        *service.MutationService
+	Feeds            *service.FeedService
+	TopicService     *service.TopicService
+	Editions         *service.EditionService
+	Coverage         *service.CoverageService
+	Auth             *api.AuthManager
+	Handler          http.Handler
 
 	ownsPool bool
 	aiReady  bool
@@ -175,6 +200,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		return clean
 	}
 	overviewer := clustering.NewOverviewGenerator(pool, llm, cfg.LLMModel, sanitizeHTML)
+	editionGenerator := clustering.NewEditionGenerator(pool, llm, cfg.LLMModel, cfg.Timezone, sanitizeHTML)
 	topics := clustering.NewTopicManager(pool, decider, llm, clustering.TopicConfig{
 		EmbedModel:      cfg.EmbedModel,
 		DeciderModel:    cfg.DeciderModel,
@@ -184,9 +210,21 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 	ranker := ranking.NewRanker(pool, cfg.EmbedModel, cfg.DimThreshold)
 
 	aiReady := cfg.LunaRouteAPIKey != "" || (o.embedder != nil && o.decider != nil && o.llm != nil)
-	stream := service.NewStreamService(pool)
+	// Coverage only talks to the embedding and decider models when AI is
+	// configured; otherwise interactive lookups fall back to stored vectors.
+	var coverageEmbedder model.Embedder
+	var coverageDecider model.Decider
+	if aiReady {
+		coverageEmbedder = embedder
+		coverageDecider = decider
+	}
+	editionService := service.NewEditionService(pool, queue, aiReady)
+	coverageService := service.NewCoverageService(pool, coverageEmbedder, coverageDecider,
+		cfg.EmbedModel, cfg.DeciderModel)
+	stream := service.NewStreamService(pool).WithEditions(editionService)
 	mutations := service.NewMutationService(pool, ranker)
-	feedService := service.NewFeedService(pool, discoverer, poller, opml)
+	feedService := service.NewFeedService(pool, discoverer, poller, opml).
+		WithEmbedModel(cfg.EmbedModel)
 	topicService := service.NewTopicService(pool, queue)
 	if aiReady {
 		topicService = topicService.WithPreviewer(topics)
@@ -214,31 +252,36 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Mutations: mutations,
 		Feeds:     feedService,
 		Topics:    topicService,
+		Editions:  editionService,
+		Coverage:  coverageService,
 		SPAFS:     spaFS,
 	})
 
 	application := &App{
-		Cfg:          cfg,
-		Pool:         pool,
-		Queue:        queue,
-		Poller:       poller,
-		Hydrator:     hydrator,
-		Discoverer:   discoverer,
-		OPML:         opml,
-		LunaRoute:    lunarouteClient,
-		Embedder:     articleEmbedder,
-		Clusterer:    clusterer,
-		Overviewer:   overviewer,
-		Topics:       topics,
-		Ranker:       ranker,
-		Stream:       stream,
-		Mutations:    mutations,
-		Feeds:        feedService,
-		TopicService: topicService,
-		Auth:         auth,
-		Handler:      handler,
-		ownsPool:     ownsPool,
-		aiReady:      aiReady,
+		Cfg:              cfg,
+		Pool:             pool,
+		Queue:            queue,
+		Poller:           poller,
+		Hydrator:         hydrator,
+		Discoverer:       discoverer,
+		OPML:             opml,
+		LunaRoute:        lunarouteClient,
+		Embedder:         articleEmbedder,
+		Clusterer:        clusterer,
+		Overviewer:       overviewer,
+		Topics:           topics,
+		EditionGenerator: editionGenerator,
+		Ranker:           ranker,
+		Stream:           stream,
+		Mutations:        mutations,
+		Feeds:            feedService,
+		TopicService:     topicService,
+		Editions:         editionService,
+		Coverage:         coverageService,
+		Auth:             auth,
+		Handler:          handler,
+		ownsPool:         ownsPool,
+		aiReady:          aiReady,
 	}
 	application.registerHandlers()
 
@@ -379,6 +422,31 @@ func (a *App) registerHandlers() {
 		}
 		return nil
 	})
+
+	a.registerAIHandler(jobs.KindEditionGenerate, func(ctx context.Context, _ []byte) error {
+		edition, err := a.EditionGenerator.GenerateEdition(ctx, time.Now().UTC())
+		if err != nil {
+			if editionEmptyContent(err) {
+				slog.Info("edition generation skipped: no fresh stories", "reason", err)
+				return nil
+			}
+			return fmt.Errorf("generate edition: %w", err)
+		}
+		slog.Info("edition generated", "edition_id", edition.ID, "title", edition.Title)
+		return nil
+	})
+}
+
+// editionEmptyContent reports the generator's benign empty-input errors. The
+// generator reports "nothing to publish" as a plain error (there is no
+// sentinel), and retrying those five times would only dead-letter the job.
+func editionEmptyContent(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := err.Error()
+	return strings.Contains(message, "no active non-dimmed topics") ||
+		strings.Contains(message, "no stories for active topics")
 }
 
 // registerAIHandler installs an AI-backed handler that no-ops when the app has
@@ -408,8 +476,9 @@ func decodeJobPayload(payload []byte, dst any) error {
 	return nil
 }
 
-// RunServer starts the feed poller, job workers, periodic topic discovery when
-// AI is configured, and the HTTP server. It returns when ctx is canceled or
+// RunServer starts the feed poller, job workers, and, when AI is configured,
+// periodic topic discovery, the edition scheduler, and the low-priority
+// embedding backfill, plus the HTTP server. It returns when ctx is canceled or
 // the server stops with an error, after a graceful shutdown.
 func (a *App) RunServer(ctx context.Context) error {
 	if a.ownsPool {
@@ -447,6 +516,20 @@ func (a *App) RunServer(ctx context.Context) error {
 			defer wg.Done()
 			a.runTopicDiscovery(ctx)
 		}()
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.runEditionScheduler(ctx)
+		}()
+
+		if a.Cfg.EmbedBackfill {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				a.runEmbedBackfill(ctx)
+			}()
+		}
 	}
 
 	server := &http.Server{
@@ -532,4 +615,156 @@ func (a *App) enqueueTopicDiscovery(ctx context.Context, dedupeKey string) error
 	}
 	return a.Queue.Enqueue(ctx, jobs.KindTopicDiscover, dedupeKey,
 		topicDiscoverPayload{LookbackDays: lookbackDays})
+}
+
+// runEditionScheduler enqueues the first edition at startup when the archive
+// has material, then checks every six hours for articles newer than the latest
+// edition.
+func (a *App) runEditionScheduler(ctx context.Context) {
+	a.maybeGenerateInitialEdition(ctx)
+
+	ticker := time.NewTicker(editionSchedulerInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			hasNew, err := a.EditionGenerator.HasNewArticlesSinceLatest(ctx)
+			if err != nil {
+				if ctx.Err() == nil {
+					slog.Error("check for new edition material", "error", err)
+				}
+				continue
+			}
+			if !hasNew {
+				continue
+			}
+			if err := a.enqueueEditionGeneration(ctx, time.Now()); err != nil && ctx.Err() == nil {
+				slog.Error("enqueue periodic edition generation", "error", err)
+			}
+		}
+	}
+}
+
+// maybeGenerateInitialEdition enqueues the first edition when none exists and
+// the archive has at least one active topic plus recent articles.
+func (a *App) maybeGenerateInitialEdition(ctx context.Context) {
+	var editions int
+	if err := a.Pool.QueryRow(ctx, `SELECT count(*) FROM editions`).Scan(&editions); err != nil {
+		if ctx.Err() == nil {
+			slog.Error("check initial edition", "error", err)
+		}
+		return
+	}
+	if editions > 0 {
+		return
+	}
+	hasNew, err := a.EditionGenerator.HasNewArticlesSinceLatest(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Error("check initial edition material", "error", err)
+		}
+		return
+	}
+	if !hasNew {
+		return
+	}
+	if err := a.enqueueEditionGeneration(ctx, time.Now()); err != nil && ctx.Err() == nil {
+		slog.Error("enqueue initial edition generation", "error", err)
+	}
+}
+
+// enqueueEditionGeneration queues one generation job deduped by a six-hour
+// bucket so scheduled checks cannot stack up.
+func (a *App) enqueueEditionGeneration(ctx context.Context, now time.Time) error {
+	bucket := now.UTC().Unix() / int64(editionDedupeWindow/time.Second)
+	return a.Queue.Enqueue(ctx, jobs.KindEditionGenerate,
+		fmt.Sprintf("edition_generate:%d", bucket), struct{}{})
+}
+
+// runEmbedBackfill embeds the historical archive in the background while
+// yielding to live pipeline jobs.
+func (a *App) runEmbedBackfill(ctx context.Context) {
+	backoff := embedBackfillInitialBackoff
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+
+		live, err := a.liveJobCount(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			slog.Error("embed backfill: count live jobs", "error", err)
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
+			backoff = nextEmbedBackfillBackoff(backoff)
+			continue
+		}
+		if live > 0 {
+			if !sleepCtx(ctx, embedBackfillJobYield) {
+				return
+			}
+			continue
+		}
+
+		embedded, err := a.Embedder.EmbedArchiveBatch(ctx, embedBackfillBatchSize)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			slog.Error("embed backfill: embed archive batch", "error", err)
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
+			backoff = nextEmbedBackfillBackoff(backoff)
+			continue
+		}
+		backoff = embedBackfillInitialBackoff
+		if embedded == 0 {
+			if !sleepCtx(ctx, embedBackfillIdleInterval) {
+				return
+			}
+			continue
+		}
+		if !sleepCtx(ctx, embedBackfillBatchPause) {
+			return
+		}
+	}
+}
+
+// liveJobCount counts every pending or running pipeline job, including the
+// live embed/cluster chain the backfill must not compete with.
+func (a *App) liveJobCount(ctx context.Context) (int64, error) {
+	var count int64
+	if err := a.Pool.QueryRow(ctx, `
+		SELECT count(*) FROM jobs WHERE status IN ('pending', 'running')`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count live jobs: %w", err)
+	}
+	return count, nil
+}
+
+// nextEmbedBackfillBackoff doubles the retry delay up to the cap.
+func nextEmbedBackfillBackoff(current time.Duration) time.Duration {
+	next := current * 2
+	if next > embedBackfillMaxBackoff {
+		return embedBackfillMaxBackoff
+	}
+	return next
+}
+
+// sleepCtx waits for d or until ctx is canceled, reporting whether the wait
+// completed.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }

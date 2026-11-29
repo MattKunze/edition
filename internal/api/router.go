@@ -22,6 +22,8 @@ type RouterDeps struct {
 	Mutations *service.MutationService
 	Feeds     *service.FeedService
 	Topics    *service.TopicService
+	Editions  *service.EditionService
+	Coverage  *service.CoverageService
 	SPAFS     fs.FS
 }
 
@@ -31,6 +33,8 @@ type handlers struct {
 	mutations *service.MutationService
 	feeds     *service.FeedService
 	topics    *service.TopicService
+	editions  *service.EditionService
+	coverage  *service.CoverageService
 }
 
 // NewRouter mounts Edition's JSON API and the SPA fallback on a ServeMux.
@@ -47,6 +51,8 @@ func NewRouter(deps RouterDeps) http.Handler {
 		mutations: deps.Mutations,
 		feeds:     deps.Feeds,
 		topics:    deps.Topics,
+		editions:  deps.Editions,
+		coverage:  deps.Coverage,
 	}
 	mux := http.NewServeMux()
 
@@ -81,6 +87,12 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("POST /api/topics/preview", auth.RequireAuth(http.HandlerFunc(h.previewTopic)))
 	mux.Handle("PATCH /api/topics/{id}", auth.RequireAuth(http.HandlerFunc(h.updateTopic)))
 	mux.Handle("DELETE /api/topics/{id}", auth.RequireAuth(http.HandlerFunc(h.deleteTopic)))
+	mux.Handle("GET /api/editions", auth.RequireAuth(http.HandlerFunc(h.listEditions)))
+	mux.Handle("GET /api/editions/latest", auth.RequireAuth(http.HandlerFunc(h.latestEdition)))
+	mux.Handle("GET /api/editions/{id}", auth.RequireAuth(http.HandlerFunc(h.editionByID)))
+	mux.Handle("POST /api/editions/refresh", auth.RequireAuth(http.HandlerFunc(h.refreshEdition)))
+	mux.Handle("GET /api/clusters/{id}/previous-coverage", auth.RequireAuth(http.HandlerFunc(h.clusterPreviousCoverage)))
+	mux.Handle("GET /api/articles/{id}/previous-coverage", auth.RequireAuth(http.HandlerFunc(h.articlePreviousCoverage)))
 
 	// Unknown API paths always answer with a JSON 404; every other path is
 	// the SPA's to resolve.

@@ -82,6 +82,21 @@ func (s *StreamService) GetSync(ctx context.Context, since *time.Time, limit int
 		return nil, err
 	}
 
+	// Full sync always carries the latest edition. A delta only carries it when
+	// the edition was created at or after the delta cursor (with the same
+	// five-second lookback), so unchanged deltas stay small.
+	var latestEdition *model.Edition
+	if s.editions != nil {
+		var editionSince *time.Time
+		if since != nil {
+			editionSince = &effectiveSince
+		}
+		latestEdition, err = s.editions.GetLatestEditionIfNewer(ctx, editionSince)
+		if err != nil {
+			return nil, fmt.Errorf("sync latest edition: %w", err)
+		}
+	}
+
 	// Populate cluster lead images from loaded member articles without issuing
 	// extra queries.
 	articleByID := make(map[int64]model.Article, len(articles))
@@ -101,6 +116,7 @@ func (s *StreamService) GetSync(ctx context.Context, since *time.Time, limit int
 		ServerTime:       serverTime,
 		Full:             since == nil,
 		Sidebar:          sidebar,
+		LatestEdition:    latestEdition,
 		Clusters:         clusters,
 		ActiveClusterIDs: activeClusterIDs,
 		Articles:         articles,
