@@ -376,7 +376,7 @@ describe('useReaderStore', () => {
     expect(url.searchParams.get('q')).toBe('nixie')
   })
 
-  it('TestDefaultScopeIsFrontPageAndTopicFeedScopesDefaultToAllFilter', async () => {
+  it('TestDefaultScopeFiltersForTopicFeedSavedAndAll', async () => {
     const fetchMock = installFetch(readerRoutes())
     const { result } = renderHook(() => useReaderStore())
     await waitFor(() => expect(result.current.authLoading).toBe(false))
@@ -389,7 +389,7 @@ describe('useReaderStore', () => {
     })
     expect(result.current.scope).toBe('topic')
     expect(result.current.scopeId).toBe(7)
-    expect(result.current.filter).toBe('all')
+    expect(result.current.filter).toBe('unread')
 
     act(() => {
       result.current.selectScope('feed', 1)

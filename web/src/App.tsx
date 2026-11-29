@@ -911,7 +911,6 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }
 
   function openTopicFromFrontPage(topicId: number): void {
-    store.setFilter('all')
     selectScope('topic', topicId)
   }
 

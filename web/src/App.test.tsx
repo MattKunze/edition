@@ -496,7 +496,7 @@ afterEach(() => {
 })
 
 describe('App', () => {
-  it('TestLandsOnFrontPageAndOpensTopicStreamWithReadAndUnreadPosts', async () => {
+  it('TestOpensTopicClusterInUnreadModeAndShowsReadStoriesInAllMode', async () => {
     const readItem: StreamItem = {
       ...clone(standaloneItem),
       id: 9,
@@ -506,14 +506,17 @@ describe('App', () => {
     }
     const fetchMock = await renderFrontPageApp(
       readerRoutes({
-        'GET /api/stream': ({ url }) =>
-          jsonResponse({
-            items:
-              url.searchParams.get('scope') === 'topic'
-                ? [clone(standaloneItem), readItem]
-                : clone(streamPageFixture.items),
+        'GET /api/stream': ({ url }) => {
+          const topicAll =
+            url.searchParams.get('scope') === 'topic' &&
+            url.searchParams.get('filter') === 'all'
+          return jsonResponse({
+            items: topicAll
+              ? [clone(standaloneItem), readItem]
+              : [clone(standaloneItem)],
             has_more: false,
-          }),
+          })
+        },
       }),
     )
 
@@ -529,11 +532,8 @@ describe('App', () => {
     const frontPage = screen.getByTestId('front-page')
     fireEvent.click(within(frontPage).getByRole('button', { name: /^Nixie/ }))
 
-    expect(await screen.findByText('Already Read Story')).toBeInTheDocument()
-    expect(screen.getByText('Standalone Lead Story')).toBeInTheDocument()
-    expect(
-      screen.getByText('Already Read Story').closest('li'),
-    ).toHaveAttribute('data-read', 'true')
+    expect(await screen.findByText('Standalone Lead Story')).toBeInTheDocument()
+    expect(screen.queryByText('Already Read Story')).not.toBeInTheDocument()
 
     const streamUrls = fetchMock.mock.calls
       .map(([input]) => new URL(String(input), 'http://localhost'))
@@ -542,17 +542,35 @@ describe('App', () => {
       (url) => url.searchParams.get('scope') === 'topic',
     )
     expect(topicCall?.searchParams.get('id')).toBe('7')
-    expect(topicCall?.searchParams.get('filter')).toBe('all')
+    expect(topicCall?.searchParams.get('filter')).toBe('unread')
 
     const headerRow = screen.getByTestId('mobile-header-row')
     expect(headerRow).toHaveClass('min-h-[52px]')
     expect(screen.queryByTestId('mobile-stream-bar')).not.toBeInTheDocument()
     expect(
-      within(headerRow).getByRole('button', { name: 'All' }),
+      within(headerRow).getByRole('button', { name: 'Unread' }),
     ).toHaveAttribute('aria-pressed', 'true')
     expect(
-      within(headerRow).getByRole('button', { name: 'Unread' }),
+      within(headerRow).getByRole('button', { name: 'All' }),
     ).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(within(headerRow).getByRole('button', { name: 'All' }))
+    expect(await screen.findByText('Already Read Story')).toBeInTheDocument()
+    expect(
+      screen.getByText('Already Read Story').closest('li'),
+    ).toHaveAttribute('data-read', 'true')
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls
+          .map(([input]) => new URL(String(input), 'http://localhost'))
+          .some(
+            (url) =>
+              url.pathname === '/api/stream' &&
+              url.searchParams.get('scope') === 'topic' &&
+              url.searchParams.get('filter') === 'all',
+          ),
+      ).toBe(true),
+    )
 
     const back = screen.getByTestId('mobile-back-to-edition')
     expect(back).toHaveAttribute('aria-label', 'Back to Edition')

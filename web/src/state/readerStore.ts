@@ -141,7 +141,7 @@ function describeError(error: unknown, action: string): string {
 const EDITION_POLL_INTERVAL_MS = 4000
 
 function defaultFilterForScope(scope: StreamScope): StreamFilter {
-  return scope === 'all' ? 'unread' : 'all'
+  return scope === 'all' || scope === 'topic' ? 'unread' : 'all'
 }
 
 export function coverageCacheKey(kind: CoverageKind, id: number): string {
