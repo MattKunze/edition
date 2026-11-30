@@ -245,11 +245,11 @@ func TestDropAndRestoreTriggers(t *testing.T) {
 	}
 
 	// The link trigger must actually be live again.
-	if _, err := d.Exec(ctx, `INSERT INTO feeds (id, url, title) VALUES (1, 'https://feed.example', 'Feed')`); err != nil {
+	if _, err := d.Exec(ctx, `INSERT INTO feeds (id, url, title) VALUES (10, 'https://feed.example', 'Feed')`); err != nil {
 		t.Fatalf("insert feed: %v", err)
 	}
 	if _, err := d.Exec(ctx, `INSERT INTO articles (id, feed_id, guid, url, title, linked_urls, published_at)
-		VALUES (1, 1, 'g', 'https://article.example', 'Title', '["https://link.example"]', ?)`, db.Now()); err != nil {
+		VALUES (1, 10, 'g', 'https://article.example', 'Title', '["https://link.example"]', ?)`, db.Now()); err != nil {
 		t.Fatalf("insert article: %v", err)
 	}
 	var links int64
@@ -268,6 +268,7 @@ var derivedSQLiteTables = map[string]bool{
 	"article_embedding_stats": true, // rebuilt from article_embeddings
 	"schema_migrations":       true, // migration bookkeeping
 	"prompt_overrides":        true, // SQLite-only settings; Postgres has no source rows
+	"api_tokens":              true, // SQLite-only API tokens; Postgres has no source rows
 }
 
 // sqliteUserTables lists the real user tables in the canonical SQLite schema,

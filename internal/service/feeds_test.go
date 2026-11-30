@@ -530,11 +530,62 @@ func TestCreateFeedRejectsNonHTTPURLs(t *testing.T) {
 	}
 
 	var count int
-	if err := d.QueryRow(ctx, `SELECT count(*) FROM feeds`).Scan(&count); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM feeds WHERE kind != 'manual'`).Scan(&count); err != nil {
 		t.Fatalf("count feeds: %v", err)
 	}
 	if count != 0 {
 		t.Errorf("feed count after rejected creates = %d, want 0", count)
+	}
+}
+
+// TestFeedServiceHidesAndProtectsManualFeed proves the seeded read-it-later
+// system feed is invisible to feed management and cannot be edited or deleted.
+func TestFeedServiceHidesAndProtectsManualFeed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	svc := service.NewFeedService(d, nil, nil, nil)
+
+	rss, err := svc.CreateFeed(ctx, "https://example.com/rss.xml", "Example RSS", nil)
+	if err != nil {
+		t.Fatalf("CreateFeed: %v", err)
+	}
+
+	feeds, err := svc.ListFeeds(ctx)
+	if err != nil {
+		t.Fatalf("ListFeeds: %v", err)
+	}
+	if len(feeds) != 1 || feeds[0].ID != rss.ID {
+		t.Fatalf("ListFeeds = %+v, want only the RSS feed %d", feeds, rss.ID)
+	}
+
+	health, err := svc.GetHealth(ctx)
+	if err != nil {
+		t.Fatalf("GetHealth: %v", err)
+	}
+	if health.FeedCount != 1 {
+		t.Errorf("FeedCount = %d, want 1 subscribed feed", health.FeedCount)
+	}
+
+	var manualID int64
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'manual'`).Scan(&manualID); err != nil {
+		t.Fatalf("load manual feed: %v", err)
+	}
+
+	title := "Hijacked"
+	if _, err := svc.UpdateFeed(ctx, manualID, service.FeedUpdate{Title: &title}); !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("UpdateFeed(manual) error = %v, want ErrNotFound", err)
+	}
+	if err := svc.DeleteFeed(ctx, manualID); !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("DeleteFeed(manual) error = %v, want ErrNotFound", err)
+	}
+	var manualCount int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM feeds WHERE kind = 'manual'`).Scan(&manualCount); err != nil {
+		t.Fatalf("count manual feeds: %v", err)
+	}
+	if manualCount != 1 {
+		t.Errorf("manual feed count = %d, want 1", manualCount)
 	}
 }
 

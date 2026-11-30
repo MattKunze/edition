@@ -905,3 +905,117 @@ func TestSetArticleReadAndSaved(t *testing.T) {
 		t.Error("SetArticlesReadBulk(one, false) changed an article outside the id list")
 	}
 }
+
+// TestMarkStreamReadNeverMarksManualFeed proves mark-all-as-read skips
+// read-it-later bookmarks in the all, topic, and feed scopes.
+func TestMarkStreamReadNeverMarksManualFeed(t *testing.T) {
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	svc := service.NewMutationService(d, nil)
+	rssFeed := insertFeed(t, ctx, d, "https://mark.example/rss")
+	var manualFeed int64
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'manual'`).Scan(&manualFeed); err != nil {
+		t.Fatalf("load manual feed: %v", err)
+	}
+	topicID := insertTopic(t, ctx, d, "manual-skip")
+	now := time.Now().UTC()
+
+	rssTopic := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "rss-topic", publishedAt: now.Add(-time.Hour)})
+	rssAll := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "rss-all", publishedAt: now.Add(-2 * time.Hour)})
+	assignTopic(t, ctx, d, rssTopic, topicID)
+	manualAt := now.Add(-30 * time.Minute)
+	manual := seedSavedArticle(t, d, manualFeed, "Manual bookmark", now.Add(-3*time.Hour),
+		false, true, &manualAt, `null`, "ok", "<p>bookmark</p>")
+	assignTopic(t, ctx, d, manual, topicID)
+
+	ids, err := svc.MarkStreamReadAll(ctx, "topic", topicID)
+	if err != nil {
+		t.Fatalf("MarkStreamReadAll(topic): %v", err)
+	}
+	if !slices.Equal(ids, []int64{rssTopic}) {
+		t.Errorf("topic marked ids = %v, want [%d]", ids, rssTopic)
+	}
+	if loadArticleState(t, ctx, d, manual).isRead {
+		t.Error("topic mark-all marked the manual bookmark read")
+	}
+
+	ids, err = svc.MarkStreamReadAll(ctx, "feed", manualFeed)
+	if err != nil {
+		t.Fatalf("MarkStreamReadAll(manual feed): %v", err)
+	}
+	if len(ids) != 0 {
+		t.Errorf("manual feed marked ids = %v, want none", ids)
+	}
+
+	ids, err = svc.MarkStreamReadAll(ctx, "all", 0)
+	if err != nil {
+		t.Fatalf("MarkStreamReadAll(all): %v", err)
+	}
+	if !slices.Equal(ids, []int64{rssAll}) {
+		t.Errorf("all marked ids = %v, want [%d]", ids, rssAll)
+	}
+	if loadArticleState(t, ctx, d, manual).isRead {
+		t.Error("all mark-all marked the manual bookmark read")
+	}
+
+	ids, err = svc.MarkStreamRead(ctx, "all", 0, time.Time{})
+	if err != nil {
+		t.Fatalf("MarkStreamRead(all): %v", err)
+	}
+	if len(ids) != 0 {
+		t.Errorf("second all mark marked ids = %v, want none", ids)
+	}
+}
+
+// TestSetArticleSavedDeletesManualRows proves unsaving a manual bookmark
+// removes it, while unsaving a subscribed-feed article only clears state.
+func TestSetArticleSavedDeletesManualRows(t *testing.T) {
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	svc := service.NewMutationService(d, nil)
+	rssFeed := insertFeed(t, ctx, d, "https://unsave.example/rss")
+	var manualFeed int64
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'manual'`).Scan(&manualFeed); err != nil {
+		t.Fatalf("load manual feed: %v", err)
+	}
+	now := time.Now().UTC()
+
+	manual := seedSavedArticle(t, d, manualFeed, "Manual unsave", now.Add(-time.Hour),
+		false, true, &now, `{"note":"keep"}`, "ok", "<p>manual</p>")
+	if err := svc.SetArticleSaved(ctx, manual, false); err != nil {
+		t.Fatalf("SetArticleSaved(manual, false): %v", err)
+	}
+	var count int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE id = ?`, manual).Scan(&count); err != nil {
+		t.Fatalf("count manual row: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("manual article row count = %d, want 0 after unsave", count)
+	}
+
+	rss := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "rss-saved", publishedAt: now.Add(-time.Hour)})
+	if err := svc.SetArticleSaved(ctx, rss, true); err != nil {
+		t.Fatalf("SetArticleSaved(rss, true): %v", err)
+	}
+	if err := svc.SetArticleSaved(ctx, rss, false); err != nil {
+		t.Fatalf("SetArticleSaved(rss, false): %v", err)
+	}
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE id = ?`, rss).Scan(&count); err != nil {
+		t.Fatalf("count rss row: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("rss article row count = %d, want 1", count)
+	}
+	state := loadArticleState(t, ctx, d, rss)
+	if state.isSaved || state.savedAt != nil {
+		t.Errorf("rss unsave left saved=%v savedAt=%v, want false/nil", state.isSaved, state.savedAt)
+	}
+
+	if err := svc.SetArticleSaved(ctx, 99999999, false); !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("SetArticleSaved(missing) error = %v, want ErrNotFound", err)
+	}
+}

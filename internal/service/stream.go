@@ -48,6 +48,7 @@ SELECT (
 	 ))
 	+ (SELECT count(*) FROM articles a
 	   WHERE NOT a.is_read
+	     AND a.feed_id NOT IN (SELECT id FROM feeds WHERE kind = 'manual')
 	     AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id))
 )`
 
@@ -73,6 +74,7 @@ SELECT t.id, t.slug, t.name, t.description, t.source, t.prompt,
 		SELECT count(*)
 		FROM articles a
 		WHERE NOT a.is_read
+			AND a.feed_id NOT IN (SELECT id FROM feeds WHERE kind = 'manual')
 			AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id)
 			AND EXISTS (SELECT 1 FROM article_topics at WHERE at.article_id = a.id AND at.topic_id = t.id)
 	)) AS unread_count
@@ -86,6 +88,7 @@ SELECT f.id, f.kind, f.title, f.url, f.category_id, COALESCE(c.name, ''),
 	COALESCE(f.last_error, ''), f.error_count, f.paused
 FROM feeds f
 LEFT JOIN categories c ON c.id = f.category_id
+WHERE f.kind != 'manual'
 ORDER BY lower(f.title), f.id`
 
 const sidebarCategoriesSQL = `
@@ -93,16 +96,21 @@ SELECT id, name, freshrss_id, created_at
 FROM categories
 ORDER BY lower(name), id`
 
-// GetSidebar returns unread triage counts, saved count, and the ordered
-// sidebar rows.
+// GetSidebar returns unread triage counts, the unread saved queue count, the
+// total saved count, and the ordered sidebar rows.
 func (s *StreamService) GetSidebar(ctx context.Context) (*model.SidebarData, error) {
 	var data model.SidebarData
 	if err := s.db.QueryRow(ctx, sidebarAllUnreadSQL).Scan(&data.AllUnread); err != nil {
 		return nil, fmt.Errorf("count sidebar all-unread: %w", err)
 	}
 	if err := s.db.QueryRow(ctx,
-		`SELECT count(*) FROM articles WHERE is_saved = true`).
+		`SELECT count(*) FROM articles WHERE is_saved = true AND is_read = false`).
 		Scan(&data.SavedCount); err != nil {
+		return nil, fmt.Errorf("count unread saved articles: %w", err)
+	}
+	if err := s.db.QueryRow(ctx,
+		`SELECT count(*) FROM articles WHERE is_saved = true`).
+		Scan(&data.SavedTotal); err != nil {
 		return nil, fmt.Errorf("count saved articles: %w", err)
 	}
 
@@ -249,11 +257,6 @@ func (s *StreamService) GetStream(ctx context.Context, q model.StreamQuery) (*mo
 	}
 	if (q.Scope == "topic" || q.Scope == "feed") && q.ScopeID <= 0 {
 		return nil, ErrInvalidInput
-	}
-	// A saved stream is always complete; the filter only narrows unread
-	// triage streams.
-	if q.Scope == "saved" {
-		q.Filter = "all"
 	}
 
 	limit := q.Limit
@@ -456,7 +459,11 @@ func (b *statementBuilder) arg(value any) string {
 	return "?"
 }
 
-const articleColumns = `a.id, a.feed_id, f.title, a.guid, a.url, COALESCE(a.canonical_url, ''),
+// feedTitleColumn displays the site name, domain, or "Saved" for read-it-later
+// bookmarks and the subscribed feed title for everything else.
+const feedTitleColumn = `CASE WHEN f.kind = 'manual' THEN COALESCE(NULLIF(json_extract(a.source_meta, '$.site_name'), ''), NULLIF(json_extract(a.source_meta, '$.domain'), ''), 'Saved') ELSE f.title END`
+
+const articleColumns = `a.id, a.feed_id, ` + feedTitleColumn + `, f.kind, a.guid, a.url, COALESCE(a.canonical_url, ''),
 	a.linked_urls, a.title, COALESCE(a.author, ''),
 	COALESCE(a.content_html, ''), COALESCE(a.content_text, ''),
 	COALESCE(a.extracted_html, ''), COALESCE(a.extracted_text, ''),
@@ -478,12 +485,13 @@ const articleSelectSQL = `SELECT ` + articleColumns + articleJoins
 // streamArticleColumns is the lightweight projection behind stream rows. The
 // full body is fetched on demand by GetArticle, so listing never loads whole
 // HTML and text columns; only a bounded snippet rides along.
-const streamArticleColumns = `a.id, a.feed_id, f.title, a.guid, a.url, COALESCE(a.canonical_url, ''),
+const streamArticleColumns = `a.id, a.feed_id, ` + feedTitleColumn + `, f.kind, a.guid, a.url, COALESCE(a.canonical_url, ''),
 	a.linked_urls, a.title, COALESCE(a.author, ''),
 	substr(COALESCE(NULLIF(trim(a.content_text), ''), trim(a.extracted_text), ''), 1, 360),
 	CASE WHEN length(trim(COALESCE(a.content_text, ''))) <= 500
 		AND length(COALESCE(a.content_html, '')) <= 4096
 	THEN COALESCE(a.content_html, '') ELSE '' END,
+	a.extraction_status, COALESCE(a.source_meta, 'null'),
 	a.published_at, a.fetched_at, a.is_read, a.read_at, a.is_saved, a.saved_at,
 	a.state_updated_at, a.freshrss_id,
 	COALESCE(fb.value, 0),
@@ -504,7 +512,7 @@ type articleScan struct {
 
 func (a *articleScan) dests() []any {
 	return []any{
-		&a.article.ID, &a.article.FeedID, &a.article.FeedTitle, &a.article.GUID,
+		&a.article.ID, &a.article.FeedID, &a.article.FeedTitle, &a.article.FeedKind, &a.article.GUID,
 		&a.article.URL, &a.article.CanonicalURL, db.ScanStringSlice(&a.article.LinkedURLs),
 		&a.article.Title, &a.article.Author, &a.article.ContentHTML,
 		&a.article.ContentText, &a.article.ExtractedHTML, &a.article.ExtractedText,
@@ -522,9 +530,7 @@ func (a *articleScan) articleValue() model.Article {
 	article.FreshRSSID = a.freshrssID
 	article.FeedbackValue = int16(a.feedback)
 	article.AffinityScore = float32(a.affinity)
-	if a.sourceMeta != "" && a.sourceMeta != "null" {
-		article.SourceMeta = json.RawMessage(a.sourceMeta)
-	}
+	applySavedMeta(&article, a.sourceMeta)
 	return article
 }
 
@@ -536,11 +542,39 @@ func scanArticle(row rowScanner) (model.Article, error) {
 	return scan.articleValue(), nil
 }
 
+// applySavedMeta reads the shared read-it-later fields out of an article's
+// source_meta document while preserving the raw JSON for API consumers.
+func applySavedMeta(article *model.Article, raw string) {
+	if raw == "" || raw == "null" {
+		return
+	}
+	article.SourceMeta = json.RawMessage(raw)
+	var meta model.SavedMeta
+	if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+		return
+	}
+	article.Note = meta.Note
+	article.ExtractionError = meta.ExtractionError
+}
+
+// sourceMetaImageURL returns the validated lead image stored in source_meta.
+func sourceMetaImageURL(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var meta model.SavedMeta
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		return ""
+	}
+	return feeds.SafeHTTPURL(meta.ImageURL)
+}
+
 // streamArticleScan holds the columns streamArticleColumns selects.
 type streamArticleScan struct {
 	article     model.Article
 	snippet     string
 	previewHTML string
+	sourceMeta  string
 	readAt      *time.Time
 	savedAt     *time.Time
 	freshrssID  *int64
@@ -550,9 +584,10 @@ type streamArticleScan struct {
 
 func (a *streamArticleScan) dests() []any {
 	return []any{
-		&a.article.ID, &a.article.FeedID, &a.article.FeedTitle, &a.article.GUID,
+		&a.article.ID, &a.article.FeedID, &a.article.FeedTitle, &a.article.FeedKind, &a.article.GUID,
 		&a.article.URL, &a.article.CanonicalURL, db.ScanStringSlice(&a.article.LinkedURLs),
 		&a.article.Title, &a.article.Author, &a.snippet, &a.previewHTML,
+		&a.article.ExtractionStatus, &a.sourceMeta,
 		db.ScanTime(&a.article.PublishedAt), db.ScanTime(&a.article.FetchedAt), &a.article.IsRead,
 		db.ScanNullTime(&a.readAt), &a.article.IsSaved, db.ScanNullTime(&a.savedAt), db.ScanTime(&a.article.StateUpdatedAt),
 		&a.freshrssID, &a.feedback, &a.affinity, &a.article.IsDimmed,
@@ -568,6 +603,7 @@ func (a *streamArticleScan) articleValue() model.Article {
 	article.AffinityScore = float32(a.affinity)
 	article.Snippet = a.snippet
 	article.PreviewHTML = a.previewHTML
+	applySavedMeta(&article, a.sourceMeta)
 	return article
 }
 
@@ -578,9 +614,10 @@ func articleConditions(builder *statementBuilder, q model.StreamQuery) []string 
 	switch q.Scope {
 	case "all", "topic":
 		conditions = append(conditions,
+			"f.kind != 'manual'",
 			`NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id)`)
 	case "feed":
-		conditions = append(conditions, "a.feed_id = "+builder.arg(q.ScopeID))
+		conditions = append(conditions, "f.kind != 'manual'", "a.feed_id = "+builder.arg(q.ScopeID))
 	case "saved":
 		conditions = append(conditions, "a.is_saved = true")
 	}
@@ -716,12 +753,16 @@ func articleStreamItem(article model.Article) model.StreamItem {
 		PublishedAt:       article.PublishedAt,
 		FeedID:            article.FeedID,
 		FeedTitle:         article.FeedTitle,
+		FeedKind:          article.FeedKind,
 		URL:               article.URL,
 		Author:            article.Author,
 		Snippet:           article.Snippet,
 		PreviewHTML:       article.PreviewHTML,
 		IsRead:            article.IsRead,
 		IsSaved:           article.IsSaved,
+		SavedAt:           article.SavedAt,
+		Note:              article.Note,
+		ExtractionStatus:  article.ExtractionStatus,
 		IsDimmed:          article.IsDimmed,
 		AffinityScore:     article.AffinityScore,
 		FeedbackValue:     article.FeedbackValue,
@@ -756,7 +797,7 @@ func (s *StreamService) hydrateLeadImages(ctx context.Context, items []model.Str
 	}
 
 	rows, err := s.db.Query(ctx,
-		`SELECT id, url, COALESCE(content_html, ''), COALESCE(extracted_html, '')
+		`SELECT id, url, COALESCE(content_html, ''), COALESCE(extracted_html, ''), COALESCE(source_meta, 'null')
 FROM articles WHERE id IN (SELECT value FROM json_each(?))`, db.JSONInt64s(articleIDs))
 	if err != nil {
 		return fmt.Errorf("query lead images: %w", err)
@@ -766,11 +807,14 @@ FROM articles WHERE id IN (SELECT value FROM json_each(?))`, db.JSONInt64s(artic
 	images := make(map[int64]string, len(articleIDs))
 	for rows.Next() {
 		var id int64
-		var articleURL, contentHTML, extractedHTML string
-		if err := rows.Scan(&id, &articleURL, &contentHTML, &extractedHTML); err != nil {
+		var articleURL, contentHTML, extractedHTML, sourceMeta string
+		if err := rows.Scan(&id, &articleURL, &contentHTML, &extractedHTML, &sourceMeta); err != nil {
 			return fmt.Errorf("scan lead image: %w", err)
 		}
 		images[id] = leadImageURL(articleURL, contentHTML, extractedHTML)
+		if images[id] == "" {
+			images[id] = sourceMetaImageURL([]byte(sourceMeta))
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("iterate lead images: %w", err)
@@ -1092,5 +1136,8 @@ func (s *StreamService) GetArticle(ctx context.Context, id int64) (*model.Articl
 	}
 	article.Topics = topics[article.ID]
 	article.ImageURL = leadImageURL(article.URL, article.ContentHTML, article.ExtractedHTML)
+	if article.ImageURL == "" {
+		article.ImageURL = sourceMetaImageURL(article.SourceMeta)
+	}
 	return &article, nil
 }

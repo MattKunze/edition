@@ -293,7 +293,9 @@ func (m *TopicManager) topicLoadRecentArticles(ctx context.Context, modelName st
 		`SELECT e.article_id, a.title, e.dims, e.embedding
 		 FROM article_embeddings e
 		 JOIN articles a ON a.id = e.article_id
+		 JOIN feeds f ON f.id = a.feed_id
 		 WHERE e.model = ?
+		   AND f.kind != 'manual'
 		   AND a.published_at >= ?
 		 ORDER BY a.published_at DESC, e.article_id DESC
 		 LIMIT ?`,
@@ -800,10 +802,11 @@ func (m *TopicManager) BackfillTopic(ctx context.Context, topicID int64, lookbac
 
 	cutoff := time.Now().UTC().Add(-time.Duration(lookbackDays) * 24 * time.Hour)
 	rows, err := m.db.Query(ctx, `
-		SELECT id, title, coalesce(content_text, ''), coalesce(extracted_text, '')
-		FROM articles
-		WHERE published_at >= ?
-		ORDER BY published_at DESC, id DESC
+		SELECT a.id, a.title, coalesce(a.content_text, ''), coalesce(a.extracted_text, '')
+		FROM articles a
+		JOIN feeds f ON f.id = a.feed_id
+		WHERE a.published_at >= ? AND f.kind != 'manual'
+		ORDER BY a.published_at DESC, a.id DESC
 		LIMIT ?`, db.FormatTime(cutoff), topicBackfillArticleLimit)
 	if err != nil {
 		return 0, fmt.Errorf("load recent articles for topic %d backfill: %w", topicID, err)
@@ -966,7 +969,8 @@ func (m *TopicManager) PreviewTopic(ctx context.Context, name, prompt string, lo
 					       coalesce(a.content_text, ''), coalesce(a.extracted_text, ''), a.published_at
 					FROM articles a
 					JOIN feeds f ON f.id = a.feed_id
-					WHERE a.id IN (SELECT value FROM json_each(?))`,
+					WHERE a.id IN (SELECT value FROM json_each(?))
+					  AND f.kind != 'manual'`,
 					db.JSONInt64s(matchIDs))
 				if err != nil {
 					return nil, fmt.Errorf("load semantic preview candidates: %w", err)
@@ -1012,6 +1016,7 @@ func (m *TopicManager) PreviewTopic(ctx context.Context, name, prompt string, lo
 			FROM articles a
 			JOIN feeds f ON f.id = a.feed_id
 			WHERE a.published_at >= ?
+			  AND f.kind != 'manual'
 			ORDER BY a.published_at DESC, a.id DESC
 			LIMIT ?`, db.FormatTime(cutoff), recentLimit)
 		if err != nil {

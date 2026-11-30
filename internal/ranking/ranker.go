@@ -162,6 +162,7 @@ func (r *Ranker) loadTargets(ctx context.Context) ([]rankArticleState, error) {
 		SELECT id, feed_id, published_at
 		FROM articles
 		WHERE NOT is_read
+		  AND feed_id NOT IN (SELECT id FROM feeds WHERE kind = 'manual')
 		  AND published_at >= ?`, cutoff)
 	if err != nil {
 		return nil, fmt.Errorf("rank: load targets: %w", err)

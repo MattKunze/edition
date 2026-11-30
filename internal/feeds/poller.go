@@ -58,6 +58,7 @@ var _ model.FeedPollerTrigger = (*Poller)(nil)
 
 // pollFeed is the feed state one poll needs before making a request.
 type pollFeed struct {
+	kind            string
 	url             string
 	etag            string
 	lastModified    string
@@ -65,17 +66,21 @@ type pollFeed struct {
 	errorCount      int
 }
 
-// PollFeedNow polls one feed once. Fetch, HTTP status, parse, and enqueue
-// failures are recorded in the feeds row; only database errors are returned.
+// PollFeedNow polls one feed once. A manual read-it-later feed returns without
+// a request. Fetch, HTTP status, parse, and enqueue failures are recorded in
+// the feeds row; only database errors are returned.
 func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 	var feed pollFeed
 	err := p.db.QueryRow(ctx, `
-		SELECT url, COALESCE(etag, ''), COALESCE(last_modified, ''), poll_interval_sec, error_count
+		SELECT kind, url, COALESCE(etag, ''), COALESCE(last_modified, ''), poll_interval_sec, error_count
 		FROM feeds
 		WHERE id = ?`, feedID,
-	).Scan(&feed.url, &feed.etag, &feed.lastModified, &feed.pollIntervalSec, &feed.errorCount)
+	).Scan(&feed.kind, &feed.url, &feed.etag, &feed.lastModified, &feed.pollIntervalSec, &feed.errorCount)
 	if err != nil {
 		return fmt.Errorf("load feed %d: %w", feedID, err)
+	}
+	if feed.kind == "manual" {
+		return nil
 	}
 
 	requestCtx, cancel := context.WithTimeout(ctx, pollRequestTimeout)
@@ -216,12 +221,12 @@ func (p *Poller) Run(ctx context.Context) error {
 	}
 }
 
-// pollDueFeeds polls every unpaused feed that is due now and waits for the
-// round to finish before returning.
+// pollDueFeeds polls every unpaused non-manual feed that is due now and waits
+// for the round to finish before returning.
 func (p *Poller) pollDueFeeds(ctx context.Context) {
 	rows, err := p.db.Query(ctx, `
 		SELECT id FROM feeds
-		WHERE paused = 0 AND (next_poll_at IS NULL OR next_poll_at <= ?)
+		WHERE paused = 0 AND kind != 'manual' AND (next_poll_at IS NULL OR next_poll_at <= ?)
 		ORDER BY id`, db.Now())
 	if err != nil {
 		pollerLogError(ctx, "select due feeds", err)

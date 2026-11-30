@@ -36,16 +36,22 @@ func NewArticleEmbedder(d *db.DB, embedder model.Embedder, enqueuer model.JobEnq
 	}
 }
 
-// EmbedArticle embeds one article and enqueues its follow-up jobs.
+// EmbedArticle embeds one article and enqueues its follow-up jobs unless the
+// article belongs to the manual read-it-later feed.
 func (e *ArticleEmbedder) EmbedArticle(ctx context.Context, articleID int64) error {
 	return e.EmbedBatch(ctx, []int64{articleID})
 }
 
 // EmbedBatch embeds every article in one Embed call, stores each vector, and
-// enqueues one story_cluster and one topic_assign job per article.
+// enqueues story_cluster and topic_assign jobs for non-manual articles only.
 func (e *ArticleEmbedder) EmbedBatch(ctx context.Context, articleIDs []int64) error {
 	if len(articleIDs) == 0 {
 		return nil
+	}
+
+	manualIDs, err := e.manualArticleIDs(ctx, articleIDs)
+	if err != nil {
+		return err
 	}
 
 	texts := make([]string, len(articleIDs))
@@ -74,6 +80,9 @@ func (e *ArticleEmbedder) EmbedBatch(ctx context.Context, articleIDs []int64) er
 		if err := db.UpsertArticleEmbedding(ctx, e.db, articleID, e.modelName, vectors[i]); err != nil {
 			return fmt.Errorf("store embedding for article %d: %w", articleID, err)
 		}
+		if _, isManual := manualIDs[articleID]; isManual {
+			continue
+		}
 
 		payload := map[string]any{"article_id": articleID}
 		if err := e.enqueuer.Enqueue(ctx, "story_cluster",
@@ -86,6 +95,34 @@ func (e *ArticleEmbedder) EmbedBatch(ctx context.Context, articleIDs []int64) er
 		}
 	}
 	return nil
+}
+
+// manualArticleIDs returns the subset of articleIDs owned by the manual
+// read-it-later feed in one query so batch embedding stays fast.
+func (e *ArticleEmbedder) manualArticleIDs(ctx context.Context, articleIDs []int64) (map[int64]struct{}, error) {
+	rows, err := e.db.Query(ctx, `
+		SELECT a.id
+		FROM articles a
+		JOIN feeds f ON f.id = a.feed_id
+		WHERE a.id IN (SELECT value FROM json_each(?))
+		  AND f.kind = 'manual'`, db.JSONInt64s(articleIDs))
+	if err != nil {
+		return nil, fmt.Errorf("load manual article ids: %w", err)
+	}
+	defer rows.Close()
+
+	manualIDs := make(map[int64]struct{})
+	for rows.Next() {
+		var articleID int64
+		if err := rows.Scan(&articleID); err != nil {
+			return nil, fmt.Errorf("scan manual article id: %w", err)
+		}
+		manualIDs[articleID] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read manual article ids: %w", err)
+	}
+	return manualIDs, nil
 }
 
 // archiveBatchSize is the default number of historical articles embedded per

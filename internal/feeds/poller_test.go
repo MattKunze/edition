@@ -770,3 +770,73 @@ func TestPollerStoresMissingValidatorsAsNull(t *testing.T) {
 		t.Error("feed last_modified = '', want NULL when the response has no Last-Modified header")
 	}
 }
+
+// TestPollerSkipsManualFeeds proves the due-feed query and PollFeedNow never
+// fetch a manual read-it-later feed, even when it is unpaused and due.
+func TestPollerSkipsManualFeeds(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	requests := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests[r.URL.Path]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Manual Feed</title>
+    <link>http://%s</link>
+    <description>fixture</description>
+  </channel>
+</rss>
+`, r.Host)
+	}))
+	defer srv.Close()
+
+	var dueFeedID, nowFeedID int64
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (kind, url, title, paused, next_poll_at)
+		 VALUES ('manual', ?, 'Manual Due', 0, NULL)
+		 RETURNING id`,
+		srv.URL+"/manual-due",
+	).Scan(&dueFeedID); err != nil {
+		t.Fatalf("insert due manual feed: %v", err)
+	}
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (kind, url, title, paused)
+		 VALUES ('manual', ?, 'Manual Now', 1)
+		 RETURNING id`,
+		srv.URL+"/manual-now",
+	).Scan(&nowFeedID); err != nil {
+		t.Fatalf("insert manual feed for PollFeedNow: %v", err)
+	}
+
+	poller := NewPoller(d, srv.Client(), &pollerTestEnqueuer{}, 1)
+	poller.pollDueFeeds(ctx)
+
+	state := pollerTestLoadFeed(t, d, dueFeedID)
+	if state.lastPolledAt != nil || state.lastError != "" || state.errorCount != 0 {
+		t.Errorf("pollDueFeeds touched manual feed: last_polled_at=%v last_error=%q error_count=%d",
+			state.lastPolledAt, state.lastError, state.errorCount)
+	}
+
+	if err := poller.PollFeedNow(ctx, nowFeedID); err != nil {
+		t.Fatalf("PollFeedNow(manual feed): %v", err)
+	}
+	state = pollerTestLoadFeed(t, d, nowFeedID)
+	if state.lastPolledAt != nil || state.lastError != "" || state.errorCount != 0 || state.nextPollAt != nil {
+		t.Errorf("PollFeedNow touched manual feed: last_polled_at=%v last_error=%q error_count=%d next_poll_at=%v",
+			state.lastPolledAt, state.lastError, state.errorCount, state.nextPollAt)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, path := range []string{"/manual-due", "/manual-now"} {
+		if requests[path] != 0 {
+			t.Errorf("HTTP requests to %s = %d, want 0", path, requests[path])
+		}
+	}
+}

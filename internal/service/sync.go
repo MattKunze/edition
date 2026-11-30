@@ -374,6 +374,7 @@ func (s *StreamService) loadFullSyncArticleIDs(ctx context.Context, limit int, c
 			SELECT id
 			FROM articles
 			WHERE published_at >= ?
+			  AND feed_id NOT IN (SELECT id FROM feeds WHERE kind = 'manual')
 			ORDER BY is_read ASC, published_at DESC, id DESC
 			LIMIT ?
 		)
@@ -507,4 +508,7 @@ func populateSyncArticleDisplay(article *model.Article) {
 		article.PreviewHTML = article.ContentHTML
 	}
 	article.ImageURL = leadImageURL(article.URL, article.ContentHTML, article.ExtractedHTML)
+	if article.ImageURL == "" {
+		article.ImageURL = sourceMetaImageURL(article.SourceMeta)
+	}
 }

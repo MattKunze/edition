@@ -36,6 +36,18 @@ func storyTestFeed(t *testing.T, pool *db.DB, title, feedURL string) int64 {
 	return id
 }
 
+// clusteringTestManualFeed returns the manual read-it-later system feed seeded
+// by migration 005.
+func clusteringTestManualFeed(t *testing.T, pool *db.DB) int64 {
+	t.Helper()
+	var id int64
+	if err := pool.QueryRow(context.Background(),
+		`SELECT id FROM feeds WHERE kind = 'manual'`).Scan(&id); err != nil {
+		t.Fatalf("load manual system feed: %v", err)
+	}
+	return id
+}
+
 func storyTestInsertArticle(t *testing.T, pool *db.DB, in storyTestArticleInput) int64 {
 	t.Helper()
 	if in.LinkedURLs == nil {
@@ -522,5 +534,73 @@ func TestArticleEmbedderEmbedArchiveBatchDefaultsBatchSize(t *testing.T) {
 	}
 	if stored != total {
 		t.Fatalf("stored embeddings = %d, want %d", stored, total)
+	}
+}
+
+// TestArticleEmbedderStoresManualEmbeddingWithoutDownstreamJobs proves manual
+// read-it-later articles stay in article_embeddings for semantic search while
+// never entering story clustering or topic assignment.
+func TestArticleEmbedderStoresManualEmbeddingWithoutDownstreamJobs(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+
+	rssFeed := storyTestFeed(t, pool, "RSS Feed", "https://rss.example/rss")
+	manualFeed := clusteringTestManualFeed(t, pool)
+	publishedAt := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	rssID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      rssFeed,
+		Title:       "RSS article",
+		URL:         "https://rss.example/article",
+		ContentText: "RSS article body.",
+		PublishedAt: publishedAt,
+	})
+	manualID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      manualFeed,
+		Title:       "Saved manual article",
+		URL:         "https://saved.example/article",
+		ContentText: "Manual article body.",
+		PublishedAt: publishedAt,
+	})
+
+	embedder := &storyFakeEmbedder{vectors: [][]float32{{1, 0}, {0, 1}}}
+	enqueuer := &storyFakeEnqueuer{}
+	embedderImpl := NewArticleEmbedder(pool, embedder, enqueuer, "manual-embed")
+
+	if err := embedderImpl.EmbedBatch(ctx, []int64{rssID, manualID}); err != nil {
+		t.Fatalf("EmbedBatch: %v", err)
+	}
+
+	dims, vec := storyTestReadEmbedding(t, pool, rssID, "manual-embed")
+	if dims != 2 {
+		t.Fatalf("RSS dims = %d, want 2", dims)
+	}
+	storyTestAssertVector(t, "RSS embedding", vec, []float32{1, 0})
+	dims, vec = storyTestReadEmbedding(t, pool, manualID, "manual-embed")
+	if dims != 2 {
+		t.Fatalf("manual dims = %d, want 2", dims)
+	}
+	storyTestAssertVector(t, "manual embedding", vec, []float32{0, 1})
+
+	wantKeys := []string{
+		fmt.Sprintf("story_cluster:%d", rssID),
+		fmt.Sprintf("topic_assign:%d", rssID),
+	}
+	wantKinds := []string{"story_cluster", "topic_assign"}
+	if len(enqueuer.jobs) != len(wantKeys) {
+		t.Fatalf("enqueued %d jobs, want only RSS jobs %v: %#v",
+			len(enqueuer.jobs), wantKeys, enqueuer.jobs)
+	}
+	for i, wantKey := range wantKeys {
+		got := enqueuer.jobs[i]
+		if got.Kind != wantKinds[i] {
+			t.Fatalf("job %d kind = %q, want %q", i, got.Kind, wantKinds[i])
+		}
+		if got.DedupeKey != wantKey {
+			t.Fatalf("job %d dedupe key = %q, want %q", i, got.DedupeKey, wantKey)
+		}
+		if gotID := storyTestPayloadArticleID(t, got.Payload); gotID != rssID {
+			t.Fatalf("job %d payload article_id = %d, want RSS article %d", i, gotID, rssID)
+		}
 	}
 }

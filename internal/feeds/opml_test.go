@@ -56,13 +56,14 @@ type opmlTestFeedRow struct {
 	category string
 }
 
-// opmlTestLoadFeeds reads every feed with its category name, keyed by URL.
+// opmlTestLoadFeeds reads every RSS feed with its category name, keyed by URL.
 func opmlTestLoadFeeds(t *testing.T, d *db.DB) map[string]opmlTestFeedRow {
 	t.Helper()
 	rows, err := d.Query(context.Background(), `
 		SELECT f.url, f.title, COALESCE(f.site_url, ''), COALESCE(c.name, '')
 		FROM feeds f
-		LEFT JOIN categories c ON c.id = f.category_id`)
+		LEFT JOIN categories c ON c.id = f.category_id
+		WHERE f.kind != 'manual'`)
 	if err != nil {
 		t.Fatalf("query feeds: %v", err)
 	}
@@ -83,14 +84,19 @@ func opmlTestLoadFeeds(t *testing.T, d *db.DB) map[string]opmlTestFeedRow {
 	return feeds
 }
 
-// opmlTestRowCount returns the number of rows in a table.
+// opmlTestRowCount returns the number of rows in a table, excluding the manual
+// system feed seeded by migration 005.
 func opmlTestRowCount(t *testing.T, d *db.DB, table string) int {
 	t.Helper()
 	if table != "feeds" && table != "categories" {
 		t.Fatalf("opmlTestRowCount: unsupported table %q", table)
 	}
+	query := "SELECT count(*) FROM " + table
+	if table == "feeds" {
+		query += " WHERE kind != 'manual'"
+	}
 	var count int
-	if err := d.QueryRow(context.Background(), "SELECT count(*) FROM "+table).Scan(&count); err != nil {
+	if err := d.QueryRow(context.Background(), query).Scan(&count); err != nil {
 		t.Fatalf("count %s: %v", table, err)
 	}
 	return count
@@ -143,6 +149,14 @@ func TestOPMLRoundTripWithCategories(t *testing.T) {
 	}
 	if got := opmlTestRowCount(t, d, "feeds"); got != 4 {
 		t.Fatalf("feeds rows = %d, want 4", got)
+	}
+	var manualFeeds int
+	if err := d.QueryRow(context.Background(),
+		`SELECT count(*) FROM feeds WHERE kind = 'manual'`).Scan(&manualFeeds); err != nil {
+		t.Fatalf("count manual feeds: %v", err)
+	}
+	if manualFeeds != 1 {
+		t.Fatalf("manual feeds = %d, want the migration-005 system feed", manualFeeds)
 	}
 	if got := opmlTestRowCount(t, d, "categories"); got != 2 {
 		t.Fatalf("categories rows = %d, want 2", got)
@@ -200,6 +214,10 @@ func TestOPMLRoundTripWithCategories(t *testing.T) {
 	var buf bytes.Buffer
 	if err := svc.ExportOPML(ctx, &buf); err != nil {
 		t.Fatalf("ExportOPML: %v", err)
+	}
+	if exported := buf.String(); strings.Contains(exported, "edition://saved-urls") ||
+		strings.Contains(exported, "Saved URLs") {
+		t.Errorf("ExportOPML contains the manual system feed:\n%s", exported)
 	}
 
 	var exported opmlTestExported

@@ -181,10 +181,11 @@ func (c *StoryClusterer) ClusterArticle(ctx context.Context, articleID int64) (i
 func (c *StoryClusterer) loadArticle(ctx context.Context, articleID int64) (storyEmbeddedArticle, error) {
 	article := storyEmbeddedArticle{id: articleID}
 	err := c.db.QueryRow(ctx, `
-		SELECT feed_id, title, url, COALESCE(canonical_url, ''), linked_urls,
-			COALESCE(content_text, ''), COALESCE(extracted_text, ''), published_at
-		FROM articles
-		WHERE id = ?`, articleID).Scan(
+		SELECT a.feed_id, a.title, a.url, COALESCE(a.canonical_url, ''), a.linked_urls,
+			COALESCE(a.content_text, ''), COALESCE(a.extracted_text, ''), a.published_at
+		FROM articles a
+		JOIN feeds f ON f.id = a.feed_id
+		WHERE a.id = ? AND f.kind != 'manual'`, articleID).Scan(
 		&article.feedID,
 		&article.title,
 		&article.url,
@@ -254,6 +255,7 @@ func (c *StoryClusterer) linkCandidates(ctx context.Context, article storyEmbedd
 		LEFT JOIN article_embeddings e
 			ON e.article_id = a.id AND e.model = ? AND e.dims = ?
 		WHERE a.id <> ?
+			AND f.kind != 'manual'
 			AND a.published_at >= ? AND a.published_at <= ?
 			AND (
 				(? <> '' AND (a.canonical_url = ? OR EXISTS (
@@ -420,7 +422,8 @@ func (c *StoryClusterer) vectorClusterCandidates(ctx context.Context, article st
 			LIMIT 1
 		)
 		LEFT JOIN feeds f ON f.id = a.feed_id
-		WHERE sc.id IN (SELECT value FROM json_each(?))`,
+		WHERE sc.id IN (SELECT value FROM json_each(?))
+			AND COALESCE(f.kind, '') != 'manual'`,
 		db.JSONInt64s(clusterIDs),
 	)
 	if err != nil {
@@ -528,6 +531,7 @@ func (c *StoryClusterer) vectorArticleCandidates(ctx context.Context, article st
 		JOIN feeds f ON f.id = a.feed_id
 		JOIN article_embeddings e ON e.article_id = a.id AND e.model = ?
 		WHERE a.id IN (SELECT value FROM json_each(?))
+			AND f.kind != 'manual'
 			AND a.published_at >= ? AND a.published_at <= ?
 			AND NOT EXISTS (
 				SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id

@@ -25,6 +25,8 @@ type RouterDeps struct {
 	Editions  *service.EditionService
 	Coverage  *service.CoverageService
 	Prompts   *service.PromptService
+	Saved     *service.SavedService
+	Tokens    *service.TokenService
 	SPAFS     fs.FS
 }
 
@@ -37,6 +39,8 @@ type handlers struct {
 	editions  *service.EditionService
 	coverage  *service.CoverageService
 	prompts   *service.PromptService
+	saved     *service.SavedService
+	tokens    *service.TokenService
 }
 
 // NewRouter mounts Edition's JSON API and the SPA fallback on a ServeMux.
@@ -56,6 +60,8 @@ func NewRouter(deps RouterDeps) http.Handler {
 		editions:  deps.Editions,
 		coverage:  deps.Coverage,
 		prompts:   deps.Prompts,
+		saved:     deps.Saved,
+		tokens:    deps.Tokens,
 	}
 	mux := http.NewServeMux()
 
@@ -99,6 +105,13 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("GET /api/settings/prompts", auth.RequireAuth(http.HandlerFunc(h.listPrompts)))
 	mux.Handle("PUT /api/settings/prompts/{key}", auth.RequireAuth(http.HandlerFunc(h.updatePrompt)))
 	mux.Handle("DELETE /api/settings/prompts/{key}", auth.RequireAuth(http.HandlerFunc(h.resetPrompt)))
+	mux.Handle("POST /api/saved", auth.RequireAuth(http.HandlerFunc(h.saveURL)))
+	mux.Handle("PATCH /api/saved/{id}", auth.RequireAuth(http.HandlerFunc(h.updateSaved)))
+	mux.Handle("POST /api/saved/{id}/refetch", auth.RequireAuth(http.HandlerFunc(h.refetchSaved)))
+	mux.Handle("DELETE /api/saved/{id}", auth.RequireAuth(http.HandlerFunc(h.deleteSaved)))
+	mux.Handle("GET /api/settings/tokens", auth.RequireAuth(http.HandlerFunc(h.listTokens)))
+	mux.Handle("POST /api/settings/tokens", auth.RequireAuth(http.HandlerFunc(h.createToken)))
+	mux.Handle("DELETE /api/settings/tokens/{id}", auth.RequireAuth(http.HandlerFunc(h.deleteToken)))
 
 	// Unknown API paths always answer with a JSON 404; every other path is
 	// the SPA's to resolve.

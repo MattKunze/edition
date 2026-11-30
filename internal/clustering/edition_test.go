@@ -612,3 +612,92 @@ func TestEditionGeneratorPartialTopicFailureAndErrEditionEmpty(t *testing.T) {
 		t.Fatalf("SortOrder = %d, want contiguous 0", edition.TopicBriefs[0].SortOrder)
 	}
 }
+
+// TestEditionGeneratorExcludesManualFeedArticles proves saving a URL never
+// triggers HasNewArticlesSinceLatest and never enters a Front Page edition.
+func TestEditionGeneratorExcludesManualFeedArticles(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
+
+	rssFeed := storyTestFeed(t, pool, "Alpha News", "https://alpha.example/rss")
+	manualFeed := clusteringTestManualFeed(t, pool)
+	topicID := editionTestTopic(t, pool, "longreads", "Longreads", "Saved longform reading", "auto", "")
+
+	manualArticle := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      manualFeed,
+		Title:       "Saved manual longread",
+		URL:         "https://saved.example/longread",
+		ContentText: "A manually saved longread body.",
+		PublishedAt: now.Add(-time.Hour),
+	})
+	editionTestTagArticle(t, pool, manualArticle, topicID)
+
+	fake := &editionFakeGenerator{
+		defaultReply: editionTopicReply{summaryMD: "A brief."},
+		blurb:        "A blurb.",
+	}
+	generator := NewEditionGenerator(pool, fake, "test-llm", "UTC", nil)
+
+	hasNew, err := generator.HasNewArticlesSinceLatest(ctx)
+	if err != nil {
+		t.Fatalf("HasNewArticlesSinceLatest with only a manual article: %v", err)
+	}
+	if hasNew {
+		t.Fatal("HasNewArticlesSinceLatest = true with only a manual article, want false")
+	}
+	if _, err := generator.GenerateEdition(ctx, now); !errors.Is(err, ErrEditionEmpty) {
+		t.Fatalf("GenerateEdition with only a manual article error = %v, want ErrEditionEmpty", err)
+	}
+	if fake.callCount() != 0 {
+		t.Fatalf("generator calls with only a manual article = %d, want 0", fake.callCount())
+	}
+
+	rssArticle := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      rssFeed,
+		Title:       "RSS longread",
+		URL:         "https://alpha.example/longread",
+		ContentText: "An RSS longread body.",
+		PublishedAt: now.Add(-2 * time.Hour),
+	})
+	editionTestTagArticle(t, pool, rssArticle, topicID)
+
+	hasNew, err = generator.HasNewArticlesSinceLatest(ctx)
+	if err != nil {
+		t.Fatalf("HasNewArticlesSinceLatest with an RSS article: %v", err)
+	}
+	if !hasNew {
+		t.Fatal("HasNewArticlesSinceLatest = false with an RSS article, want true")
+	}
+	edition, err := generator.GenerateEdition(ctx, now)
+	if err != nil {
+		t.Fatalf("GenerateEdition with an RSS article: %v", err)
+	}
+	if edition.SourceArticleCount != 1 {
+		t.Fatalf("source_article_count = %d, want 1", edition.SourceArticleCount)
+	}
+	input := editionFakeInput(t, fake, "Topic: Longreads")
+	if !strings.Contains(input, fmt.Sprintf("Article ID %d", rssArticle)) {
+		t.Fatalf("edition prompt missing the RSS article: %s", input)
+	}
+	if strings.Contains(input, fmt.Sprintf("Article ID %d", manualArticle)) {
+		t.Fatalf("edition prompt contains the manual article: %s", input)
+	}
+
+	freshManual := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      manualFeed,
+		Title:       "Fresh saved manual longread",
+		URL:         "https://saved.example/fresh-longread",
+		ContentText: "Another manually saved longread body.",
+		PublishedAt: now.Add(time.Hour),
+	})
+	editionTestTagArticle(t, pool, freshManual, topicID)
+
+	hasNew, err = generator.HasNewArticlesSinceLatest(ctx)
+	if err != nil {
+		t.Fatalf("HasNewArticlesSinceLatest after a fresh manual article: %v", err)
+	}
+	if hasNew {
+		t.Fatal("HasNewArticlesSinceLatest = true after only a fresh manual article, want false")
+	}
+}

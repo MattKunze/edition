@@ -522,3 +522,46 @@ func TestCoverageServiceStandardDimensionQueries(t *testing.T) {
 		})
 	}
 }
+
+// TestCoverageIncludesManualSavedArticles proves read-it-later bookmarks stay
+// eligible for Previous Coverage as prior reading context.
+func TestCoverageIncludesManualSavedArticles(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	const modelName = "coverage-manual"
+	now := time.Now().UTC().Truncate(time.Second)
+	rssFeed := seedCoverageFeed(t, ctx, d, "Manual Coverage RSS", "https://manual-coverage.example/rss")
+	var manualFeed int64
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'manual'`).Scan(&manualFeed); err != nil {
+		t.Fatalf("load manual feed: %v", err)
+	}
+
+	current := seedCoverageArticle(t, ctx, d, rssFeed, "Acme widget launches", now.Add(-time.Hour), false)
+	seedCoverageEmbedding(t, ctx, d, current, modelName, 4, []float32{1, 0, 0, 0})
+
+	manual := insertID(t, d, `
+		INSERT INTO articles (feed_id, guid, url, title, content_text, published_at, is_read, is_saved, saved_at)
+		VALUES (?, 'manual-coverage', 'https://manual-coverage.example/archive', 'Acme widget deep dive',
+			'Acme widget deep dive background body.', ?, true, true, ?)
+		RETURNING id`,
+		manualFeed, db.FormatTime(now.Add(-10*24*time.Hour)), db.FormatTime(now.Add(-9*24*time.Hour)))
+	seedCoverageEmbedding(t, ctx, d, manual, modelName, 4, []float32{1, 0, 0, 0})
+
+	svc := service.NewCoverageService(d, nil, nil, modelName, "")
+	coverage, err := svc.GetArticlePreviousCoverage(ctx, current, false)
+	if err != nil {
+		t.Fatalf("GetArticlePreviousCoverage: %v", err)
+	}
+	if len(coverage.Items) != 1 {
+		t.Fatalf("coverage items = %d, want 1 manual bookmark (%+v)", len(coverage.Items), coverage.Items)
+	}
+	item := coverage.Items[0]
+	if item.Kind != "article" || item.ID != manual || item.ArticleID != manual {
+		t.Fatalf("coverage item = %+v, want manual article %d", item, manual)
+	}
+	if item.FeedTitle != "Saved URLs" {
+		t.Errorf("manual coverage feed title = %q, want Saved URLs", item.FeedTitle)
+	}
+}

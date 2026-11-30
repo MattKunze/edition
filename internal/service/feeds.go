@@ -77,9 +77,11 @@ func scanFeed(row rowScanner) (*model.Feed, error) {
 	return feed, nil
 }
 
-// ListFeeds returns every feed ordered by title (case-insensitive) and id.
+// ListFeeds returns every subscribed feed ordered by title (case-insensitive)
+// and id. The read-it-later system feed is not a subscription and stays hidden.
 func (s *FeedService) ListFeeds(ctx context.Context) ([]model.Feed, error) {
 	rows, err := s.db.Query(ctx, feedSelect+`
+		WHERE f.kind != 'manual'
 		ORDER BY lower(f.title), f.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list feeds: %w", err)
@@ -209,7 +211,7 @@ func (s *FeedService) UpdateFeed(ctx context.Context, id int64, patch FeedUpdate
 	defer func() { _ = tx.Rollback() }()
 
 	var currentURL string
-	if err := tx.QueryRow(ctx, `SELECT url FROM feeds WHERE id = ?`, id).Scan(&currentURL); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT url FROM feeds WHERE id = ? AND kind != 'manual'`, id).Scan(&currentURL); err != nil {
 		if errors.Is(err, db.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -301,9 +303,10 @@ func (s *FeedService) triggerBackgroundPoll(ctx context.Context, feedID int64) {
 	}()
 }
 
-// DeleteFeed removes a feed and, by cascade, its articles.
+// DeleteFeed removes a subscribed feed and, by cascade, its articles. The
+// read-it-later system feed is protected and reports ErrNotFound.
 func (s *FeedService) DeleteFeed(ctx context.Context, id int64) error {
-	tag, err := s.db.Exec(ctx, `DELETE FROM feeds WHERE id = ?`, id)
+	tag, err := s.db.Exec(ctx, `DELETE FROM feeds WHERE id = ? AND kind != 'manual'`, id)
 	if err != nil {
 		return fmt.Errorf("delete feed %d: %w", id, err)
 	}
@@ -349,7 +352,7 @@ func (s *FeedService) GetHealth(ctx context.Context) (*model.HealthStatus, error
 		return nil, fmt.Errorf("count pending jobs: %w", err)
 	}
 	if err := s.db.QueryRow(ctx,
-		`SELECT count(*) FROM feeds`).Scan(&status.FeedCount); err != nil {
+		`SELECT count(*) FROM feeds WHERE kind != 'manual'`).Scan(&status.FeedCount); err != nil {
 		return nil, fmt.Errorf("count feeds: %w", err)
 	}
 	if err := s.db.QueryRow(ctx,

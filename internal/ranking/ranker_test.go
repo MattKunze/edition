@@ -310,3 +310,32 @@ func rankerTestIsRead(t *testing.T, ctx context.Context, d *db.DB, articleID int
 	}
 	return isRead
 }
+
+// TestRankerRecomputeRecentSkipsManualFeedArticles proves the attention
+// firewall never scores read-it-later bookmarks.
+func TestRankerRecomputeRecentSkipsManualFeedArticles(t *testing.T) {
+	ctx := context.Background()
+	d := db.NewTestDB(t)
+
+	rssFeed := rankerTestSeedFeed(t, ctx, d, "https://example.com/rss.xml", "RSS Feed")
+	var manualFeedID int64
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'manual'`).Scan(&manualFeedID); err != nil {
+		t.Fatalf("load manual system feed: %v", err)
+	}
+
+	now := time.Now().UTC()
+	rssID := rankerTestSeedArticle(t, ctx, d, rssFeed, "rss-article", "RSS article", now.Add(-time.Hour), false)
+	manualID := rankerTestSeedArticle(t, ctx, d, manualFeedID, "manual-article", "Saved manual article", now.Add(-2*time.Hour), false)
+
+	ranker := NewRanker(d, "emb-test", -0.35)
+	if err := ranker.RecomputeRecent(ctx); err != nil {
+		t.Fatalf("RecomputeRecent: %v", err)
+	}
+
+	if _, _, ok := rankerTestScore(t, ctx, d, rssID); !ok {
+		t.Error("RSS article has no article_scores row")
+	}
+	if _, _, ok := rankerTestScore(t, ctx, d, manualID); ok {
+		t.Error("manual article has an article_scores row, want it skipped")
+	}
+}

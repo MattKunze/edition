@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -187,6 +188,7 @@ func (s *MutationService) markStreamRead(ctx context.Context, scope string, scop
 			read_at = ?,
 			state_updated_at = ?
 		WHERE is_read = false
+		  AND articles.feed_id NOT IN (SELECT id FROM feeds WHERE kind = 'manual')
 		  `+cutoff+`
 		  AND `+predicate+`
 		RETURNING id`, args...)
@@ -240,9 +242,39 @@ func (s *MutationService) SetArticlesReadBulk(ctx context.Context, articleIDs []
 }
 
 // SetArticleSaved marks one article saved or unsaved, updating saved_at and
-// state_updated_at. It returns ErrNotFound when the article does not exist.
+// state_updated_at. Unsaving a read-it-later bookmark deletes it rather than
+// leaving an invisible orphan; subscribed-feed articles keep their row. It
+// returns ErrNotFound when the article does not exist.
 func (s *MutationService) SetArticleSaved(ctx context.Context, articleID int64, isSaved bool) error {
 	now := db.Now()
+	if !isSaved {
+		var feedKind string
+		err := s.db.QueryRow(ctx, `
+			SELECT f.kind
+			FROM articles a
+			JOIN feeds f ON f.id = a.feed_id
+			WHERE a.id = ?`, articleID).Scan(&feedKind)
+		if errors.Is(err, db.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("load article %d feed kind: %w", articleID, err)
+		}
+		if feedKind == "manual" {
+			tag, err := s.db.Exec(ctx, `DELETE FROM articles WHERE id = ?`, articleID)
+			if err != nil {
+				return fmt.Errorf("delete manual article %d: %w", articleID, err)
+			}
+			n, err := tag.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("delete manual article %d: %w", articleID, err)
+			}
+			if n == 0 {
+				return ErrNotFound
+			}
+			return nil
+		}
+	}
 	var savedAt any
 	if isSaved {
 		savedAt = now

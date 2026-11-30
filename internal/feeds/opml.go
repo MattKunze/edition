@@ -146,6 +146,7 @@ func (s *OPMLService) ExportOPML(ctx context.Context, w io.Writer) error {
 		SELECT f.url, f.title, COALESCE(f.site_url, ''), COALESCE(c.name, '')
 		FROM feeds f
 		LEFT JOIN categories c ON c.id = f.category_id
+		WHERE f.kind != 'manual'
 		ORDER BY c.name, f.title`)
 	if err != nil {
 		return fmt.Errorf("query feeds for OPML: %w", err)

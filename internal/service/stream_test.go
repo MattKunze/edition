@@ -515,12 +515,24 @@ func TestStreamFullTextSearchAndSavedScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetStream saved chrono: %v", err)
 	}
-	requireItemIDs(t, savedPage, []int64{savedNew, savedMid, savedOld})
+	// filter=unread drops the already-read saved item.
+	requireItemIDs(t, savedPage, []int64{savedNew, savedOld})
 	if slices.Contains(pageItemIDs(savedPage), unsaved) {
 		t.Errorf("saved page contains unsaved article %d", unsaved)
 	}
-	if !savedPage.Items[1].IsRead {
-		t.Error("saved page dropped filtered read state: saved middle should still be in place with IsRead=true")
+
+	savedAll, err := svc.GetStream(ctx, model.StreamQuery{
+		Scope:  "saved",
+		Sort:   "chrono",
+		Filter: "all",
+	})
+	if err != nil {
+		t.Fatalf("GetStream saved all chrono: %v", err)
+	}
+	// filter=all includes archived (read) saved items, newest saved first.
+	requireItemIDs(t, savedAll, []int64{savedNew, savedMid, savedOld})
+	if !savedAll.Items[1].IsRead {
+		t.Error("saved all page dropped saved middle read state, want IsRead=true")
 	}
 }
 
@@ -1081,5 +1093,230 @@ func TestStreamClusterMemberSnippetsPreviewHTMLAndLeadImage(t *testing.T) {
 	}
 	if longArticle.ImageURL != essayURL {
 		t.Errorf("GetArticle long essay ImageURL = %q, want %q", longArticle.ImageURL, essayURL)
+	}
+}
+
+// seedSavedArticle inserts an article with read/saved state, an optional
+// source_meta JSON document, and an extraction status.
+func seedSavedArticle(
+	t *testing.T, d *db.DB, feedID int64, title string, publishedAt time.Time,
+	isRead, isSaved bool, savedAt *time.Time, sourceMeta, extractionStatus, extractedHTML string,
+) int64 {
+	t.Helper()
+	slug := strings.ToLower(strings.ReplaceAll(title, " ", "-"))
+	return insertID(t, d, `
+		INSERT INTO articles (
+			feed_id, guid, url, title, extracted_html, extracted_text,
+			extraction_status, source_meta, published_at, is_read, is_saved, saved_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		RETURNING id`,
+		feedID, slug, "https://example.com/saved/"+slug, title,
+		extractedHTML, title+" readable body.", extractionStatus, sourceMeta,
+		db.FormatTime(publishedAt), isRead, isSaved, db.FormatNullTime(savedAt))
+}
+
+func loadManualFeedID(t *testing.T, d *db.DB) int64 {
+	t.Helper()
+	var id int64
+	if err := d.QueryRow(context.Background(),
+		`SELECT id FROM feeds WHERE kind = 'manual' ORDER BY id LIMIT 1`).Scan(&id); err != nil {
+		t.Fatalf("load manual feed: %v", err)
+	}
+	return id
+}
+
+// TestStreamSavedCountsAndSavedQueue proves SavedCount is the unread saved
+// queue and SavedTotal is every saved item, and that the saved stream honors
+// the unread filter, orders by saved_at DESC, displays the site name or domain
+// instead of the system feed title, and falls back to source_meta.image_url.
+func TestStreamSavedCountsAndSavedQueue(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	svc := service.NewStreamService(d)
+
+	now := time.Now().UTC()
+	rssFeed := seedFeed(t, d, "RSS Feed")
+	manualFeed := loadManualFeedID(t, d)
+
+	rssUnread := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "Feed unread", ContentText: "Feed unread body.", PublishedAt: now.Add(-time.Hour),
+	})
+	rssSavedUnreadAt := now.Add(-45 * time.Minute)
+	rssSavedUnread := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "Feed saved unread", ContentText: "Feed saved unread body.",
+		PublishedAt: now.Add(-2 * time.Hour), IsSaved: true, SavedAt: &rssSavedUnreadAt,
+	})
+	rssSavedReadAt := now.Add(-time.Hour)
+	rssSavedRead := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "Feed saved read", ContentText: "Feed saved read body.",
+		PublishedAt: now.Add(-3 * time.Hour), IsRead: true, IsSaved: true, SavedAt: &rssSavedReadAt,
+	})
+
+	manualUnreadAt := now.Add(-30 * time.Minute)
+	manualUnread := seedSavedArticle(t, d, manualFeed, "Manual site story", now.Add(-4*time.Hour),
+		false, true, &manualUnreadAt,
+		`{"site_name":"Example Site","note":"read later","image_url":"https://cdn.example/cover.jpg"}`, "ok",
+		`<p>manual body</p>`)
+	manualReadAt := now.Add(-3 * time.Hour)
+	manualRead := seedSavedArticle(t, d, manualFeed, "Manual domain story", now.Add(-5*time.Hour),
+		true, true, &manualReadAt,
+		`{"domain":"domain.example","extraction_error":"HTTP 403 Forbidden"}`, "failed", "")
+	manualPlainAt := now.Add(-4 * time.Hour)
+	manualPlain := seedSavedArticle(t, d, manualFeed, "Manual plain story", now.Add(-6*time.Hour),
+		true, true, &manualPlainAt, `null`, "none", "")
+	seedSavedArticle(t, d, manualFeed, "Manual unsaved story", now.Add(-7*time.Hour),
+		false, false, nil, `null`, "none", "")
+
+	sidebar, err := svc.GetSidebar(ctx)
+	if err != nil {
+		t.Fatalf("GetSidebar: %v", err)
+	}
+	if sidebar.SavedCount != 2 {
+		t.Errorf("SavedCount = %d, want 2 unread saved items", sidebar.SavedCount)
+	}
+	if sidebar.SavedTotal != 5 {
+		t.Errorf("SavedTotal = %d, want 5 saved items", sidebar.SavedTotal)
+	}
+	if sidebar.AllUnread != 2 {
+		t.Errorf("AllUnread = %d, want 2 subscribed unread items", sidebar.AllUnread)
+	}
+	for _, feed := range sidebar.Feeds {
+		if feed.Kind == "manual" {
+			t.Errorf("sidebar leaked the manual feed: %+v", feed)
+		}
+	}
+	all, err := svc.GetStream(ctx, model.StreamQuery{Scope: "all", Filter: "all"})
+	if err != nil {
+		t.Fatalf("GetStream all: %v", err)
+	}
+	if !slices.Contains(pageItemIDs(all), rssUnread) {
+		t.Errorf("all stream missing rss article %d", rssUnread)
+	}
+	for _, id := range []int64{manualUnread, manualRead, manualPlain} {
+		if slices.Contains(pageItemIDs(all), id) {
+			t.Errorf("all stream leaked manual article %d", id)
+		}
+	}
+
+	page, err := svc.GetStream(ctx, model.StreamQuery{Scope: "saved", Sort: "chrono", Filter: "all"})
+	if err != nil {
+		t.Fatalf("GetStream saved all: %v", err)
+	}
+	requireItemIDs(t, page, []int64{manualUnread, rssSavedUnread, rssSavedRead, manualRead, manualPlain})
+
+	manualItem := streamItem(t, page, "article", manualUnread)
+	if manualItem.FeedTitle != "Example Site" {
+		t.Errorf("manual FeedTitle = %q, want site_name Example Site", manualItem.FeedTitle)
+	}
+	if manualItem.FeedKind != "manual" {
+		t.Errorf("manual FeedKind = %q, want manual", manualItem.FeedKind)
+	}
+	if manualItem.Note != "read later" {
+		t.Errorf("manual Note = %q, want read later", manualItem.Note)
+	}
+	if manualItem.SavedAt == nil || !manualItem.SavedAt.Equal(manualUnreadAt) {
+		t.Errorf("manual SavedAt = %v, want %v", manualItem.SavedAt, manualUnreadAt)
+	}
+	if manualItem.ExtractionStatus != "ok" {
+		t.Errorf("manual ExtractionStatus = %q, want ok", manualItem.ExtractionStatus)
+	}
+	if manualItem.ImageURL != "https://cdn.example/cover.jpg" {
+		t.Errorf("manual ImageURL = %q, want source_meta.image_url", manualItem.ImageURL)
+	}
+	if domainItem := streamItem(t, page, "article", manualRead); domainItem.FeedTitle != "domain.example" {
+		t.Errorf("domain FeedTitle = %q, want domain.example", domainItem.FeedTitle)
+	}
+	if plainItem := streamItem(t, page, "article", manualPlain); plainItem.FeedTitle != "Saved" {
+		t.Errorf("plain FeedTitle = %q, want Saved", plainItem.FeedTitle)
+	}
+	if unread := streamItem(t, page, "article", rssSavedUnread); unread.FeedTitle != "RSS Feed" {
+		t.Errorf("rss FeedTitle = %q, want RSS Feed", unread.FeedTitle)
+	}
+
+	unreadPage, err := svc.GetStream(ctx, model.StreamQuery{Scope: "saved", Sort: "chrono", Filter: "unread"})
+	if err != nil {
+		t.Fatalf("GetStream saved unread: %v", err)
+	}
+	requireItemIDs(t, unreadPage, []int64{manualUnread, rssSavedUnread})
+
+	article, err := svc.GetArticle(ctx, manualUnread)
+	if err != nil {
+		t.Fatalf("GetArticle manual: %v", err)
+	}
+	if article.FeedKind != "manual" || article.FeedTitle != "Example Site" {
+		t.Errorf("GetArticle manual feed = %q/%q, want manual/Example Site", article.FeedKind, article.FeedTitle)
+	}
+	if article.Note != "read later" || article.ImageURL != "https://cdn.example/cover.jpg" {
+		t.Errorf("GetArticle manual note/image = %q/%q", article.Note, article.ImageURL)
+	}
+	readArticle, err := svc.GetArticle(ctx, manualRead)
+	if err != nil {
+		t.Fatalf("GetArticle manual read: %v", err)
+	}
+	if readArticle.ExtractionError != "HTTP 403 Forbidden" {
+		t.Errorf("GetArticle ExtractionError = %q, want HTTP 403 Forbidden", readArticle.ExtractionError)
+	}
+}
+
+// TestStreamManualFeedIsolation proves manual-feed articles never appear in
+// the all, topic, or feed streams and never contribute to unread counts.
+func TestStreamManualFeedIsolation(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	svc := service.NewStreamService(d)
+
+	now := time.Now().UTC()
+	rssFeed := seedFeed(t, d, "RSS Feed")
+	manualFeed := loadManualFeedID(t, d)
+	topicID := seedTopic(t, d, "isolation", "Isolation")
+
+	rssArticle := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "RSS only", ContentText: "RSS body.", PublishedAt: now.Add(-time.Hour),
+	})
+	manualSavedAt := now.Add(-time.Minute)
+	manualArticle := seedSavedArticle(t, d, manualFeed, "Manual only", now.Add(-2*time.Hour),
+		false, true, &manualSavedAt, `{"domain":"manual.example"}`, "ok", "<p>Manual body.</p>")
+	addArticleTopic(t, d, rssArticle, topicID, 0.9)
+	addArticleTopic(t, d, manualArticle, topicID, 0.9)
+
+	all, err := svc.GetStream(ctx, model.StreamQuery{Scope: "all", Filter: "all"})
+	if err != nil {
+		t.Fatalf("GetStream all: %v", err)
+	}
+	if slices.Contains(pageItemIDs(all), manualArticle) {
+		t.Errorf("all stream leaked manual article %d", manualArticle)
+	}
+	topicPage, err := svc.GetStream(ctx, model.StreamQuery{Scope: "topic", ScopeID: topicID, Filter: "all"})
+	if err != nil {
+		t.Fatalf("GetStream topic: %v", err)
+	}
+	if slices.Contains(pageItemIDs(topicPage), manualArticle) {
+		t.Errorf("topic stream leaked manual article %d", manualArticle)
+	}
+	manualFeedPage, err := svc.GetStream(ctx, model.StreamQuery{Scope: "feed", ScopeID: manualFeed, Filter: "all"})
+	if err != nil {
+		t.Fatalf("GetStream manual feed: %v", err)
+	}
+	if len(manualFeedPage.Items) != 0 {
+		t.Errorf("manual feed stream returned %d items, want 0", len(manualFeedPage.Items))
+	}
+	rssFeedPage, err := svc.GetStream(ctx, model.StreamQuery{Scope: "feed", ScopeID: rssFeed, Filter: "all"})
+	if err != nil {
+		t.Fatalf("GetStream rss feed: %v", err)
+	}
+	requireItemIDs(t, rssFeedPage, []int64{rssArticle})
+
+	sidebar, err := svc.GetSidebar(ctx)
+	if err != nil {
+		t.Fatalf("GetSidebar: %v", err)
+	}
+	if sidebar.AllUnread != 1 {
+		t.Errorf("AllUnread = %d, want 1 (manual excluded)", sidebar.AllUnread)
+	}
+	if topic := sidebarTopic(t, sidebar, topicID); topic.UnreadCount != 1 {
+		t.Errorf("topic UnreadCount = %d, want 1 (manual excluded)", topic.UnreadCount)
+	}
+	if sidebar.SavedCount != 1 {
+		t.Errorf("SavedCount = %d, want 1 manual unread saved item", sidebar.SavedCount)
 	}
 }

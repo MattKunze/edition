@@ -917,3 +917,172 @@ func TestTopicManagerPreviewTopicSemanticAndReadOnly(t *testing.T) {
 		t.Fatalf("topics count after preview = %d, want 0", topicCount)
 	}
 }
+
+// TestTopicManagerExcludesManualFeedFromDiscovery proves manual read-it-later
+// articles never enter the recent-article set that topic discovery clusters.
+func TestTopicManagerExcludesManualFeedFromDiscovery(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+	rssFeed := topicSeedFeed(t, pool)
+	manualFeed := clusteringTestManualFeed(t, pool)
+	now := time.Now().UTC()
+
+	for i := 0; i < 8; i++ {
+		id := topicSeedArticle(t, pool, rssFeed, i+1,
+			fmt.Sprintf("RSS topic article %d", i),
+			"RSS topic article body.", "",
+			now.Add(-time.Duration(i+1)*time.Hour))
+		vec := make([]float32, topicTestDims)
+		vec[i%2] = 1
+		topicSeedEmbedding(t, pool, id, topicTestModel, vec)
+	}
+	manualID := topicSeedArticle(t, pool, manualFeed, 900,
+		"MANUAL SAVED LONGFORM",
+		"Saved read-it-later body.", "",
+		now.Add(-30*time.Minute))
+	manualVec := make([]float32, topicTestDims)
+	manualVec[0] = 1
+	topicSeedEmbedding(t, pool, manualID, topicTestModel, manualVec)
+
+	llm := &topicStubLLM{planJSON: `{"keep":[],"create":[],"archive":[]}`}
+	mgr := NewTopicManager(pool, &topicStubDecider{}, llm, TopicConfig{
+		EmbedModel:   topicTestModel,
+		DeciderModel: "test-decider",
+		LLMModel:     "test-llm",
+	})
+
+	loaded, err := mgr.topicLoadRecentArticles(ctx, topicTestModel, 30)
+	if err != nil {
+		t.Fatalf("topicLoadRecentArticles: %v", err)
+	}
+	if len(loaded) != 8 {
+		t.Fatalf("loaded %d discovery articles, want 8", len(loaded))
+	}
+	for _, article := range loaded {
+		if article.ID == manualID {
+			t.Fatalf("discovery loader included manual article %d", manualID)
+		}
+	}
+
+	if err := mgr.DiscoverTopics(ctx, 30); err != nil {
+		t.Fatalf("DiscoverTopics: %v", err)
+	}
+	if llm.calls != 1 {
+		t.Fatalf("discovery LLM calls = %d, want 1", llm.calls)
+	}
+	if strings.Contains(llm.lastInput, "MANUAL SAVED LONGFORM") {
+		t.Fatalf("discovery LLM input contains the manual article: %s", llm.lastInput)
+	}
+}
+
+// TestTopicManagerBackfillTopicExcludesManualFeed proves BackfillTopic never
+// scores or assigns a manual read-it-later article.
+func TestTopicManagerBackfillTopicExcludesManualFeed(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+	rssFeed := topicSeedFeed(t, pool)
+	manualFeed := clusteringTestManualFeed(t, pool)
+	now := time.Now().UTC()
+
+	topicID := topicSeedTopic(t, pool, "manual-exclusion", "Manual Exclusion", "Saved longreads", "active")
+	manualID := topicSeedArticle(t, pool, manualFeed, 901,
+		"MANUAL SAVED BOOKMARK",
+		"Saved read-it-later body.", "",
+		now.Add(-time.Hour))
+	rssID := topicSeedArticle(t, pool, rssFeed, 902,
+		"RSS article",
+		"RSS article body.", "",
+		now.Add(-2*time.Hour))
+	vec := make([]float32, topicTestDims)
+	vec[0] = 1
+	topicSeedEmbedding(t, pool, manualID, topicTestModel, vec)
+	topicSeedEmbedding(t, pool, rssID, topicTestModel, vec)
+
+	decider := &topicFuncDecider{
+		fn: func(state string, prompts map[string]string) map[string]float64 {
+			if strings.Contains(state, "MANUAL SAVED BOOKMARK") {
+				return map[string]float64{"manual-exclusion": 0.99}
+			}
+			return map[string]float64{"manual-exclusion": 0.01}
+		},
+	}
+	mgr := NewTopicManager(pool, decider, &topicStubLLM{}, TopicConfig{
+		EmbedModel:   topicTestModel,
+		DeciderModel: "test-decider",
+	})
+
+	matched, err := mgr.BackfillTopic(ctx, topicID, 14)
+	if err != nil {
+		t.Fatalf("BackfillTopic: %v", err)
+	}
+	if matched != 0 {
+		t.Fatalf("BackfillTopic matched = %d, want 0", matched)
+	}
+	var assigned bool
+	if err := pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM article_topics WHERE article_id = ? AND topic_id = ?)`,
+		manualID, topicID).Scan(&assigned); err != nil {
+		t.Fatalf("check manual topic assignment: %v", err)
+	}
+	if assigned {
+		t.Fatal("BackfillTopic assigned a manual read-it-later article")
+	}
+}
+
+// TestTopicManagerPreviewTopicExcludesManualFeed proves custom-topic previews
+// never score a manual read-it-later article as a candidate.
+func TestTopicManagerPreviewTopicExcludesManualFeed(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+	rssFeed := topicSeedFeed(t, pool)
+	manualFeed := clusteringTestManualFeed(t, pool)
+	now := time.Now().UTC()
+
+	manualID := topicSeedArticle(t, pool, manualFeed, 903,
+		"MANUAL SAVED PREVIEW",
+		"Saved read-it-later body.", "",
+		now.Add(-time.Hour))
+	topicSeedArticle(t, pool, rssFeed, 904,
+		"RSS preview article",
+		"RSS preview body.", "",
+		now.Add(-2*time.Hour))
+	vec := make([]float32, topicTestDims)
+	vec[0] = 1
+	topicSeedEmbedding(t, pool, manualID, topicTestModel, vec)
+
+	var (
+		mu        sync.Mutex
+		sawManual bool
+	)
+	decider := &topicFuncDecider{
+		fn: func(state string, prompts map[string]string) map[string]float64 {
+			mu.Lock()
+			if strings.Contains(state, "MANUAL SAVED PREVIEW") {
+				sawManual = true
+			}
+			mu.Unlock()
+			if strings.Contains(state, "MANUAL SAVED PREVIEW") {
+				return map[string]float64{"preview": 0.99}
+			}
+			return map[string]float64{"preview": 0.01}
+		},
+	}
+	mgr := NewTopicManager(pool, decider, &topicStubLLM{}, TopicConfig{
+		EmbedModel:   topicTestModel,
+		DeciderModel: "test-decider",
+	}).WithEmbedder(&topicStubEmbedder{vec: vec})
+
+	preview, err := mgr.PreviewTopic(ctx, "Saved Longreads", "Long saved read-it-later bookmarks.", 14)
+	if err != nil {
+		t.Fatalf("PreviewTopic: %v", err)
+	}
+	mu.Lock()
+	manualScored := sawManual
+	mu.Unlock()
+	if manualScored {
+		t.Fatal("PreviewTopic scored a manual read-it-later article")
+	}
+	if len(preview.Matches) != 0 {
+		t.Fatalf("preview matches = %+v, want none", preview.Matches)
+	}
+}

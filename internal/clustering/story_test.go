@@ -804,3 +804,75 @@ func TestStoryClustererIgnoresHomepageLinksAndCrossMatchesCanonicalToLinked(t *t
 		t.Fatalf("unrelated FT homepage candidates leaked into decider state: %q", decider2.states[0])
 	}
 }
+
+// TestStoryClustererNeverClustersManualFeedArticles proves an RSS article cannot
+// absorb a manually saved URL through a shared canonical or linked URL, and
+// that clustering a manual article directly is rejected.
+func TestStoryClustererNeverClustersManualFeedArticles(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	sharedURL := "https://news.example.com/saved-longread"
+
+	rssFeed := storyTestFeed(t, pool, "RSS Feed", "https://rss.example/rss")
+	manualFeed := clusteringTestManualFeed(t, pool)
+
+	rssID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:       rssFeed,
+		Title:        "RSS coverage",
+		URL:          "https://rss.example/coverage",
+		CanonicalURL: "https://rss.example/coverage",
+		LinkedURLs:   []string{sharedURL},
+		ContentText:  "RSS coverage body.",
+		PublishedAt:  t0,
+	})
+	manualID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:       manualFeed,
+		Title:        "Saved longread",
+		URL:          sharedURL,
+		CanonicalURL: sharedURL,
+		ContentText:  "Saved longread body.",
+		PublishedAt:  t0.Add(-time.Hour),
+	})
+
+	storyTestInsertEmbedding(t, pool, rssID, "manual-test-embed", []float32{1, 0, 0})
+	storyTestInsertEmbedding(t, pool, manualID, "manual-test-embed", []float32{1, 0, 0})
+
+	decider := &storyFakeDecider{scoresByCall: []map[string]float64{{"cand_1": 0.99}}}
+	enqueuer := &storyFakeEnqueuer{}
+	clusterer := NewStoryClusterer(pool, decider, enqueuer, StoryConfig{
+		EmbedModel:   "manual-test-embed",
+		DeciderModel: "test-decider",
+	})
+
+	clusterID, err := clusterer.ClusterArticle(ctx, rssID)
+	if err != nil {
+		t.Fatalf("ClusterArticle(RSS): %v", err)
+	}
+	if clusterID != 0 {
+		t.Fatalf("ClusterArticle(RSS) cluster id = %d, want 0 so the manual article stays out", clusterID)
+	}
+	if decider.calls != 0 {
+		t.Fatalf("decider calls = %d, want 0 when only a manual article matches", decider.calls)
+	}
+	if len(enqueuer.jobs) != 0 {
+		t.Fatalf("jobs = %#v, want none", enqueuer.jobs)
+	}
+
+	if _, err := clusterer.ClusterArticle(ctx, manualID); err == nil {
+		t.Fatal("ClusterArticle(manual article) succeeded, want the manual feed to be rejected")
+	}
+
+	var clusters, memberships int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM story_clusters`).Scan(&clusters); err != nil {
+		t.Fatalf("count clusters: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM story_cluster_articles WHERE article_id IN (?, ?)`,
+		rssID, manualID).Scan(&memberships); err != nil {
+		t.Fatalf("count cluster memberships: %v", err)
+	}
+	if clusters != 0 || memberships != 0 {
+		t.Fatalf("clusters = %d, memberships = %d, want 0 and 0", clusters, memberships)
+	}
+}

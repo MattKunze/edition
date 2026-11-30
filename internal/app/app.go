@@ -230,6 +230,8 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 	if aiReady {
 		topicService = topicService.WithPreviewer(topics)
 	}
+	tokenService := service.NewTokenService(d)
+	savedService := service.NewSavedService(d, httpClient, queue, stream, aiReady)
 
 	auth, err := api.NewAuthManager(cfg.Password, cfg.PasswordHash, cfg.SessionSecret)
 	if err != nil {
@@ -238,6 +240,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		}
 		return nil, fmt.Errorf("app: configure auth: %w", err)
 	}
+	auth = auth.WithAPIToken(cfg.APIToken).WithTokenVerifier(tokenService)
 
 	spaFS, err := web.DistFS()
 	if err != nil {
@@ -256,6 +259,8 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Editions:  editionService,
 		Coverage:  coverageService,
 		Prompts:   promptService,
+		Saved:     savedService,
+		Tokens:    tokenService,
 		SPAFS:     spaFS,
 	})
 

@@ -231,3 +231,89 @@ func TestStreamServiceGetSyncFullAndIncrementalDelta(t *testing.T) {
 		t.Fatalf("5s lookback delta missed article %d written 2s before cursor", a2)
 	}
 }
+
+// TestStreamServiceSyncManualSavedAndHydrationDelta proves full sync carries
+// manually saved articles with their extracted body while excluding unsaved
+// manual rows from the recent window, and that a post-hydration
+// state_updated_at bump rides the next delta.
+func TestStreamServiceSyncManualSavedAndHydrationDelta(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	streamSvc := service.NewStreamService(d)
+
+	var manualFeed int64
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'manual'`).Scan(&manualFeed); err != nil {
+		t.Fatalf("load manual feed: %v", err)
+	}
+	now := time.Now().UTC()
+	manualSaved := queryID(t, ctx, d, `
+		INSERT INTO articles (
+			feed_id, guid, url, title, extracted_html, extracted_text, extraction_status,
+			source_meta, published_at, is_read, is_saved, saved_at, state_updated_at
+		) VALUES (?, 'manual-guid', 'https://manual.example/saved', 'Manual Saved',
+			'<p>First saved body</p>', 'First saved body', 'ok',
+			'{"image_url":"https://manual.example/cover.jpg"}', ?, false, true, ?, ?)
+		RETURNING id`,
+		manualFeed, db.FormatTime(now.Add(-48*time.Hour)), db.FormatTime(now.Add(-time.Hour)),
+		db.FormatTime(now.Add(-time.Hour)))
+	manualRecentUnsaved := queryID(t, ctx, d, `
+		INSERT INTO articles (
+			feed_id, guid, url, title, extracted_text, extraction_status,
+			published_at, is_read, is_saved, state_updated_at
+		) VALUES (?, 'manual-recent', 'https://manual.example/recent', 'Manual Recent',
+			'Recent unsaved body', 'ok', ?, false, false, ?)
+		RETURNING id`,
+		manualFeed, db.FormatTime(now.Add(-time.Minute)), db.FormatTime(now.Add(-time.Minute)))
+
+	full, err := streamSvc.GetSync(ctx, nil, 100)
+	if err != nil {
+		t.Fatalf("GetSync full: %v", err)
+	}
+	var savedFound bool
+	for _, article := range full.Articles {
+		if article.ID == manualRecentUnsaved {
+			t.Errorf("full sync recent_ids included unsaved manual article %d", manualRecentUnsaved)
+		}
+		if article.ID != manualSaved {
+			continue
+		}
+		savedFound = true
+		if article.FeedKind != "manual" {
+			t.Errorf("manual saved FeedKind = %q, want manual", article.FeedKind)
+		}
+		if article.ExtractedHTML != "<p>First saved body</p>" {
+			t.Errorf("manual saved ExtractedHTML = %q", article.ExtractedHTML)
+		}
+		if article.ImageURL != "https://manual.example/cover.jpg" {
+			t.Errorf("manual saved ImageURL = %q, want source_meta.image_url", article.ImageURL)
+		}
+	}
+	if !savedFound {
+		t.Fatalf("full sync missing manual saved article %d", manualSaved)
+	}
+
+	if _, err := d.Exec(ctx, `
+		UPDATE articles SET extracted_html = '<p>Hydrated body</p>',
+			extracted_text = 'Hydrated body', state_updated_at = ?
+		WHERE id = ?`, db.Now(), manualSaved); err != nil {
+		t.Fatalf("bump hydration state: %v", err)
+	}
+	delta, err := streamSvc.GetSync(ctx, &full.ServerTime, 100)
+	if err != nil {
+		t.Fatalf("GetSync delta: %v", err)
+	}
+	var deltaFound bool
+	for _, article := range delta.Articles {
+		if article.ID == manualSaved {
+			deltaFound = true
+			if article.ExtractedHTML != "<p>Hydrated body</p>" {
+				t.Errorf("delta ExtractedHTML = %q, want hydrated body", article.ExtractedHTML)
+			}
+		}
+	}
+	if !deltaFound {
+		t.Fatalf("delta sync missed post-hydration update for article %d", manualSaved)
+	}
+}
