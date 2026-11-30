@@ -242,6 +242,48 @@ describe('QuickSwitcher URL capture', () => {
     expect(onSaveUrl).toHaveBeenCalledWith('https://example.com/story')
   })
 
+  it('offsets topic highlighting by the save entry and Enter selects the highlighted topic', () => {
+    const url = 'https://photography.example/story'
+    const urlTopic = topic(90, `${url} topic`)
+    const { props } = renderSaveSwitcher({ topics: [urlTopic], feeds: [] })
+
+    fireEvent.change(searchInput(), {
+      target: { value: url },
+    })
+    fireEvent.keyDown(searchInput(), { key: 'ArrowDown' })
+
+    expect(screen.getByRole('option', { name: urlTopic.name })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    fireEvent.keyDown(searchInput(), { key: 'Enter' })
+    expect(props.onSelectTopic).toHaveBeenCalledWith(urlTopic)
+  })
+
+  it('offsets feed highlighting by the save entry and matched topics', () => {
+    const url = 'https://css.example/story'
+    const urlTopic = topic(91, `${url} topic`)
+    const urlFeed = feed(92, `${url} feed`)
+    const { props } = renderSaveSwitcher({ topics: [urlTopic], feeds: [urlFeed] })
+
+    fireEvent.change(searchInput(), {
+      target: { value: url },
+    })
+    fireEvent.keyDown(searchInput(), { key: 'ArrowDown' })
+    expect(screen.getByRole('option', { name: urlTopic.name })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    fireEvent.keyDown(searchInput(), { key: 'ArrowDown' })
+
+    expect(screen.getByRole('option', { name: urlFeed.title })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    fireEvent.keyDown(searchInput(), { key: 'Enter' })
+    expect(props.onSelectFeed).toHaveBeenCalledWith(urlFeed)
+  })
+
   it('does not offer the save entry without an onSaveUrl callback', () => {
     renderSwitcher()
 

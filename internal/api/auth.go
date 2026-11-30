@@ -124,8 +124,13 @@ func (a *AuthManager) Authenticated(r *http.Request) bool {
 
 // bearerToken extracts the token from an Authorization header with a
 // case-insensitive "Bearer " prefix. The second result reports whether the
-// header used the Bearer scheme at all, even when the token is empty.
+// header used the Bearer scheme at all, even when the token is empty. A bare
+// "Bearer" scheme with no trailing space is a malformed Bearer credential, not
+// a reason to fall back to the session cookie.
 func bearerToken(header string) (string, bool) {
+	if strings.EqualFold(strings.TrimSpace(header), "Bearer") {
+		return "", true
+	}
 	const prefix = "Bearer "
 	if len(header) < len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
 		return "", false

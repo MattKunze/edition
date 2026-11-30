@@ -167,19 +167,47 @@ func (s *SavedService) RefetchSaved(ctx context.Context, id int64) (model.Articl
 	page := feeds.ExtractFromURL(extractCtx, s.httpClient, target.URL)
 	cancel()
 
-	meta := decodeSavedMeta(target.SourceMeta)
-	if err := s.applyExtractedPage(ctx, target, page, meta); err != nil {
+	if err := s.withSavedTx(ctx, id, func(tx *db.Tx, meta map[string]any) error {
+		if err := s.applyExtractedPage(ctx, tx, target, page, meta); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE articles SET source_meta = ?, state_updated_at = ? WHERE id = ?`,
+			encodeSavedMeta(meta), db.Now(), id); err != nil {
+			return fmt.Errorf("update refetched article %d: %w", id, err)
+		}
+		return nil
+	}); err != nil {
 		return model.Article{}, err
 	}
-	if _, err := s.db.Exec(ctx, `
-		UPDATE articles SET source_meta = ?, state_updated_at = ? WHERE id = ?`,
-		encodeSavedMeta(meta), db.Now(), id); err != nil {
-		return model.Article{}, fmt.Errorf("update refetched article %d: %w", id, err)
-	}
 	if page.Status == "ok" && s.aiReady {
-		s.enqueueArticleJob(ctx, jobs.KindEmbed, id)
+		s.enqueueArticleJobFresh(ctx, jobs.KindEmbed, id)
 	}
 	return s.loadArticle(ctx, id)
+}
+
+// withSavedTx runs fn in a short write transaction after re-reading the
+// article's current source_meta. Callers finish network fetches before calling
+// it, so a note saved during a slow fetch is merged instead of overwritten.
+func (s *SavedService) withSavedTx(ctx context.Context, id int64, fn func(tx *db.Tx, meta map[string]any) error) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin saved article %d: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var sourceMeta string
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(source_meta, 'null') FROM articles WHERE id = ?`, id).Scan(&sourceMeta); err != nil {
+		if errors.Is(err, db.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("reload saved article %d: %w", id, err)
+	}
+	if err := fn(tx, decodeSavedMeta(sourceMeta)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeleteSaved removes an article from the saved queue. Manual bookmarks are
@@ -269,22 +297,7 @@ func scanSavedTarget(row savedTargetScanner) (savedTarget, error) {
 // saveExistingTarget refreshes user state and any supplied metadata/content on
 // an article that already matched the canonical URL.
 func (s *SavedService) saveExistingTarget(ctx context.Context, target savedTarget, input SaveURLInput, title, note string) (SaveURLResult, error) {
-	now := db.Now()
-	meta := decodeSavedMeta(target.SourceMeta)
-	if note != "" {
-		meta["note"] = note
-	}
-	if via := strings.TrimSpace(input.SavedVia); via != "" {
-		meta["saved_via"] = via
-	}
-
 	manual := target.FeedKind == "manual"
-	titleUpdate := ""
-	if manual && title != "" {
-		titleUpdate = title
-		meta["title_source"] = "user"
-	}
-
 	extractInline := false
 	extractFromHTML := false
 	enqueueHydrate := false
@@ -314,24 +327,43 @@ func (s *SavedService) saveExistingTarget(ctx context.Context, target savedTarge
 			page = feeds.ExtractFromURL(extractCtx, s.httpClient, target.URL)
 			cancel()
 		}
-		if err := s.applyExtractedPage(ctx, target, page, meta); err != nil {
-			return SaveURLResult{}, err
-		}
 	}
 
-	if _, err := s.db.Exec(ctx, `
-		UPDATE articles
-		SET is_saved = 1, is_read = 0, read_at = NULL, saved_at = ?, state_updated_at = ?,
-			title = COALESCE(NULLIF(?, ''), title), source_meta = ?
-		WHERE id = ?`,
-		now, now, titleUpdate, encodeSavedMeta(meta), target.ID); err != nil {
-		return SaveURLResult{}, fmt.Errorf("resave article %d: %w", target.ID, err)
+	if err := s.withSavedTx(ctx, target.ID, func(tx *db.Tx, meta map[string]any) error {
+		if note != "" {
+			meta["note"] = note
+		}
+		if via := strings.TrimSpace(input.SavedVia); via != "" {
+			meta["saved_via"] = via
+		}
+		titleUpdate := ""
+		if manual && title != "" {
+			titleUpdate = title
+			meta["title_source"] = "user"
+		}
+		if extractInline {
+			if err := s.applyExtractedPage(ctx, tx, target, page, meta); err != nil {
+				return err
+			}
+		}
+		now := db.Now()
+		if _, err := tx.Exec(ctx, `
+			UPDATE articles
+			SET is_saved = 1, is_read = 0, read_at = NULL, saved_at = ?, state_updated_at = ?,
+				title = COALESCE(NULLIF(?, ''), title), source_meta = ?
+			WHERE id = ?`,
+			now, now, titleUpdate, encodeSavedMeta(meta), target.ID); err != nil {
+			return fmt.Errorf("resave article %d: %w", target.ID, err)
+		}
+		return nil
+	}); err != nil {
+		return SaveURLResult{}, err
 	}
 
 	if enqueueHydrate {
-		s.enqueueArticleJob(ctx, jobs.KindHydrate, target.ID)
+		s.enqueueArticleJobFresh(ctx, jobs.KindHydrate, target.ID)
 	} else if s.aiReady && page.Status == "ok" {
-		s.enqueueArticleJob(ctx, jobs.KindEmbed, target.ID)
+		s.enqueueArticleJobFresh(ctx, jobs.KindEmbed, target.ID)
 	}
 
 	article, err := s.loadArticle(ctx, target.ID)
@@ -474,8 +506,9 @@ func (s *SavedService) insertManualArticle(ctx context.Context, feedID int64, fi
 }
 
 // applyExtractedPage folds one extraction result into meta and stores the
-// extracted body. Failed pages keep any previously extracted body.
-func (s *SavedService) applyExtractedPage(ctx context.Context, target savedTarget, page feeds.ExtractedPage, meta map[string]any) error {
+// extracted body through exec, which is the caller's write transaction. Failed
+// pages keep any previously extracted body.
+func (s *SavedService) applyExtractedPage(ctx context.Context, exec db.Execer, target savedTarget, page feeds.ExtractedPage, meta map[string]any) error {
 	if page.Status == "ok" {
 		delete(meta, "extraction_error")
 		if page.SiteName != "" {
@@ -494,7 +527,7 @@ func (s *SavedService) applyExtractedPage(ctx context.Context, target savedTarge
 				title, author = page.Title, page.Author
 			}
 		}
-		_, err := s.db.Exec(ctx, `
+		_, err := exec.Exec(ctx, `
 			UPDATE articles
 			SET extracted_html = ?, extracted_text = ?, extraction_status = 'ok',
 				linked_urls = ?, title = COALESCE(NULLIF(?, ''), title),
@@ -505,7 +538,7 @@ func (s *SavedService) applyExtractedPage(ctx context.Context, target savedTarge
 		return err
 	}
 	meta["extraction_error"] = page.ErrorMessage
-	_, err := s.db.Exec(ctx, `
+	_, err := exec.Exec(ctx, `
 		UPDATE articles SET extraction_status = ?, state_updated_at = ? WHERE id = ?`,
 		page.Status, db.Now(), target.ID)
 	return err
@@ -545,10 +578,21 @@ func (s *SavedService) loadArticle(ctx context.Context, id int64) (model.Article
 }
 
 func (s *SavedService) enqueueArticleJob(ctx context.Context, kind string, articleID int64) {
+	s.enqueueArticleJobWithKey(ctx, kind, articleID, fmt.Sprintf("%s:%d", kind, articleID))
+}
+
+// enqueueArticleJobFresh enqueues an article job without a dedupe key. Re-saves
+// and refetches must run again after an earlier job of the same kind completed,
+// and completed jobs keep their dedupe keys.
+func (s *SavedService) enqueueArticleJobFresh(ctx context.Context, kind string, articleID int64) {
+	s.enqueueArticleJobWithKey(ctx, kind, articleID, "")
+}
+
+func (s *SavedService) enqueueArticleJobWithKey(ctx context.Context, kind string, articleID int64, dedupeKey string) {
 	if s.queue == nil {
 		return
 	}
-	_ = s.queue.Enqueue(ctx, kind, fmt.Sprintf("%s:%d", kind, articleID), struct {
+	_ = s.queue.Enqueue(ctx, kind, dedupeKey, struct {
 		ArticleID int64 `json:"article_id"`
 	}{ArticleID: articleID})
 }

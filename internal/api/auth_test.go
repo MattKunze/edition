@@ -396,6 +396,18 @@ func TestAuthBearerTokens(t *testing.T) {
 		}
 	})
 
+	t.Run("bare bearer scheme does not fall through to the cookie", func(t *testing.T) {
+		for _, header := range []string{"Bearer", "bearer"} {
+			req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
+			req.AddCookie(cookie)
+			req.Header.Set("Authorization", header)
+			called, status := requireAuthStatus(t, auth, req)
+			if called || status != http.StatusUnauthorized {
+				t.Fatalf("%q called/status = %v/%d, want false/%d", header, called, status, http.StatusUnauthorized)
+			}
+		}
+	})
+
 	t.Run("session cookie alone still passes", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
 		req.AddCookie(cookie)

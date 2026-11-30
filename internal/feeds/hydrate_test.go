@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/obra/edition/internal/db"
 )
@@ -431,6 +432,56 @@ func TestHydrateArticleClearsExtractionErrorOnSuccess(t *testing.T) {
 	}
 	if got := meta["note"]; got != "keep me" {
 		t.Errorf("source_meta.note = %v, want %q", got, "keep me")
+	}
+}
+
+// TestHydrateArticlePreservesConcurrentNote proves hydration merges its
+// extraction into the latest source_meta, so a note saved while the page fetch
+// was in flight survives.
+func TestHydrateArticlePreservesConcurrentNote(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	fetchStarted := make(chan struct{})
+	releaseFetch := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(fetchStarted)
+		<-releaseFetch
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, readablePage("CONCURRENT_NOTE_SENTINEL"))
+	}))
+	defer srv.Close()
+
+	articleID := seedArticle(t, d, srv.URL+"/story", nil, "teaser")
+	setArticleState(t, d, articleID, `{"saved_via":"api"}`, hydrateOldStateUpdatedAt)
+
+	h := NewHydrator(d, srv.Client())
+	done := make(chan error, 1)
+	go func() { done <- h.HydrateArticle(ctx, articleID) }()
+	select {
+	case <-fetchStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("HydrateArticle never started its page fetch")
+	}
+	if _, err := d.Exec(ctx,
+		`UPDATE articles SET source_meta = json_set(source_meta, '$.note', ?) WHERE id = ?`,
+		"saved while hydrating", articleID); err != nil {
+		t.Fatalf("write concurrent note: %v", err)
+	}
+	close(releaseFetch)
+	if err := <-done; err != nil {
+		t.Fatalf("HydrateArticle: %v", err)
+	}
+
+	state := loadArticleState(t, d, articleID)
+	meta := decodeTestSourceMeta(t, state.sourceMeta)
+	if got := meta["note"]; got != "saved while hydrating" {
+		t.Errorf("source_meta.note = %v, want the concurrent note preserved", got)
+	}
+	if got := meta["saved_via"]; got != "api" {
+		t.Errorf("source_meta.saved_via = %v, want %q preserved", got, "api")
+	}
+	if !strings.Contains(state.extractedText, "CONCURRENT_NOTE_SENTINEL") {
+		t.Errorf("extracted_text is missing sentinel: %q", state.extractedText)
 	}
 }
 

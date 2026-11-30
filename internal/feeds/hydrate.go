@@ -67,15 +67,15 @@ func (h *Hydrator) TargetURL(articleURL string, linkedURLs []string) string {
 // extracted site metadata and, when the stored title was a fallback, a real
 // title and byline.
 func (h *Hydrator) HydrateArticle(ctx context.Context, articleID int64) error {
-	var feedKind, articleURL, sourceMeta string
+	var feedKind, articleURL string
 	var linkedURLs []string
 	err := h.db.QueryRow(ctx, `
-		SELECT f.kind, a.url, a.linked_urls, COALESCE(a.source_meta, 'null')
+		SELECT f.kind, a.url, a.linked_urls
 		FROM articles a
 		JOIN feeds f ON f.id = a.feed_id
 		WHERE a.id = ?`,
 		articleID,
-	).Scan(&feedKind, &articleURL, db.ScanStringSlice(&linkedURLs), &sourceMeta)
+	).Scan(&feedKind, &articleURL, db.ScanStringSlice(&linkedURLs))
 	if err != nil {
 		if errors.Is(err, db.ErrNoRows) {
 			return fmt.Errorf("article %d not found: %w", articleID, err)
@@ -86,6 +86,23 @@ func (h *Hydrator) HydrateArticle(ctx context.Context, articleID int64) error {
 	extractCtx, cancel := context.WithTimeout(ctx, hydrateTimeout)
 	defer cancel()
 	extracted := ExtractFromURL(extractCtx, h.client, h.TargetURL(articleURL, linkedURLs))
+
+	// The page fetch can take seconds. Read source_meta only after it returns,
+	// inside the write transaction, so a concurrent note edit survives.
+	tx, err := h.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var sourceMeta string
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(source_meta, 'null') FROM articles WHERE id = ?`, articleID).Scan(&sourceMeta); err != nil {
+		if errors.Is(err, db.ErrNoRows) {
+			return fmt.Errorf("article %d not found: %w", articleID, err)
+		}
+		return err
+	}
 
 	meta := map[string]any{}
 	if trimmed := strings.TrimSpace(sourceMeta); trimmed != "" && trimmed != "null" {
@@ -128,7 +145,7 @@ func (h *Hydrator) HydrateArticle(ctx context.Context, articleID int64) error {
 	updatedAt := db.Now()
 
 	if extracted.Status == "ok" {
-		_, err = h.db.Exec(ctx, `
+		_, err = tx.Exec(ctx, `
 			UPDATE articles
 			SET extracted_html = ?, extracted_text = ?, extraction_status = 'ok',
 				source_meta = ?, title = COALESCE(NULLIF(?, ''), title),
@@ -136,13 +153,15 @@ func (h *Hydrator) HydrateArticle(ctx context.Context, articleID int64) error {
 			WHERE id = ?`,
 			extracted.ExtractedHTML, extracted.ExtractedText, sourceMetaJSON,
 			title, author, updatedAt, articleID)
+	} else {
+		_, err = tx.Exec(ctx, `
+			UPDATE articles
+			SET extraction_status = ?, source_meta = ?, state_updated_at = ?
+			WHERE id = ?`,
+			extracted.Status, sourceMetaJSON, updatedAt, articleID)
+	}
+	if err != nil {
 		return err
 	}
-
-	_, err = h.db.Exec(ctx, `
-		UPDATE articles
-		SET extraction_status = ?, source_meta = ?, state_updated_at = ?
-		WHERE id = ?`,
-		extracted.Status, sourceMetaJSON, updatedAt, articleID)
-	return err
+	return tx.Commit()
 }

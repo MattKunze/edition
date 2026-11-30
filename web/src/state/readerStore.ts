@@ -39,6 +39,7 @@ export interface ReaderToast {
 export interface ReaderStore {
   auth: AuthStatus | null
   authLoading: boolean
+  authVerified: boolean
   refreshAuth: () => Promise<void>
   login: (password: string) => Promise<boolean>
   logout: () => Promise<void>
@@ -260,8 +261,10 @@ function adjustSidebarReadCounts(
   const delta = isRead ? -1 : 1
   const manual = item.feed_kind === 'manual'
   const savedCount = item.kind === 'cluster'
-    ? item.articles.filter((article) => article.is_saved).length
-    : item.is_saved ? 1 : 0
+    ? item.articles.filter(
+        (article) => article.is_saved && article.is_read !== isRead,
+      ).length
+    : item.is_saved && item.is_read !== isRead ? 1 : 0
   const savedDelta = savedCount * delta
   const topicIds = new Set(item.topics.map((topic) => topic.id))
   const feedDeltas = new Map<number, number>()
@@ -480,6 +483,7 @@ export function useReaderStore(
 ): ReaderStore {
   const [auth, setAuth] = useState<AuthStatus | null>(null)
   const [authLoading, setAuthLoading] = useState(true)
+  const [authVerified, setAuthVerified] = useState(false)
 
   const initialScope = options?.initialScope ?? 'frontpage'
   const [scope, setScopeState] = useState<StreamScope>(initialScope)
@@ -496,6 +500,7 @@ export function useReaderStore(
   const scopeRef = useRef<StreamScope>(initialScope)
   const filterRef = useRef<StreamFilter>(defaultFilterForScope(initialScope))
   const [query, setQueryState] = useState('')
+  const queryRef = useRef('')
 
   const [sidebar, setSidebar] = useState<SidebarData | null>(null)
   const [items, setItems] = useState<StreamItem[]>([])
@@ -572,6 +577,7 @@ export function useReaderStore(
   previousCoverageRef.current = previousCoverageByKey
   scopeRef.current = scope
   filterRef.current = filter
+  queryRef.current = query
   streamQueryRef.current = {
     scope,
     id: scopeId ?? undefined,
@@ -745,6 +751,7 @@ export function useReaderStore(
       setAuth(cachedAuth)
       setIsOffline(true)
       setAuthLoading(false)
+      setAuthVerified(true)
       return
     }
 
@@ -762,6 +769,7 @@ export function useReaderStore(
       }
     } finally {
       setAuthLoading(false)
+      setAuthVerified(true)
     }
   }, [offlineStore])
 
@@ -1087,6 +1095,7 @@ export function useReaderStore(
   }, [])
 
   const setQuery = useCallback((nextQuery: string) => {
+    queryRef.current = nextQuery
     setQueryState(nextQuery)
   }, [])
 
@@ -1730,6 +1739,13 @@ export function useReaderStore(
       }
       if (isBrowserOffline()) {
         setIsOffline(true)
+        if (removingManual) {
+          void offlineStore.removeArticle(articleId)
+        } else if (cached && current === true) {
+          void offlineStore.saveArticles([
+            { ...cached, is_saved: false, saved_at: null },
+          ])
+        }
         await queueOfflineMutation({
           kind: 'article_save',
           articleId,
@@ -1748,12 +1764,21 @@ export function useReaderStore(
             withArticleSaved(item, resultId, result.is_saved),
           ),
         )
+        if (!result.is_saved && current === true) {
+          if (removingManual) {
+            void offlineStore.removeArticle(resultId)
+          } else if (cached) {
+            void offlineStore.saveArticles([
+              { ...cached, is_saved: false, saved_at: null },
+            ])
+          }
+        }
       } catch (err) {
         restoreSnapshot(snapshot)
         setError(describeError(err, 'save article'))
       }
     },
-    [captureSnapshot, queueOfflineMutation, restoreSnapshot],
+    [captureSnapshot, offlineStore, queueOfflineMutation, restoreSnapshot],
   )
 
   const saveUrl = useCallback(
@@ -1763,24 +1788,29 @@ export function useReaderStore(
       const prior = articlesRef.current[article.id]
       const wasUnread = Boolean(prior?.is_saved && !prior.is_read)
       const isUnread = Boolean(article.is_saved && !article.is_read)
-      const countDelta = prior ? Number(isUnread) - Number(wasUnread)
-        : result.created && isUnread ? 1 : 0
-      const totalDelta = prior ? Number(article.is_saved) - Number(prior.is_saved)
-        : result.created ? 1 : 0
+      const countDelta = Number(isUnread) - Number(wasUnread)
+      const totalDelta =
+        Number(article.is_saved) - Number(prior?.is_saved ?? false)
       const item = articleToStreamItem(article, Date.now())
       setArticles((prev) => ({ ...prev, [article.id]: article }))
       const savedScope = scopeRef.current === 'saved'
+      const blankQuery = queryRef.current.trim() === ''
       const visibleInFilter = filterRef.current === 'all' ||
         (article.is_saved && !article.is_read)
       setItems((prev) => savedScope
-        ? visibleInFilter
+        ? visibleInFilter && blankQuery
           ? [item, ...prev.filter((e) => !(e.kind === 'article' && e.id === article.id))]
           : prev
         : prev.map((e) => (e.kind === 'article' && e.id === article.id ? item : e)))
       setSidebar((prev) => adjustSavedCounts(prev, countDelta, totalDelta))
+      void offlineStore.saveArticles([article])
+      if (!isBrowserOffline()) {
+        void refreshSidebar()
+      }
+      void syncClient.syncNow()
       return result
     },
-    [],
+    [offlineStore, refreshSidebar, syncClient],
   )
   const updateSavedMeta = useCallback(
     async (articleId: number, patch: UpdateSavedInput): Promise<Article> => {
@@ -1789,9 +1819,10 @@ export function useReaderStore(
       setItems((prev) => prev.map((item) => item.kind === 'article' && item.id === article.id
         ? { ...item, headline: article.title, note: article.note }
         : item))
+      void offlineStore.saveArticles([article])
       return article
     },
-    [],
+    [offlineStore],
   )
   const refetchSaved = useCallback(
     async (articleId: number): Promise<Article> => {
@@ -1811,9 +1842,10 @@ export function useReaderStore(
             : item,
         ),
       )
+      void offlineStore.saveArticles([article])
       return article
     },
-    [],
+    [offlineStore],
   )
   const deleteSaved = useCallback(
     async (articleId: number): Promise<void> => {
@@ -1821,21 +1853,46 @@ export function useReaderStore(
       const direct = itemsRef.current.find((i) => i.kind === 'article' && i.id === articleId)
       const wasUnread = cached ? cached.is_saved && !cached.is_read
         : Boolean(direct?.is_saved && !direct.is_read)
+      const feedKind = cached?.feed_kind ?? direct?.feed_kind
+      const applyLocalState = (): void => {
+        setArticles((prev) => {
+          const article = prev[articleId]
+          if (!article) return prev
+          const next = { ...prev }
+          if (article.feed_kind === 'manual') delete next[articleId]
+          else next[articleId] = { ...article, is_saved: false, saved_at: null }
+          return next
+        })
+        setItems((prev) => prev
+          .filter((item) => !(scope === 'saved' && item.kind === 'article' && item.id === articleId))
+          .map((item) => withArticleSaved(item, articleId, false)))
+        setSidebar((prev) => adjustSavedCounts(prev, wasUnread ? -1 : 0, -1))
+      }
+      const persistLocalState = async (): Promise<void> => {
+        if (feedKind === 'manual') {
+          await offlineStore.removeArticle(articleId)
+        } else if (cached) {
+          await offlineStore.saveArticles([
+            { ...cached, is_saved: false, saved_at: null },
+          ])
+        }
+      }
+      if (isBrowserOffline()) {
+        setIsOffline(true)
+        applyLocalState()
+        await persistLocalState()
+        await queueOfflineMutation({
+          kind: 'article_save',
+          articleId,
+          isSaved: false,
+        })
+        return
+      }
       await apiClient.deleteSaved(articleId)
-      setArticles((prev) => {
-        const article = prev[articleId]
-        if (!article) return prev
-        const next = { ...prev }
-        if (article.feed_kind === 'manual') delete next[articleId]
-        else next[articleId] = { ...article, is_saved: false, saved_at: null }
-        return next
-      })
-      setItems((prev) => prev
-        .filter((item) => !(scope === 'saved' && item.kind === 'article' && item.id === articleId))
-        .map((item) => withArticleSaved(item, articleId, false)))
-      setSidebar((prev) => adjustSavedCounts(prev, wasUnread ? -1 : 0, -1))
+      applyLocalState()
+      void persistLocalState()
     },
-    [scope],
+    [offlineStore, queueOfflineMutation, scope],
   )
 
   const restoreMarkSnapshotState = useCallback((snapshot: MarkAllSnapshot) => {
@@ -2207,6 +2264,7 @@ export function useReaderStore(
   return {
     auth,
     authLoading,
+    authVerified,
     refreshAuth,
     login,
     logout,

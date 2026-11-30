@@ -230,6 +230,7 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
 
     let allDelta = 0
     let savedDelta = 0
+    let savedTotalDelta = 0
     const topicDeltas = new Map<number, number>()
     const feedDeltas = new Map<number, number>()
 
@@ -240,6 +241,9 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
       const isUnreadSaved = nextArticle.is_saved && !nextArticle.is_read
       if (wasUnreadSaved !== isUnreadSaved) {
         savedDelta += isUnreadSaved ? 1 : -1
+      }
+      if (prevArticle.is_saved !== nextArticle.is_saved) {
+        savedTotalDelta += nextArticle.is_saved ? 1 : -1
       }
       if (nextArticle.feed_kind !== 'manual' &&
           prevArticle.is_read !== nextArticle.is_read) {
@@ -261,6 +265,9 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
       if (prevArticle?.is_saved && !prevArticle.is_read) {
         savedDelta -= 1
       }
+      if (prevArticle?.is_saved) {
+        savedTotalDelta -= 1
+      }
     }
 
     for (const cluster of clusters) {
@@ -278,6 +285,11 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
       ...sidebar,
       all_unread: Math.max(0, sidebar.all_unread + allDelta),
       saved_count: Math.max(0, sidebar.saved_count + savedDelta),
+      ...(sidebar.saved_total === undefined
+        ? {}
+        : {
+            saved_total: Math.max(0, sidebar.saved_total + savedTotalDelta),
+          }),
       topics: sidebar.topics.map((topic) => {
         const d = topicDeltas.get(topic.id) ?? 0
         return d === 0

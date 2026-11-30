@@ -12,6 +12,7 @@ import {
   OFFLINE_DB_VERSION,
   streamCacheKey,
 } from './offlineStore'
+import { queryLocalStream } from './localStream'
 
 function makeArticle(id: number, overrides: Partial<Article> = {}): Article {
   return {
@@ -266,5 +267,113 @@ describe('offlineStore', () => {
 
     expect(await store.loadLatestEdition()).toBeNull()
     expect(await store.loadPreviousCoverage('article:20')).toBeNull()
+  })
+
+  it('removeArticle deletes the cached article and prunes it from cached streams', async () => {
+    const store = createMemoryOfflineStore()
+    const savedPage: StreamPage = {
+      items: [
+        {
+          kind: 'article',
+          id: 40,
+          headline: 'Manual bookmark',
+          published_at: '2026-11-28T09:00:00Z',
+          feed_id: 9,
+          feed_title: 'Saved URLs',
+          feed_kind: 'manual',
+          is_read: false,
+          is_saved: true,
+          is_dimmed: false,
+          affinity_score: 0,
+          rank_score: 0,
+          feedback_value: 0,
+          distinct_feed_count: 1,
+          article_count: 1,
+          topics: [],
+          articles: [],
+        },
+        {
+          kind: 'article',
+          id: 41,
+          headline: 'Kept bookmark',
+          published_at: '2026-11-28T08:00:00Z',
+          feed_id: 9,
+          feed_title: 'Saved URLs',
+          feed_kind: 'manual',
+          is_read: false,
+          is_saved: true,
+          is_dimmed: false,
+          affinity_score: 0,
+          rank_score: 0,
+          feedback_value: 0,
+          distinct_feed_count: 1,
+          article_count: 1,
+          topics: [],
+          articles: [],
+        },
+      ],
+      has_more: false,
+    }
+    const key = streamCacheKey({ scope: 'saved', sort: 'chrono', filter: 'unread' })
+    await store.saveArticles([
+      makeArticle(40, { feed_kind: 'manual', is_saved: true }),
+      makeArticle(41, { feed_kind: 'manual', is_saved: true }),
+    ])
+    await store.saveStream(key, savedPage)
+
+    await store.removeArticle(40)
+
+    expect(await store.loadArticle(40)).toBeNull()
+    expect((await store.loadArticle(41))?.id).toBe(41)
+    const cachedPage = await store.loadStream(key)
+    expect(cachedPage?.items.map((item) => item.id)).toEqual([41])
+    const corpus = await store.loadCorpus()
+    const saved = queryLocalStream(corpus, {
+      scope: 'saved',
+      sort: 'chrono',
+      filter: 'all',
+    })
+    expect(saved.page.items.map((item) => item.id)).toEqual([41])
+  })
+
+  it('a full sync snapshot prunes cached articles it omits but keeps pending offline saves', async () => {
+    const store = createMemoryOfflineStore()
+    await store.saveArticles([
+      makeArticle(40, { feed_kind: 'manual', is_saved: true }),
+      makeArticle(41, { is_saved: true }),
+      makeArticle(42, { feed_kind: 'manual', is_saved: true }),
+    ])
+    await store.enqueueMutation({
+      kind: 'article_save',
+      articleId: 42,
+      isSaved: true,
+    })
+
+    await store.applySyncSnapshot({
+      server_time: '2026-11-30T10:00:00Z',
+      full: true,
+      sidebar: {
+        all_unread: 0,
+        saved_count: 1,
+        saved_total: 1,
+        topics: [],
+        feeds: [],
+        categories: [],
+      },
+      active_cluster_ids: [],
+      clusters: [],
+      articles: [makeArticle(41, { is_saved: true })],
+    })
+
+    expect(await store.loadArticle(40)).toBeNull()
+    expect((await store.loadArticle(41))?.id).toBe(41)
+    expect((await store.loadArticle(42))?.id).toBe(42)
+    const corpus = await store.loadCorpus()
+    const saved = queryLocalStream(corpus, {
+      scope: 'saved',
+      sort: 'chrono',
+      filter: 'all',
+    })
+    expect(saved.page.items.map((item) => item.id).sort()).toEqual([41, 42])
   })
 })

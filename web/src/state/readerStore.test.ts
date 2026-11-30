@@ -13,6 +13,7 @@ import type {
   TopicBadge,
 } from '../api/types'
 import { createMemoryOfflineStore } from '../lib/offlineStore'
+import { queryLocalStream } from '../lib/localStream'
 import { useReaderStore } from './readerStore'
 
 type FetchRoute = (context: { url: URL; init?: RequestInit }) => Response | Promise<Response>
@@ -842,6 +843,47 @@ describe('useReaderStore', () => {
     expect(result.current.auth).toEqual({ auth_enabled: true, authenticated: false })
   })
 
+  it('TestAuthVerifiedTracksServerVerificationAndOfflineMode', async () => {
+    let settleAuth!: (response: Response) => void
+    const authResponse = new Promise<Response>((resolve) => {
+      settleAuth = resolve
+    })
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () => authResponse,
+      }),
+    )
+
+    const { result, unmount } = renderHook(() => useReaderStore())
+    expect(result.current.authVerified).toBe(false)
+
+    await act(async () => {
+      settleAuth(jsonResponse(clone(authFixture)))
+      await authResponse
+    })
+    await waitFor(() => expect(result.current.authVerified).toBe(true))
+    unmount()
+
+    const offlineStore = createMemoryOfflineStore()
+    await offlineStore.saveAuth({ auth_enabled: true, authenticated: true })
+    const onLineSpy = vi
+      .spyOn(navigator, 'onLine', 'get')
+      .mockImplementation(() => false)
+    try {
+      const offlineHook = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() =>
+        expect(offlineHook.result.current.authVerified).toBe(true),
+      )
+      expect(offlineHook.result.current.auth).toMatchObject({
+        auth_enabled: true,
+        authenticated: true,
+      })
+      offlineHook.unmount()
+    } finally {
+      onLineSpy.mockRestore()
+    }
+  })
+
   it('TestLoadMoreAppendsAndAdvancesCursor', async () => {
     const fetchMock = installFetch(
       readerRoutes({
@@ -1306,6 +1348,117 @@ describe('useReaderStore', () => {
     expect(result.current.error).toBeNull()
   })
 
+  it('TestSavedCountDecrementsOnlyForSavedMembersWhoseReadStateChanges', async () => {
+    const partialCluster: StreamItem = {
+      ...clone(clusterItem),
+      is_saved: true,
+      articles: [
+        {
+          ...articleFixture(10, 1, 'Article Ten'),
+          is_read: true,
+          is_saved: true,
+        },
+        {
+          ...articleFixture(11, 1, 'Article Eleven'),
+          is_saved: true,
+        },
+      ],
+    }
+    const partialSidebar: SidebarData = {
+      ...clone(sidebarFixture),
+      saved_count: 2,
+      saved_total: 3,
+    }
+    installFetch(
+      readerRoutes({
+        'GET /api/sidebar': () => jsonResponse(clone(partialSidebar)),
+        'GET /api/stream': () =>
+          jsonResponse({
+            items: [partialCluster],
+            next_cursor: null,
+            has_more: false,
+          }),
+        'POST /api/clusters/100/read': () =>
+          jsonResponse({ is_read: true, article_id: 100 }),
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+    expect(result.current.sidebar?.saved_count).toBe(2)
+
+    await act(async () => {
+      await result.current.toggleClusterRead(100)
+    })
+
+    expect(result.current.sidebar?.saved_count).toBe(1)
+    expect(result.current.sidebar?.saved_total).toBe(3)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('TestUnsaveRemovesManualBookmarkFromOfflineCacheAndPersistsRssUnsave', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    const rssSaved: Article = {
+      ...articleFixture(20, 2, 'Article Twenty'),
+      is_saved: true,
+      saved_at: '2026-11-28T10:00:00Z',
+    }
+    await offlineStore.saveArticles([manualArticleFixture, rssSaved])
+    installFetch(
+      readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse(
+            clone({ ...sidebarFixture, saved_count: 2, saved_total: 2 }),
+          ),
+        'GET /api/stream': () =>
+          jsonResponse({
+            items: [clone(manualItemFixture), clone(articleItem)],
+            next_cursor: null,
+            has_more: false,
+          }),
+        'POST /api/articles/40/save': ({ init }) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            is_saved?: boolean
+          }
+          return jsonResponse({ article_id: 40, is_saved: body.is_saved === true })
+        },
+        'POST /api/articles/20/save': ({ init }) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            is_saved?: boolean
+          }
+          return jsonResponse({ article_id: 20, is_saved: body.is_saved === true })
+        },
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore(offlineStore))
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    act(() => {
+      result.current.selectScope('saved', null)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+
+    await act(async () => {
+      await result.current.toggleSave(40, false)
+    })
+    expect(await offlineStore.loadArticle(40)).toBeNull()
+
+    await act(async () => {
+      await result.current.toggleSave(20, false)
+    })
+    expect((await offlineStore.loadArticle(20))?.is_saved).toBe(false)
+
+    const corpus = await offlineStore.loadCorpus()
+    const saved = queryLocalStream(corpus, {
+      scope: 'saved',
+      sort: 'chrono',
+      filter: 'all',
+    })
+    expect(saved.page.items.map((item) => item.id)).not.toContain(40)
+    expect(saved.page.items.map((item) => item.id)).not.toContain(20)
+  })
+
   it('TestSaveUrlCachesManualItemPrependsInSavedScopeAndUpdatesCounts', async () => {
     const freshArticle: Article = {
       ...articleFixture(41, 9, 'Fresh bookmark'),
@@ -1317,9 +1470,19 @@ describe('useReaderStore', () => {
       extraction_status: 'ok',
     }
     let created = true
+    let savedOnServer = false
     installFetch(
       readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse(
+            clone({
+              ...sidebarFixture,
+              saved_count: savedOnServer ? 1 : 0,
+              saved_total: savedOnServer ? 1 : 0,
+            }),
+          ),
         'POST /api/saved': () => {
+          savedOnServer = true
           const response = jsonResponse(
             {
               article: clone(freshArticle),
@@ -1362,7 +1525,7 @@ describe('useReaderStore', () => {
     expect(result.current.articles[41]?.saved_at).toBe(
       '2026-11-28T12:00:00Z',
     )
-    expect(result.current.sidebar?.saved_count).toBe(1)
+    await waitFor(() => expect(result.current.sidebar?.saved_count).toBe(1))
     expect(result.current.sidebar?.saved_total).toBe(1)
 
     // Re-saving the same URL keeps it at the top without double counting.
@@ -1385,11 +1548,20 @@ describe('useReaderStore', () => {
       extraction_status: 'ok',
     }
     let resolveSave!: (response: Response) => void
+    let savedOnServer = false
     const saveResponse = new Promise<Response>((resolve) => {
       resolveSave = resolve
     })
     installFetch(
       readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse(
+            clone({
+              ...sidebarFixture,
+              saved_count: savedOnServer ? 1 : 0,
+              saved_total: savedOnServer ? 1 : 0,
+            }),
+          ),
         'GET /api/stream': ({ url }) =>
           url.searchParams.get('scope') === 'saved'
             ? jsonResponse({
@@ -1432,6 +1604,7 @@ describe('useReaderStore', () => {
         201,
       ),
     )
+    savedOnServer = true
     let saveResult: Awaited<ReturnType<typeof result.current.saveUrl>> | undefined
     await act(async () => {
       saveResult = await savePromise
@@ -1445,10 +1618,69 @@ describe('useReaderStore', () => {
       feed_kind: 'manual',
     })
     expect(result.current.articles[41]?.saved_at).toBe('2026-11-28T12:00:00Z')
-    expect(result.current.sidebar?.saved_count).toBe(1)
+    await waitFor(() => expect(result.current.sidebar?.saved_count).toBe(1))
+  })
+
+  it('TestSaveUrlDeduplicatedPersistsOfflineRefreshesSidebarAndSkipsPrependDuringSearch', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    let savedOnServer = false
+    const dedupArticle: Article = {
+      ...articleFixture(41, 9, 'Deduplicated bookmark'),
+      feed_kind: 'manual',
+      feed_title: 'Saved URLs',
+      is_saved: true,
+      saved_at: '2026-11-28T12:00:00Z',
+    }
+    installFetch(
+      readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse(
+            clone({
+              ...sidebarFixture,
+              saved_count: savedOnServer ? 1 : 0,
+              saved_total: savedOnServer ? 1 : 0,
+            }),
+          ),
+        'POST /api/saved': () => {
+          savedOnServer = true
+          return jsonResponse({
+            article: clone(dedupArticle),
+            created: false,
+            deduplicated: true,
+          })
+        },
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore(offlineStore))
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    act(() => {
+      result.current.selectScope('saved', null)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    act(() => {
+      result.current.setQuery('nothing matches')
+    })
+    const before = result.current.items.map((item) => `${item.kind}:${item.id}`)
+
+    await act(async () => {
+      await result.current.saveUrl({ url: 'https://example.com/41' })
+    })
+
+    expect(result.current.items.map((item) => `${item.kind}:${item.id}`)).toEqual(
+      before,
+    )
+    expect((await offlineStore.loadArticle(41))?.title).toBe(
+      'Deduplicated bookmark',
+    )
+    await waitFor(() => expect(result.current.sidebar?.saved_count).toBe(1))
+    expect(result.current.sidebar?.saved_total).toBe(1)
   })
 
   it('TestUpdateSavedMetaAndRefetchSavedUpdateItemsAndCache', async () => {
+    const offlineStore = createMemoryOfflineStore()
     const updatedArticle: Article = {
       ...articleFixture(20, 2, 'Renamed story'),
       is_saved: true,
@@ -1470,7 +1702,14 @@ describe('useReaderStore', () => {
       }),
     )
 
-    const { result } = await renderLoadedStore()
+    const { result } = renderHook(() => useReaderStore(offlineStore))
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    act(() => {
+      result.current.selectScope('all', null)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
     await act(async () => {
       await result.current.updateSavedMeta(20, {
         title: 'Renamed story',
@@ -1485,6 +1724,10 @@ describe('useReaderStore', () => {
       headline: 'Renamed story',
       note: 'My note',
     })
+    expect(await offlineStore.loadArticle(20)).toMatchObject({
+      title: 'Renamed story',
+      note: 'My note',
+    })
 
     await act(async () => {
       await result.current.refetchSaved(20)
@@ -1497,6 +1740,7 @@ describe('useReaderStore', () => {
       extraction_status: 'ok',
       feed_title: 'Saved URLs',
     })
+    expect((await offlineStore.loadArticle(20))?.extraction_status).toBe('ok')
   })
 
   it('TestDeleteSavedRemovesManualItemAndUpdatesSavedCounts', async () => {
@@ -1543,6 +1787,67 @@ describe('useReaderStore', () => {
     expect(result.current.sidebar?.saved_count).toBe(0)
     expect(result.current.sidebar?.saved_total).toBe(0)
     expect(result.current.error).toBeNull()
+  })
+
+  it('TestOfflineDeleteSavedRemovesManualBookmarkAndQueuesUnsave', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    await offlineStore.saveArticles([manualArticleFixture])
+    await offlineStore.saveSidebar({
+      ...sidebarFixture,
+      saved_count: 1,
+      saved_total: 1,
+    })
+    const onLineSpy = vi
+      .spyOn(navigator, 'onLine', 'get')
+      .mockImplementation(() => false)
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse(
+            clone({ ...sidebarFixture, saved_count: 1, saved_total: 1 }),
+          ),
+        'GET /api/stream': () =>
+          jsonResponse({
+            items: [clone(manualItemFixture)],
+            next_cursor: null,
+            has_more: false,
+          }),
+      }),
+    )
+
+    try {
+      const { result } = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(result.current.authLoading).toBe(false))
+      act(() => {
+        result.current.selectScope('saved', null)
+      })
+      await act(async () => {
+        await result.current.refresh()
+      })
+      expect(result.current.items).toHaveLength(1)
+
+      await act(async () => {
+        await result.current.deleteSaved(40)
+      })
+
+      expect(result.current.items).toHaveLength(0)
+      expect(result.current.articles[40]).toBeUndefined()
+      expect(result.current.sidebar?.saved_count).toBe(0)
+      expect(result.current.sidebar?.saved_total).toBe(0)
+      expect(result.current.pendingSyncCount).toBe(1)
+      expect(await offlineStore.loadArticle(40)).toBeNull()
+      expect(await offlineStore.listMutations()).toMatchObject([
+        { kind: 'article_save', articleId: 40, isSaved: false },
+      ])
+      const deleteCalls = fetchMock.mock.calls.filter(
+        ([input, init]) =>
+          String(input) === '/api/saved/40' &&
+          (init?.method ?? 'GET').toUpperCase() === 'DELETE',
+      )
+      expect(deleteCalls).toHaveLength(0)
+    } finally {
+      onLineSpy.mockRestore()
+    }
   })
 
   it('TestMarkAllReadFailureRollsBackAndShowsBanner', async () => {

@@ -717,7 +717,7 @@ describe('SettingsModal', () => {
     expect(props.onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('uses a roving tabindex and only the active tab controls its panel', () => {
+  it('uses a roving tabindex and every tab controls its panel', () => {
     renderPromptModal()
     const uxTab = screen.getByRole('tab', { name: 'Reading' })
     const promptsTab = screen.getByRole('tab', { name: 'Prompts' })
@@ -725,7 +725,7 @@ describe('SettingsModal', () => {
     expect(uxTab).toHaveAttribute('tabindex', '0')
     expect(promptsTab).toHaveAttribute('tabindex', '-1')
     expect(uxTab).toHaveAttribute('aria-controls', 'settings-panel-ux')
-    expect(promptsTab).not.toHaveAttribute('aria-controls')
+    expect(promptsTab).toHaveAttribute('aria-controls', 'settings-panel-prompts')
   })
 
   it('switches tabs with arrow keys and moves focus', async () => {
@@ -742,7 +742,7 @@ describe('SettingsModal', () => {
     expect(promptsTab).toHaveAttribute('tabindex', '0')
     expect(uxTab).toHaveAttribute('tabindex', '-1')
     expect(promptsTab).toHaveAttribute('aria-controls', 'settings-panel-prompts')
-    expect(uxTab).not.toHaveAttribute('aria-controls')
+    expect(uxTab).toHaveAttribute('aria-controls', 'settings-panel-ux')
 
     await user.keyboard('{ArrowLeft}')
     expect(uxTab).toHaveFocus()
@@ -1249,6 +1249,12 @@ describe('SettingsModal Capture tab', () => {
     )
     expect(bookmarklet).toHaveTextContent('encodeURIComponent(location.href)')
     expect(bookmarklet).toHaveTextContent('encodeURIComponent(document.title)')
+    expect(
+      screen.getByText(
+        'Save the current page with your existing browser session. Copy and save as a browser bookmark.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/drag it to your bookmarks bar/)).toBeNull()
 
     await user.click(screen.getByRole('button', { name: 'Copy bookmarklet' }))
     expect(writeText).toHaveBeenCalledWith(bookmarklet.textContent)

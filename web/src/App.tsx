@@ -358,6 +358,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
 
   useEffect(() => {
     if (shareHandledRef.current) return
+    if (!store.authVerified) return
     const params = new URLSearchParams(window.location.search)
     if (params.get('share') !== '1') return
     shareHandledRef.current = true
@@ -1490,19 +1491,21 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                   className="h-9 w-full rounded-lg border border-transparent bg-surface pl-8 pr-3 text-sm text-ink placeholder:text-subtle focus:border-cobalt focus:bg-canvas focus:outline-none"
                 />
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (query.length > 0) {
-                    void store.markLoadedRead()
-                  } else {
-                    markWholeStreamRead()
-                  }
-                }}
-                className="min-h-[44px] shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
-              >
-                {query.length > 0 ? 'Mark results as read' : 'Mark all as read'}
-              </button>
+              {store.scope !== 'saved' ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (query.length > 0) {
+                      void store.markLoadedRead()
+                    } else {
+                      markWholeStreamRead()
+                    }
+                  }}
+                  className="min-h-[44px] shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover"
+                >
+                  {query.length > 0 ? 'Mark results as read' : 'Mark all as read'}
+                </button>
+              ) : null}
             </div>
           ) : null}
         </header>

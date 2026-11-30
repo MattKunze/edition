@@ -166,6 +166,27 @@ describe('SaveUrlBar', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
   })
 
+  it('disables the URL and note inputs while a save is in flight', async () => {
+    const user = userEvent.setup()
+    const pending = deferred<SaveUrlResult>()
+    renderBar({ onSaveUrl: vi.fn().mockReturnValue(pending.promise) })
+
+    await user.type(urlInput(), 'https://example.com/story')
+    await user.click(screen.getByRole('button', { name: '+ Note' }))
+    await user.type(screen.getByLabelText('Personal note'), 'A note')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(urlInput()).toBeDisabled()
+    expect(screen.getByLabelText('Personal note')).toBeDisabled()
+
+    await act(async () => {
+      pending.resolve(savedResult())
+      await pending.promise
+    })
+
+    expect(urlInput()).toBeEnabled()
+  })
+
   it('clears the form and collapses the note after a successful save', async () => {
     const user = userEvent.setup()
     renderBar()

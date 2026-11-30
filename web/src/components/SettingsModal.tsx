@@ -510,7 +510,7 @@ export function SettingsModal({
               className="flex items-center gap-1 rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80">
               {visibleTabs.map((tab) => (
                 <button key={tab} type="button" role="tab" id={TAB_IDS[tab]} aria-selected={activeTab === tab}
-                  aria-controls={activeTab === tab ? PANEL_IDS[tab] : undefined}
+                  aria-controls={PANEL_IDS[tab]}
                   tabIndex={activeTab === tab ? 0 : -1}
                   onClick={() => selectTab(tab)} onKeyDown={handleTabArrow} className={tabButtonClass(activeTab === tab)}>
                   {TAB_LABELS[tab]}
@@ -667,7 +667,7 @@ export function SettingsModal({
               </section>
               <section aria-label="Browser bookmarklet" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
                 <h3 className="text-sm font-semibold text-ink">Browser bookmarklet</h3>
-                <p className="mt-1 text-[13px] leading-[1.45] text-muted">Save the current page with your existing browser session. Copy the snippet into a new bookmark, or drag it to your bookmarks bar.</p>
+                <p className="mt-1 text-[13px] leading-[1.45] text-muted">Save the current page with your existing browser session. Copy and save as a browser bookmark.</p>
                 <div className="mt-2">{copyRow(bookmarklet, 'bookmarklet', 'Copy bookmarklet', 'bookmarklet-snippet')}</div>
               </section>
             </div>

@@ -14,6 +14,7 @@ import type {
   TopicBadge,
 } from './api/types'
 import App from './App'
+import { defaultOfflineStore } from './lib/offlineStore'
 
 type FetchRoute = (context: { url: URL; init?: RequestInit }) => Response | Promise<Response>
 type Routes = Record<string, FetchRoute>
@@ -1225,6 +1226,29 @@ describe('App', () => {
     )
   })
 
+  it('TestMobileSearchBarHidesMarkAllOnSavedScope', async () => {
+    await renderLoadedApp()
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByTestId('scope-saved'),
+    )
+    await waitFor(() =>
+      expect(screen.getAllByRole('heading', { name: 'Saved' }).length).toBeGreaterThan(0),
+    )
+
+    fireEvent.click(
+      within(screen.getByTestId('mobile-header-row')).getByTestId(
+        'mobile-header-search',
+      ),
+    )
+    const searchBar = await screen.findByTestId('mobile-search-bar')
+    expect(
+      within(searchBar).queryByRole('button', {
+        name: /Mark (all|results) as read/,
+      }),
+    ).toBeNull()
+  })
+
   it('TestFourEdgeSafeAreaLayoutClassesAreWiredAcrossMobileSurfaces', async () => {
     await renderFrontPageApp()
 
@@ -2210,5 +2234,70 @@ describe('App', () => {
     expect(await screen.findByLabelText('Save a URL')).toBeInTheDocument()
     await flushAsyncWork()
     expect(postBodies(fetchMock, '/api/saved')).toHaveLength(1)
+  })
+
+  it('TestShareTargetWaitsForServerAuthVerificationAndSurvivesLogin', async () => {
+    vi.spyOn(defaultOfflineStore, 'loadAuth').mockResolvedValue({
+      auth_enabled: true,
+      authenticated: true,
+    })
+    window.history.replaceState(
+      {},
+      '',
+      '/?share=1&url=https%3A%2F%2Fexample.com%2Fstale&title=Stale+Session',
+    )
+    let settleAuth!: (response: Response) => void
+    const authResponse = new Promise<Response>((resolve) => {
+      settleAuth = resolve
+    })
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () => authResponse,
+        'POST /api/auth/login': () =>
+          jsonResponse({ auth_enabled: true, authenticated: true }),
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('scope') === 'saved'
+            ? jsonResponse({ items: [], has_more: false })
+            : jsonResponse(clone(streamPageFixture)),
+        'POST /api/saved': () =>
+          jsonResponse(
+            {
+              article: clone(savedArticleFixture),
+              created: true,
+              deduplicated: false,
+            },
+            201,
+          ),
+      }),
+    )
+    render(<App />)
+
+    // The cached authenticated session renders the reader immediately, but
+    // the share target must wait for the server to verify the session.
+    expect(await screen.findByTestId('front-page')).toBeInTheDocument()
+    expect(window.location.search).toContain('share=1')
+    expect(postBodies(fetchMock, '/api/saved')).toEqual([])
+
+    await act(async () => {
+      settleAuth(jsonResponse({ auth_enabled: true, authenticated: false }))
+      await authResponse
+    })
+    expect(await screen.findByLabelText('Password')).toBeInTheDocument()
+    expect(window.location.search).toContain('share=1')
+    expect(postBodies(fetchMock, '/api/saved')).toEqual([])
+
+    fireEvent.change(screen.getByLabelText('Password'), {
+      target: { value: 'secret' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/saved')).toEqual({
+        url: 'https://example.com/stale',
+        title: 'Stale Session',
+        saved_via: 'share',
+      }),
+    )
+    expect(window.location.search).toBe('')
   })
 })

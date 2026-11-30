@@ -461,7 +461,7 @@ func (b *statementBuilder) arg(value any) string {
 
 // feedTitleColumn displays the site name, domain, or "Saved" for read-it-later
 // bookmarks and the subscribed feed title for everything else.
-const feedTitleColumn = `CASE WHEN f.kind = 'manual' THEN COALESCE(NULLIF(json_extract(a.source_meta, '$.site_name'), ''), NULLIF(json_extract(a.source_meta, '$.domain'), ''), 'Saved') ELSE f.title END`
+const feedTitleColumn = `CASE WHEN f.kind = 'manual' AND json_valid(COALESCE(a.source_meta, 'null')) THEN COALESCE(NULLIF(json_extract(a.source_meta, '$.site_name'), ''), NULLIF(json_extract(a.source_meta, '$.domain'), ''), 'Saved') ELSE f.title END`
 
 const articleColumns = `a.id, a.feed_id, ` + feedTitleColumn + `, f.kind, a.guid, a.url, COALESCE(a.canonical_url, ''),
 	a.linked_urls, a.title, COALESCE(a.author, ''),

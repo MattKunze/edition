@@ -64,12 +64,13 @@ export function SaveUrlBar({ isOffline = false, onSaveUrl }: SaveUrlBarProps): J
       <form noValidate onSubmit={handleSubmit} className="min-w-0 rounded-xl border border-border bg-surface/40 p-2 shadow-[0_1px_2px_rgba(17,19,24,0.04)] sm:p-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <input type="url" aria-label="Save URL" placeholder="Paste a URL to read later..." value={url}
+            disabled={pending}
             onChange={(event) => { setUrl(event.target.value); if (error) setError(null) }}
             className={`${fieldClass} flex-1`} />
           <button type="button" aria-expanded={noteOpen} onClick={() => setNoteOpen((current) => !current)} className={secondaryButtonClass}>+ Note</button>
           <button type="submit" disabled={pending || isOffline} className={primaryButtonClass}>Save</button>
         </div>
-        {noteOpen ? <input type="text" aria-label="Personal note" placeholder="Optional note..." value={note} onChange={(event) => setNote(event.target.value)} className={`${fieldClass} mt-2 w-full`} /> : null}
+        {noteOpen ? <input type="text" aria-label="Personal note" placeholder="Optional note..." value={note} disabled={pending} onChange={(event) => setNote(event.target.value)} className={`${fieldClass} mt-2 w-full`} /> : null}
         {status ? <p role="status" className="mt-1.5 px-0.5 text-[13px] leading-[1.45] text-muted">{status}</p> : null}
         {error ? <p role="alert" className="mt-1.5 px-0.5 text-[13px] leading-[1.45] text-crimson">{error}</p> : null}
         {isOffline ? <p role="status" className="mt-1.5 px-0.5 text-[13px] leading-[1.45] text-muted">Connect to save new URLs</p> : null}

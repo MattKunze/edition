@@ -1258,6 +1258,32 @@ func TestStreamSavedCountsAndSavedQueue(t *testing.T) {
 	}
 }
 
+// TestStreamManualArticleWithMalformedSourceMeta proves a legacy bookmark whose
+// source_meta is not JSON still lists and loads instead of breaking the shared
+// feed-title expression with a SQLite malformed-JSON error.
+func TestStreamManualArticleWithMalformedSourceMeta(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	svc := service.NewStreamService(d)
+	manualFeed := loadManualFeedID(t, d)
+
+	savedAt := time.Now().UTC()
+	articleID := seedSavedArticle(t, d, manualFeed, "Broken meta story", savedAt.Add(-time.Hour),
+		false, true, &savedAt, `{"site_name": broken`, "none", "")
+
+	page, err := svc.GetStream(ctx, model.StreamQuery{Scope: "saved", Sort: "chrono", Filter: "all"})
+	if err != nil {
+		t.Fatalf("GetStream with malformed source_meta: %v", err)
+	}
+	item := streamItem(t, page, "article", articleID)
+	if item.FeedTitle != "Saved URLs" {
+		t.Errorf("FeedTitle = %q, want the manual feed title for invalid source_meta", item.FeedTitle)
+	}
+	if _, err := svc.GetArticle(ctx, articleID); err != nil {
+		t.Fatalf("GetArticle with malformed source_meta: %v", err)
+	}
+}
+
 // TestStreamManualFeedIsolation proves manual-feed articles never appear in
 // the all, topic, or feed streams and never contribute to unread counts.
 func TestStreamManualFeedIsolation(t *testing.T) {

@@ -205,7 +205,8 @@ export function QuickSwitcher({
                 </div>
               ) : null}
               {rankedTopics.map(({ value }, index) => {
-                const isActive = index === clampedActiveIndex
+                const isActive =
+                  index + (saveUrl === null ? 0 : 1) === clampedActiveIndex
                 return (
                   <button
                     key={`topic-${value.id}`}
@@ -226,7 +227,8 @@ export function QuickSwitcher({
                 </div>
               ) : null}
               {rankedFeeds.map(({ value }, feedIndex) => {
-                const index = rankedTopics.length + feedIndex
+                const index =
+                  (saveUrl === null ? 0 : 1) + rankedTopics.length + feedIndex
                 const isActive = index === clampedActiveIndex
                 return (
                   <button

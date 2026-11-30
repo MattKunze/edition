@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -44,9 +45,13 @@ type ExtractedPage struct {
 	ErrorMessage  string
 }
 
-// ipv4LiteralPattern matches dotted-quad addresses so stored error messages
-// never expose internal network addresses.
-var ipv4LiteralPattern = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+// ipv4LiteralPattern matches dotted-quad addresses, and ipv6CandidatePattern
+// matches bracketed or bare IPv6-shaped tokens, so stored error messages never
+// expose internal network addresses.
+var (
+	ipv4LiteralPattern   = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	ipv6CandidatePattern = regexp.MustCompile(`\[[0-9A-Fa-f:.]+(?:%[0-9A-Za-z_.-]+)?\]|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*`)
+)
 
 // ExtractFromURL fetches rawURL and extracts readable content from it. Fetch,
 // status, content type, and parse problems are reported in the returned page;
@@ -297,6 +302,36 @@ func resolveURL(base *url.URL, raw string) string {
 	return SafeHTTPURL(reference.String())
 }
 
+// redactIPLiterals replaces IPv4 literals and validated IPv6 literals with a
+// fixed marker. Candidate colon groups are parsed as addresses so times and
+// other colon-separated text survive.
+func redactIPLiterals(message string) string {
+	message = ipv6CandidatePattern.ReplaceAllStringFunc(message, func(candidate string) string {
+		bracketed := strings.HasPrefix(candidate, "[")
+		host := strings.TrimSuffix(strings.TrimPrefix(candidate, "["), "]")
+		if zone := strings.IndexByte(host, '%'); zone >= 0 {
+			host = host[:zone]
+		}
+		suffix := ""
+		for host != "" && net.ParseIP(host) == nil {
+			last := host[len(host)-1]
+			if last != ':' && last != '.' {
+				return candidate
+			}
+			suffix = string(last) + suffix
+			host = host[:len(host)-1]
+		}
+		if host == "" || net.ParseIP(host) == nil {
+			return candidate
+		}
+		if bracketed {
+			suffix = ""
+		}
+		return "[redacted]" + suffix
+	})
+	return ipv4LiteralPattern.ReplaceAllString(message, "[redacted]")
+}
+
 // sanitizeExtractErrorMessage collapses whitespace, removes internal IP
 // addresses, and caps network error text at maxExtractErrorBytes.
 func sanitizeExtractErrorMessage(err error) string {
@@ -307,7 +342,7 @@ func sanitizeExtractErrorMessage(err error) string {
 	if strings.Contains(message, "blocked address") || strings.Contains(message, "blocked redirect") {
 		return "request blocked"
 	}
-	message = ipv4LiteralPattern.ReplaceAllString(message, "[redacted]")
+	message = redactIPLiterals(message)
 	if len(message) > maxExtractErrorBytes {
 		cut := maxExtractErrorBytes
 		for cut > 0 && !utf8.RuneStart(message[cut]) {

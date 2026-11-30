@@ -409,4 +409,68 @@ describe('queryLocalStream', () => {
     expect(saved.sidebar?.saved_count).toBe(1)
     expect(saved.articles[72]).toBeUndefined()
   })
+
+  it('keeps saved_total in sync with queued save and unsave mutations', () => {
+    const unsavedCorpus: LocalCorpus = {
+      ...baseCorpus,
+      sidebar: { ...sidebar, saved_count: 2, saved_total: 3 },
+      clusters: [],
+      articles: [
+        makeArticle(70, { is_saved: true, saved_at: '2026-11-29T09:00:00Z' }),
+        makeArticle(72, {
+          feed_id: 9,
+          feed_title: 'Saved URLs',
+          feed_kind: 'manual',
+          is_saved: true,
+          saved_at: '2026-11-28T09:30:00Z',
+        }),
+      ],
+      outbox: [
+        {
+          key: 'article_save:72',
+          kind: 'article_save',
+          articleId: 72,
+          isSaved: false,
+          updatedAt: NOW - 1000,
+        },
+      ],
+    }
+
+    const unsaved = queryLocalStream(
+      unsavedCorpus,
+      { scope: 'saved', sort: 'chrono', filter: 'all' },
+      NOW,
+    )
+    expect(unsaved.page.items.map((item) => item.id)).toEqual([70])
+    expect(unsaved.sidebar?.saved_count).toBe(1)
+    expect(unsaved.sidebar?.saved_total).toBe(2)
+
+    const savedCorpus: LocalCorpus = {
+      ...baseCorpus,
+      sidebar: { ...sidebar, saved_count: 1, saved_total: 2 },
+      clusters: [],
+      articles: [
+        makeArticle(70, { is_saved: true, saved_at: '2026-11-29T09:00:00Z' }),
+        makeArticle(73),
+      ],
+      outbox: [
+        {
+          key: 'article_save:73',
+          kind: 'article_save',
+          articleId: 73,
+          isSaved: true,
+          updatedAt: NOW,
+        },
+      ],
+    }
+
+    const saved = queryLocalStream(
+      savedCorpus,
+      { scope: 'saved', sort: 'chrono', filter: 'all' },
+      NOW,
+    )
+    expect(saved.page.items.map((item) => item.id).sort()).toEqual([70, 73])
+    expect(saved.sidebar?.saved_count).toBe(2)
+    expect(saved.sidebar?.saved_total).toBe(3)
+  })
 })

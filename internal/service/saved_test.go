@@ -372,8 +372,8 @@ func TestSavedServiceDeduplicatesSubscribedFeedArticle(t *testing.T) {
 	if manualCount != 0 {
 		t.Errorf("manual duplicate rows = %d, want 0", manualCount)
 	}
-	if queue.find("hydrate", fmt.Sprintf("hydrate:%d", rssID)) == nil {
-		t.Errorf("dedupe with extraction none did not enqueue hydrate; jobs = %+v", queue.snapshot())
+	if queue.find("hydrate", "") == nil {
+		t.Errorf("dedupe with extraction none did not enqueue a fresh hydrate; jobs = %+v", queue.snapshot())
 	}
 
 	// Caller HTML upgrades the untouched RSS extraction inline.
@@ -622,8 +622,8 @@ func TestSavedServiceRefetchAndErrors(t *testing.T) {
 	if _, present := meta["extraction_error"]; present {
 		t.Errorf("refetch left extraction_error in source_meta: %v", meta["extraction_error"])
 	}
-	if queue.find("embed", fmt.Sprintf("embed:%d", created.Article.ID)) == nil {
-		t.Errorf("refetch success did not enqueue embed; jobs = %+v", queue.snapshot())
+	if queue.find("embed", "") == nil {
+		t.Errorf("refetch success did not enqueue a fresh embed; jobs = %+v", queue.snapshot())
 	}
 
 	server.mu.Lock()
@@ -650,6 +650,67 @@ func TestSavedServiceRefetchAndErrors(t *testing.T) {
 	unsaved := seedArticle(t, d, feedID, articleSpec{Title: "Unsaved refetch", PublishedAt: time.Now().UTC()})
 	if _, err := svc.RefetchSaved(ctx, unsaved); !errors.Is(err, service.ErrNotFound) {
 		t.Errorf("RefetchSaved unsaved error = %v, want ErrNotFound", err)
+	}
+}
+
+// TestSavedRefetchPreservesConcurrentNote proves RefetchSaved merges its
+// extraction into the article's latest source_meta instead of overwriting a
+// note saved while the page fetch was still in flight.
+func TestSavedRefetchPreservesConcurrentNote(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	fetchStarted := make(chan struct{})
+	releaseFetch := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(fetchStarted)
+		<-releaseFetch
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(readableSavedPage("Fetched after note", "latefetchword")))
+	}))
+	defer upstream.Close()
+
+	svc, stream := newSavedTestService(t, d, savedServerClient(upstream), &savedEnqueuer{}, false)
+	created, err := svc.SaveURL(ctx, service.SaveURLInput{
+		URL:         "https://race-refetch.example/story",
+		ContentHTML: readableSavedPage("Before refetch", "beforeword"),
+	})
+	if err != nil {
+		t.Fatalf("SaveURL: %v", err)
+	}
+
+	refetched := make(chan error, 1)
+	go func() {
+		_, err := svc.RefetchSaved(ctx, created.Article.ID)
+		refetched <- err
+	}()
+	select {
+	case <-fetchStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RefetchSaved never started its page fetch")
+	}
+
+	note := "saved while fetching"
+	if _, err := svc.UpdateSaved(ctx, created.Article.ID, nil, &note); err != nil {
+		t.Fatalf("UpdateSaved during refetch: %v", err)
+	}
+	close(releaseFetch)
+	if err := <-refetched; err != nil {
+		t.Fatalf("RefetchSaved: %v", err)
+	}
+
+	article, err := stream.GetArticle(ctx, created.Article.ID)
+	if err != nil {
+		t.Fatalf("GetArticle: %v", err)
+	}
+	if article.Note != note {
+		t.Errorf("Note = %q, want concurrent note %q preserved", article.Note, note)
+	}
+	if meta := savedSourceMeta(t, article.SourceMeta); meta["note"] != note {
+		t.Errorf("source_meta.note = %v, want %q", meta["note"], note)
+	}
+	if article.ExtractionStatus != "ok" || !strings.Contains(article.ExtractedText, "latefetchword") {
+		t.Errorf("refetch extraction = %q/%q, want ok with latefetchword",
+			article.ExtractionStatus, article.ExtractedText)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/obra/edition/internal/config"
@@ -87,6 +88,15 @@ func appSavedPage() string {
 <footer>Footer chrome should be dropped.</footer>
 </body>
 </html>`
+}
+
+// appSavedRefetchedPage is appSavedPage with distinct body and title text so a
+// refetch is observable.
+func appSavedRefetchedPage() string {
+	return strings.NewReplacer(
+		"zorblaxsentinel", "refetchedsentinel",
+		"Real Extracted Title", "Refetched Extracted Title",
+	).Replace(appSavedPage())
 }
 
 // appSavedRequest sends one authenticated JSON request to the app server and
@@ -396,6 +406,144 @@ func TestSavedURLWaitFalsePipelineEndToEnd(t *testing.T) {
 	if fetched.ExtractionStatus != "ok" {
 		t.Errorf("article extraction_status = %q, want ok", fetched.ExtractionStatus)
 	}
+}
+
+// TestSavedRefetchEnqueuesFreshEmbed proves a refetch is not suppressed by the
+// completed embed job's dedupe key: the refetched body is stored, a second embed
+// job is claimed by the real queue, and article_embeddings changes.
+func TestSavedRefetchEnqueuesFreshEmbed(t *testing.T) {
+	ctx := context.Background()
+
+	var pageBody atomic.Value
+	pageBody.Store(appSavedPage())
+	articleServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/story" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, pageBody.Load().(string))
+	}))
+	defer articleServer.Close()
+
+	d := db.NewTestDB(t)
+	firstVector := []float32{0.11, 0.25, 0.37, 0.49}
+	secondVector := []float32{0.91, 0.82, 0.73, 0.64}
+	embedder := &appSavedEmbedder{vec: firstVector}
+	application, err := New(ctx, config.Config{
+		Password:          "hunter2",
+		SessionSecret:     "app-saved-test-session-secret",
+		APIToken:          "ed_app_refetch_e2e_token",
+		LunaRouteBaseURL:  "http://127.0.0.1:1",
+		EmbedModel:        "test-embed",
+		DeciderModel:      "test-decider",
+		LLMModel:          "test-llm",
+		AllowPrivateFeeds: true,
+		Timezone:          "UTC",
+	},
+		WithDB(d),
+		WithLunaRouteClients(embedder, &appSavedDecider{}, &appSavedLLM{}),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+
+	apiServer := httptest.NewServer(application.Handler)
+	defer apiServer.Close()
+	client := apiServer.Client()
+
+	var saved struct {
+		Article model.Article `json:"article"`
+		Created bool          `json:"created"`
+	}
+	status := appSavedRequest(t, client, http.MethodPost, apiServer.URL+"/api/saved",
+		"ed_app_refetch_e2e_token",
+		map[string]any{
+			"url":          articleServer.URL + "/story",
+			"content_html": appSavedPage(),
+		},
+		&saved)
+	if status != http.StatusCreated || !saved.Created {
+		t.Fatalf("POST /api/saved status/created = %d/%v, want 201/true", status, saved.Created)
+	}
+	articleID := saved.Article.ID
+	if articleID <= 0 {
+		t.Fatalf("saved article id = %d, want positive", articleID)
+	}
+
+	ran, err := application.Queue.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("run initial embed job: %v", err)
+	}
+	if !ran {
+		t.Fatal("initial embed job was not claimed")
+	}
+	var embedJobs int
+	if err := d.QueryRow(ctx,
+		`SELECT count(*) FROM jobs WHERE kind = ? AND status = 'done'`, jobs.KindEmbed).Scan(&embedJobs); err != nil {
+		t.Fatalf("count completed embed jobs: %v", err)
+	}
+	if embedJobs != 1 {
+		t.Fatalf("completed embed jobs after initial save = %d, want 1", embedJobs)
+	}
+	stored := loadStoredEmbedding(t, d, articleID)
+	if stored[0] != firstVector[0] || stored[3] != firstVector[3] {
+		t.Fatalf("initial embedding = %v, want %v", stored, firstVector)
+	}
+
+	pageBody.Store(appSavedRefetchedPage())
+	embedder.vec = secondVector
+	var refetched struct {
+		Article model.Article `json:"article"`
+	}
+	status = appSavedRequest(t, client, http.MethodPost,
+		fmt.Sprintf("%s/api/saved/%d/refetch", apiServer.URL, articleID),
+		"ed_app_refetch_e2e_token", nil, &refetched)
+	if status != http.StatusOK {
+		t.Fatalf("POST refetch status = %d, want 200", status)
+	}
+	if refetched.Article.ExtractionStatus != "ok" ||
+		!strings.Contains(refetched.Article.ExtractedText, "refetchedsentinel") {
+		t.Fatalf("refetched extraction = %q/%q, want ok with refetchedsentinel",
+			refetched.Article.ExtractionStatus, refetched.Article.ExtractedText)
+	}
+
+	var pending int
+	if err := d.QueryRow(ctx,
+		`SELECT count(*) FROM jobs WHERE kind = ? AND status = 'pending'`, jobs.KindEmbed).Scan(&pending); err != nil {
+		t.Fatalf("count pending embed jobs: %v", err)
+	}
+	if pending != 1 {
+		t.Fatalf("pending embed jobs after refetch = %d, want 1 (dedupe key must not suppress it)", pending)
+	}
+	ran, err = application.Queue.RunOnce(ctx)
+	if err != nil {
+		t.Fatalf("run refetch embed job: %v", err)
+	}
+	if !ran {
+		t.Fatal("refetch embed job was not claimed")
+	}
+	stored = loadStoredEmbedding(t, d, articleID)
+	if stored[0] != secondVector[0] || stored[3] != secondVector[3] {
+		t.Fatalf("embedding after refetch = %v, want %v", stored, secondVector)
+	}
+}
+
+// loadStoredEmbedding decodes the embedding stored for one article in the test
+// model.
+func loadStoredEmbedding(t *testing.T, d *db.DB, articleID int64) []float32 {
+	t.Helper()
+	var raw []byte
+	if err := d.QueryRow(context.Background(), `
+		SELECT embedding FROM article_embeddings
+		WHERE article_id = ? AND model = ?`, articleID, "test-embed").Scan(&raw); err != nil {
+		t.Fatalf("load stored embedding: %v", err)
+	}
+	decoded, err := db.DecodeVector(raw)
+	if err != nil {
+		t.Fatalf("decode stored embedding: %v", err)
+	}
+	return decoded
 }
 
 // savedSourceMeta decodes one article's source_meta JSON into a map.

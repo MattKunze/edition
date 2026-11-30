@@ -2,6 +2,7 @@ package feeds
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,44 @@ import (
 )
 
 const extractTestParagraph = "The workshop shelves are crowded with half-finished radios, brass fittings, and glass tubes that glow with a warm orange light. Every clock on the bench tells a slightly different story about the passage of time, and the owner insists that each one keeps better time than the phone in his pocket."
+
+// TestSanitizeExtractErrorMessageRedactsIPLiterals proves network error text
+// never exposes internal IPv4 or IPv6 addresses in source_meta.
+func TestSanitizeExtractErrorMessageRedactsIPLiterals(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "ipv4",
+			err:  errors.New(`Get "http://192.168.1.10:8080/secret": dial tcp 192.168.1.10:8080: connection refused`),
+			want: `Get "http://[redacted]:8080/secret": dial tcp [redacted]:8080: connection refused`,
+		},
+		{
+			name: "bracketed ipv6 loopback",
+			err:  errors.New(`Get "http://[::1]:9/private": dial tcp [::1]:9: connect: connection refused`),
+			want: `Get "http://[redacted]:9/private": dial tcp [redacted]:9: connect: connection refused`,
+		},
+		{
+			name: "bracketed ipv6 with zone",
+			err:  errors.New(`dial tcp [fe80::1%eth0]:80: connect: network is unreachable`),
+			want: `dial tcp [redacted]:80: connect: network is unreachable`,
+		},
+		{
+			name: "bare ipv6",
+			err:  errors.New(`dial tcp 2001:db8::1: connect: network is unreachable`),
+			want: `dial tcp [redacted]: connect: network is unreachable`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sanitizeExtractErrorMessage(tc.err); got != tc.want {
+				t.Errorf("sanitizeExtractErrorMessage() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
 
 // extractTestPage renders a full article page with navigation, footer chrome,
 // rich reading markup, and an external link.

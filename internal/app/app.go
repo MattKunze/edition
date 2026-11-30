@@ -333,7 +333,9 @@ func (a *App) registerHandlers() {
 		if !a.aiReady {
 			return nil
 		}
-		if err := a.Queue.Enqueue(ctx, jobs.KindEmbed, fmt.Sprintf("embed:%d", p.ArticleID), p); err != nil {
+		// Use an empty dedupe key so re-hydrating a previously embedded article
+		// still enqueues a fresh embedding pass over the new extracted text.
+		if err := a.Queue.Enqueue(ctx, jobs.KindEmbed, "", p); err != nil {
 			return fmt.Errorf("enqueue embed for article %d: %w", p.ArticleID, err)
 		}
 		return nil
