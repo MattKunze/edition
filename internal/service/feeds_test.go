@@ -425,6 +425,35 @@ func TestDeleteFeedSoftUnsubscribesAndReactivates(t *testing.T) {
 		t.Errorf("reactivated category = (%v, %q), want %d Archive",
 			reactivated.CategoryID, reactivated.CategoryName, categoryID)
 	}
+	if err := svc.DeleteFeed(ctx, feed.ID); err != nil {
+		t.Fatalf("second DeleteFeed: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		UPDATE feeds
+		SET etag = '"stale-etag"', last_modified = 'Wed, 27 Nov 2026 10:00:00 GMT',
+		    error_count = 3, last_error = 'stale error', next_poll_at = ?
+		WHERE id = ?`, db.FormatTime(time.Now().Add(time.Hour)), feed.ID); err != nil {
+		t.Fatalf("seed stale poll state: %v", err)
+	}
+	reactivatedAgain, err := svc.CreateFeed(ctx, "https://archive.example/feed.xml", "Archive Preserved", nil)
+	if err != nil {
+		t.Fatalf("CreateFeed re-subscribe without a category: %v", err)
+	}
+	poller.waitForCall(t, feed.ID)
+	if reactivatedAgain.CategoryID == nil || *reactivatedAgain.CategoryID != categoryID ||
+		reactivatedAgain.CategoryName != "Archive" {
+		t.Errorf("reactivated category without a caller category = (%v, %q), want %d Archive",
+			reactivatedAgain.CategoryID, reactivatedAgain.CategoryName, categoryID)
+	}
+	if reactivatedAgain.ETag != "" || reactivatedAgain.LastModified != "" {
+		t.Errorf("reactivated cache state = (%q, %q), want both empty",
+			reactivatedAgain.ETag, reactivatedAgain.LastModified)
+	}
+	if reactivatedAgain.ErrorCount != 0 || reactivatedAgain.LastError != "" ||
+		reactivatedAgain.NextPollAt != nil {
+		t.Errorf("reactivated error state = (count %d, last %q, next %v), want clean",
+			reactivatedAgain.ErrorCount, reactivatedAgain.LastError, reactivatedAgain.NextPollAt)
+	}
 	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE feed_id = ?`, feed.ID).Scan(&articleCount); err != nil {
 		t.Fatalf("count articles after re-subscribe: %v", err)
 	}

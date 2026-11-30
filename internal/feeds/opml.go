@@ -57,7 +57,8 @@ type opmlEntry struct {
 }
 
 // ImportOPML inserts the feeds in an OPML 2.0 document, creating categories
-// from folder outlines. It returns the number of newly inserted feeds.
+// from folder outlines. It returns the number of newly inserted and
+// reactivated feeds.
 func (s *OPMLService) ImportOPML(ctx context.Context, r io.Reader) (int, error) {
 	var doc opmlDocument
 	if err := xml.NewDecoder(r).Decode(&doc); err != nil {
@@ -124,6 +125,11 @@ func (s *OPMLService) ImportOPML(ctx context.Context, r io.Reader) (int, error) 
 			UPDATE feeds
 			SET unsubscribed_at = NULL,
 			    paused = 0,
+			    error_count = 0,
+			    last_error = NULL,
+			    next_poll_at = NULL,
+			    etag = NULL,
+			    last_modified = NULL,
 			    title = CASE WHEN ? <> '' THEN ? ELSE title END,
 			    site_url = CASE WHEN ? <> '' THEN ? ELSE site_url END,
 			    category_id = COALESCE(?, category_id)

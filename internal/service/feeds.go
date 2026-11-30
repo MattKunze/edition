@@ -143,8 +143,10 @@ func (s *FeedService) CreateFeed(ctx context.Context, url string, title string, 
 	var id int64
 	err := s.db.WriteQueryRow(ctx, `
 		UPDATE feeds
-		SET unsubscribed_at = NULL, paused = 0, title = ?, category_id = ?,
-		    error_count = 0, last_error = NULL, next_poll_at = NULL
+		SET unsubscribed_at = NULL, paused = 0, title = ?,
+		    category_id = COALESCE(?, category_id),
+		    error_count = 0, last_error = NULL, next_poll_at = NULL,
+		    etag = NULL, last_modified = NULL
 		WHERE url = ? AND kind != 'manual' AND unsubscribed_at IS NOT NULL
 		RETURNING id`, title, categoryID, url).Scan(&id)
 	if errors.Is(err, db.ErrNoRows) {

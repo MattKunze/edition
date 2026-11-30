@@ -141,8 +141,8 @@ func (im *freshRSSImporter) importCategories(ctx context.Context, sqliteDB *sql.
 }
 
 // importFeeds upserts every FreshRSS feed into Edition and returns a map from
-// FreshRSS feed id to Edition feed id. Feeds that already exist under the same
-// URL are reused as they are.
+// FreshRSS feed id to Edition feed id. An existing feed under the same URL is
+// reused, reactivating the row when it was unsubscribed.
 func (im *freshRSSImporter) importFeeds(ctx context.Context, sqliteDB *sql.DB, categoryIDs map[int64]int64) (map[int64]int64, error) {
 	rows, err := sqliteDB.QueryContext(ctx,
 		`SELECT id, url, category, name, website, description FROM feed`)
@@ -182,7 +182,14 @@ func (im *freshRSSImporter) importFeeds(ctx context.Context, sqliteDB *sql.DB, c
 			feedURL, name, website.String, description.String, categoryID, freshrssID,
 		).Scan(&id)
 		if errors.Is(err, db.ErrNoRows) {
-			err = tx.QueryRow(ctx, `SELECT id FROM feeds WHERE url = ?`, feedURL).Scan(&id)
+			if err = tx.QueryRow(ctx, `SELECT id FROM feeds WHERE url = ?`, feedURL).Scan(&id); err == nil {
+				_, err = tx.Exec(ctx, `
+					UPDATE feeds
+					SET unsubscribed_at = NULL, paused = 0, error_count = 0,
+					    last_error = NULL, next_poll_at = NULL,
+					    etag = NULL, last_modified = NULL
+					WHERE id = ? AND unsubscribed_at IS NOT NULL`, id)
+			}
 		}
 		if err != nil {
 			return nil, fmt.Errorf("upsert feed %q: %w", feedURL, err)

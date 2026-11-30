@@ -551,6 +551,15 @@ describe('FeedManagerModal', () => {
     ).toBeDisabled()
     expect(feedRow).toHaveAttribute('draggable', 'false')
 
+    await user.keyboard('{Escape}')
+    expect(confirm).toBeInTheDocument()
+    expect(feedRow).toHaveAttribute('draggable', 'false')
+
+    const otherRow = screen.getByTestId('manage-feed-12')
+    expect(
+      within(otherRow).getByRole('button', { name: 'Unsubscribe Local Gazette' }),
+    ).toBeDisabled()
+
     await user.click(confirm)
     expect(onDeleteFeed).toHaveBeenCalledTimes(1)
 

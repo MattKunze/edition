@@ -118,7 +118,8 @@ func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 			    next_poll_at = ?,
 			    error_count = 0,
 			    last_error = NULL
-			WHERE id = ?`, db.FormatTime(now), db.FormatTime(nextPollAt), feedID)
+			WHERE id = ? AND unsubscribed_at IS NULL`,
+			db.FormatTime(now), db.FormatTime(nextPollAt), feedID)
 		if err != nil {
 			return fmt.Errorf("record not-modified feed %d: %w", feedID, err)
 		}
@@ -141,9 +142,34 @@ func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 			pollerShortError(fmt.Errorf("parse feed: %w", err)))
 	}
 
+	tx, err := p.db.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin poll transaction for feed %d: %w", feedID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// The feed may have been unsubscribed while the request was in flight.
+	// Re-read it inside the write transaction so no article or poll metadata
+	// lands in a feed the user has since hidden.
+	var kind, unsubscribedAt string
+	err = tx.QueryRow(ctx,
+		`SELECT kind, COALESCE(unsubscribed_at, '') FROM feeds WHERE id = ?`, feedID,
+	).Scan(&kind, &unsubscribedAt)
+	if errors.Is(err, db.ErrNoRows) {
+		_ = tx.Rollback()
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reload feed %d: %w", feedID, err)
+	}
+	if kind == "manual" || unsubscribedAt != "" {
+		_ = tx.Rollback()
+		return nil
+	}
+
 	newArticles := make([]pollNewArticle, 0, len(parsed.Items))
 	for _, item := range parsed.Items {
-		article, inserted, err := p.insertArticle(ctx, feedID, feed.url, parsed.Link, item)
+		article, inserted, err := p.insertArticle(ctx, tx, feedID, feed.url, parsed.Link, item)
 		if err != nil {
 			return err
 		}
@@ -154,7 +180,7 @@ func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 
 	now := time.Now().UTC()
 	newInterval := pollerNextInterval(feed.pollIntervalSec, len(newArticles) > 0)
-	_, err = p.db.Exec(ctx, `
+	_, err = tx.Exec(ctx, `
 		UPDATE feeds
 		SET etag = NULLIF(?, ''),
 		    last_modified = NULLIF(?, ''),
@@ -184,6 +210,9 @@ func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 	)
 	if err != nil {
 		return fmt.Errorf("update feed %d: %w", feedID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit poll for feed %d: %w", feedID, err)
 	}
 
 	if p.enqueuer != nil {
@@ -281,7 +310,7 @@ type pollNewArticle struct {
 
 // insertArticle maps one feed item to an article row, inserting it unless the
 // feed already has an article with the same GUID.
-func (p *Poller) insertArticle(ctx context.Context, feedID int64, feedURL string, feedLink string, item *gofeed.Item) (pollNewArticle, bool, error) {
+func (p *Poller) insertArticle(ctx context.Context, tx db.DBTX, feedID int64, feedURL string, feedLink string, item *gofeed.Item) (pollNewArticle, bool, error) {
 	contentRaw := item.Content
 	if contentRaw == "" {
 		contentRaw = item.Description
@@ -330,7 +359,7 @@ func (p *Poller) insertArticle(ctx context.Context, feedID int64, feedURL string
 	}
 
 	var articleID int64
-	err := p.db.WriteQueryRow(ctx, `
+	err := tx.WriteQueryRow(ctx, `
 		INSERT INTO articles (feed_id, guid, url, canonical_url, linked_urls, title, author, content_html, content_text, published_at, fetched_at, state_updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (feed_id, guid) DO NOTHING
@@ -368,7 +397,7 @@ func (p *Poller) recordPollFailure(ctx context.Context, feedID int64, errorCount
 		    error_count = error_count + 1,
 		    last_error = ?,
 		    next_poll_at = ?
-		WHERE id = ?`,
+		WHERE id = ? AND unsubscribed_at IS NULL`,
 		db.FormatTime(now),
 		message,
 		db.FormatTime(now.Add(time.Duration(backoffSeconds)*time.Second)),

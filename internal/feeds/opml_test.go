@@ -6,6 +6,7 @@ import (
 	"encoding/xml"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/obra/edition/internal/db"
 )
@@ -291,9 +292,13 @@ func TestOPMLSkipsAndReactivatesUnsubscribedFeeds(t *testing.T) {
 		lwnID, db.Now()); err != nil {
 		t.Fatalf("insert historical article: %v", err)
 	}
+	staleNextPollAt := db.FormatTime(time.Now().Add(time.Hour))
 	if _, err := d.Exec(ctx, `
-		UPDATE feeds SET unsubscribed_at = ?, paused = 1, title = 'Stale LWN'
-		WHERE id = ?`, db.Now(), lwnID); err != nil {
+		UPDATE feeds
+		SET unsubscribed_at = ?, paused = 1, title = 'Stale LWN',
+		    error_count = 4, last_error = 'stale error', next_poll_at = ?,
+		    etag = '"stale-etag"', last_modified = 'Wed, 27 Nov 2026 10:00:00 GMT'
+		WHERE id = ?`, db.Now(), staleNextPollAt, lwnID); err != nil {
 		t.Fatalf("unsubscribe LWN feed: %v", err)
 	}
 
@@ -323,13 +328,19 @@ func TestOPMLSkipsAndReactivatesUnsubscribedFeeds(t *testing.T) {
 		t.Errorf("feeds rows after reactivation = %d, want 4 (no duplicate)", got)
 	}
 
-	var unsubscribedAt, title, category string
+	var unsubscribedAt, title, category, lastError, etag, lastModified, nextPollAt string
+	var errorCount int
 	var paused bool
 	if err := d.QueryRow(ctx, `
-		SELECT COALESCE(f.unsubscribed_at, ''), f.paused, f.title, COALESCE(c.name, '')
+		SELECT COALESCE(f.unsubscribed_at, ''), f.paused, f.title, COALESCE(c.name, ''),
+		       f.error_count, COALESCE(f.last_error, ''), COALESCE(f.etag, ''),
+		       COALESCE(f.last_modified, ''), COALESCE(f.next_poll_at, '')
 		FROM feeds f
 		LEFT JOIN categories c ON c.id = f.category_id
-		WHERE f.id = ?`, lwnID).Scan(&unsubscribedAt, &paused, &title, &category); err != nil {
+		WHERE f.id = ?`, lwnID).Scan(
+		&unsubscribedAt, &paused, &title, &category,
+		&errorCount, &lastError, &etag, &lastModified, &nextPollAt,
+	); err != nil {
 		t.Fatalf("load reactivated feed: %v", err)
 	}
 	if unsubscribedAt != "" {
@@ -343,6 +354,21 @@ func TestOPMLSkipsAndReactivatesUnsubscribedFeeds(t *testing.T) {
 	}
 	if category != "Tech" {
 		t.Errorf("reactivated feed category = %q, want Tech", category)
+	}
+	if errorCount != 0 {
+		t.Errorf("reactivated feed error_count = %d, want 0", errorCount)
+	}
+	if lastError != "" {
+		t.Errorf("reactivated feed last_error = %q, want NULL", lastError)
+	}
+	if nextPollAt != "" {
+		t.Errorf("reactivated feed next_poll_at = %q, want NULL", nextPollAt)
+	}
+	if etag != "" {
+		t.Errorf("reactivated feed etag = %q, want NULL", etag)
+	}
+	if lastModified != "" {
+		t.Errorf("reactivated feed last_modified = %q, want NULL", lastModified)
 	}
 	var historyCount int
 	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE feed_id = ?`, lwnID).Scan(&historyCount); err != nil {

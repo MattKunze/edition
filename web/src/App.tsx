@@ -1022,6 +1022,8 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     await store.refreshSidebar()
     if (store.scope === 'feed' && store.scopeId === id) {
       selectScope('all', null)
+    } else {
+      await store.refresh()
     }
     store.showToast({ message: `Unsubscribed from ${feedTitle}` })
   }

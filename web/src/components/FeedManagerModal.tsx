@@ -316,6 +316,7 @@ export function FeedManagerModal({
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
+      if (deletingFeedId !== null) return
       if (confirmingDelete !== null) {
         setConfirmingDelete(null)
         return
@@ -333,7 +334,7 @@ export function FeedManagerModal({
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [open, confirmingDelete, editingFeedId, addOpen, onClose])
+  }, [open, confirmingDelete, editingFeedId, addOpen, deletingFeedId, onClose])
 
   const visibleGroups = useMemo<CategoryBucket[]>(() => {
     const query = filterText.trim().toLowerCase()
@@ -1146,6 +1147,7 @@ export function FeedManagerModal({
                                             <button
                                               type="button"
                                               aria-label={`Unsubscribe ${feed.title}`}
+                                              disabled={deletingFeedId !== null}
                                               onClick={() =>
                                                 setConfirmingDelete(feed.id)
                                               }
@@ -1265,6 +1267,7 @@ export function FeedManagerModal({
                                           <button
                                             type="button"
                                             aria-label={`Unsubscribe ${feed.title}`}
+                                            disabled={deletingFeedId !== null}
                                             onClick={() =>
                                               setConfirmingDelete(feed.id)
                                             }
