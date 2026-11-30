@@ -1880,6 +1880,23 @@ describe('App', () => {
       expect(savedCall?.searchParams.get('sort')).toBe('chrono')
     })
 
+    fireEvent.click(
+      within(desktopFilter).getByRole('button', { name: 'All' }),
+    )
+    await waitFor(() => {
+      const savedCalls = fetchMock.mock.calls
+        .map(([input]) => new URL(String(input), 'http://localhost'))
+        .filter(
+          (url) =>
+            url.pathname === '/api/stream' &&
+            url.searchParams.get('scope') === 'saved',
+        )
+      expect(savedCalls.at(-1)?.searchParams.get('filter')).toBe('all')
+    })
+    expect(
+      within(desktopFilter).getByRole('button', { name: 'All' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+
     fireEvent.change(
       within(saveBar).getByLabelText('Save URL'),
       { target: { value: 'https://example.com/later' } },
@@ -2008,6 +2025,66 @@ describe('App', () => {
       }),
     )
     expect(await screen.findByLabelText('Save a URL')).toBeInTheDocument()
+    expect(await screen.findByText('Saved to Read Later')).toBeInTheDocument()
+  })
+
+  it('TestQuickSwitcherSaveStartedWithScopeSwitchPrependsSavedArticle', async () => {
+    const freshArticle: Article = {
+      ...articleEntity(
+        42,
+        1,
+        'example.com',
+        'Fresh Quick Story',
+        '<p>Fresh quick body</p>',
+      ),
+      url: 'https://example.com/quick',
+      feed_kind: 'manual',
+      is_saved: true,
+      saved_at: '2026-11-30T11:00:00Z',
+      extraction_status: 'ok',
+    }
+    let resolveSave!: (response: Response) => void
+    const saveResponse = new Promise<Response>((resolve) => {
+      resolveSave = resolve
+    })
+    await renderLoadedApp(
+      readerRoutes({
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('scope') === 'saved'
+            ? jsonResponse({
+                items: [clone(savedItemFixture)],
+                has_more: false,
+              })
+            : jsonResponse(clone(streamPageFixture)),
+        'POST /api/saved': () => saveResponse,
+      }),
+    )
+
+    fireEvent.keyDown(document, { key: 'g' })
+    fireEvent.keyDown(document, { key: 't' })
+    const input = await screen.findByRole('searchbox', {
+      name: 'Search topics and feeds',
+    })
+    fireEvent.change(input, {
+      target: { value: 'https://example.com/quick' },
+    })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    // The Saved stream resolves before the POST does, exactly like a slow
+    // bookmark fetch racing App.tsx's selectScope('saved') call.
+    expect(await screen.findByText('Saved Later Story')).toBeInTheDocument()
+    expect(screen.queryByText('Fresh Quick Story')).not.toBeInTheDocument()
+
+    resolveSave(
+      jsonResponse(
+        { article: clone(freshArticle), created: true, deduplicated: false },
+        201,
+      ),
+    )
+    const list = await screen.findByTestId('stream-list')
+    await waitFor(() =>
+      expect(within(list).getByText('Fresh Quick Story')).toBeInTheDocument(),
+    )
     expect(await screen.findByText('Saved to Read Later')).toBeInTheDocument()
   })
 

@@ -488,6 +488,13 @@ export function useReaderStore(
   const [filter, setFilterState] = useState<StreamFilter>(() =>
     defaultFilterForScope(initialScope),
   )
+  // scopeRef/filterRef make scope switches visible to in-flight async work
+  // immediately, before React commits the re-render that recreates callbacks
+  // like saveUrl. App.tsx calls selectScope('saved') and then the pre-switch
+  // store's saveUrl, so a closure over scope would still read the old value
+  // when the POST resolves.
+  const scopeRef = useRef<StreamScope>(initialScope)
+  const filterRef = useRef<StreamFilter>(defaultFilterForScope(initialScope))
   const [query, setQueryState] = useState('')
 
   const [sidebar, setSidebar] = useState<SidebarData | null>(null)
@@ -563,6 +570,8 @@ export function useReaderStore(
   undoIdsRef.current = undoIds
   editionRef.current = edition
   previousCoverageRef.current = previousCoverageByKey
+  scopeRef.current = scope
+  filterRef.current = filter
   streamQueryRef.current = {
     scope,
     id: scopeId ?? undefined,
@@ -1044,6 +1053,8 @@ export function useReaderStore(
 
   const selectScope = useCallback(
     (nextScope: StreamScope, nextScopeId: number | null = null) => {
+      scopeRef.current = nextScope
+      filterRef.current = defaultFilterForScope(nextScope)
       setScopeState(nextScope)
       setScopeIdState(nextScopeId)
       setFilterState(defaultFilterForScope(nextScope))
@@ -1065,11 +1076,14 @@ export function useReaderStore(
   }, [])
 
   const setFilter = useCallback((nextFilter: StreamFilter) => {
+    filterRef.current = nextFilter
     setFilterState(nextFilter)
   }, [])
 
   const toggleFilter = useCallback(() => {
-    setFilterState((prev) => (prev === 'unread' ? 'all' : 'unread'))
+    const nextFilter = filterRef.current === 'unread' ? 'all' : 'unread'
+    filterRef.current = nextFilter
+    setFilterState(nextFilter)
   }, [])
 
   const setQuery = useCallback((nextQuery: string) => {
@@ -1755,13 +1769,18 @@ export function useReaderStore(
         : result.created ? 1 : 0
       const item = articleToStreamItem(article, Date.now())
       setArticles((prev) => ({ ...prev, [article.id]: article }))
-      setItems((prev) => scope === 'saved'
-        ? [item, ...prev.filter((e) => !(e.kind === 'article' && e.id === article.id))]
+      const savedScope = scopeRef.current === 'saved'
+      const visibleInFilter = filterRef.current === 'all' ||
+        (article.is_saved && !article.is_read)
+      setItems((prev) => savedScope
+        ? visibleInFilter
+          ? [item, ...prev.filter((e) => !(e.kind === 'article' && e.id === article.id))]
+          : prev
         : prev.map((e) => (e.kind === 'article' && e.id === article.id ? item : e)))
       setSidebar((prev) => adjustSavedCounts(prev, countDelta, totalDelta))
       return result
     },
-    [scope],
+    [],
   )
   const updateSavedMeta = useCallback(
     async (articleId: number, patch: UpdateSavedInput): Promise<Article> => {

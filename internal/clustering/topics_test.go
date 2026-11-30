@@ -1085,4 +1085,7 @@ func TestTopicManagerPreviewTopicExcludesManualFeed(t *testing.T) {
 	if len(preview.Matches) != 0 {
 		t.Fatalf("preview matches = %+v, want none", preview.Matches)
 	}
+	if preview.TotalRecent != 1 {
+		t.Fatalf("TotalRecent = %d, want 1 (manual feed articles must not count)", preview.TotalRecent)
+	}
 }

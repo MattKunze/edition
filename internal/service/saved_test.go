@@ -303,6 +303,21 @@ func TestSavedServiceInlineExtractionUsesExtractedTitle(t *testing.T) {
 	if article.ExtractionStatus != "ok" || !strings.Contains(article.ExtractedText, "inlineword") {
 		t.Errorf("inline extraction = %q/%q, want ok with inlineword", article.ExtractionStatus, article.ExtractedText)
 	}
+	if !article.IsSaved || article.IsRead || article.SavedAt == nil {
+		t.Errorf("inline saved/read/savedAt = %v/%v/%v, want true/false/non-nil",
+			article.IsSaved, article.IsRead, article.SavedAt)
+	}
+	if !strings.Contains(article.ExtractedHTML, "inlineword") {
+		t.Errorf("inline extracted_html = %q, want readable body", article.ExtractedHTML)
+	}
+	var ftsCount int
+	if err := d.QueryRow(ctx,
+		`SELECT count(*) FROM articles_fts WHERE articles_fts MATCH 'inlineword'`).Scan(&ftsCount); err != nil {
+		t.Fatalf("query FTS: %v", err)
+	}
+	if ftsCount != 1 {
+		t.Errorf("FTS matches for inlineword = %d, want 1", ftsCount)
+	}
 	if article.Title != "Inline Saved Title" {
 		t.Errorf("inline title = %q, want extracted title", article.Title)
 	}
@@ -584,6 +599,12 @@ func TestSavedServiceRefetchAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveURL: %v", err)
 	}
+	if _, err := d.Exec(ctx, `
+		UPDATE articles
+		SET source_meta = json_set(source_meta, '$.extraction_error', 'old failure')
+		WHERE id = ?`, created.Article.ID); err != nil {
+		t.Fatalf("seed prior extraction_error: %v", err)
+	}
 	refetched, err := svc.RefetchSaved(ctx, created.Article.ID)
 	if err != nil {
 		t.Fatalf("RefetchSaved: %v", err)
@@ -597,6 +618,9 @@ func TestSavedServiceRefetchAndErrors(t *testing.T) {
 	meta := savedSourceMeta(t, refetched.SourceMeta)
 	if meta["title_source"] != "extracted" || meta["note"] != "keep me" || meta["saved_via"] != "shortcut" {
 		t.Errorf("refetch source_meta = %+v, want extracted title_source and preserved note/saved_via", meta)
+	}
+	if _, present := meta["extraction_error"]; present {
+		t.Errorf("refetch left extraction_error in source_meta: %v", meta["extraction_error"])
 	}
 	if queue.find("embed", fmt.Sprintf("embed:%d", created.Article.ID)) == nil {
 		t.Errorf("refetch success did not enqueue embed; jobs = %+v", queue.snapshot())
@@ -693,5 +717,60 @@ func TestSavedServiceSSRFBookmarkPersists(t *testing.T) {
 	meta := savedSourceMeta(t, result.Article.SourceMeta)
 	if meta["extraction_error"] != "request blocked" {
 		t.Errorf("SSRF extraction_error = %v, want request blocked", meta["extraction_error"])
+	}
+}
+
+// TestSavedServicePersistsBookmarkWhenExtractionFails proves an HTTP error or
+// non-HTML response still stores the bookmark, with the failure recorded as a
+// concise extraction status and error.
+func TestSavedServicePersistsBookmarkWhenExtractionFails(t *testing.T) {
+	cases := []struct {
+		name        string
+		code        int
+		contentType string
+		wantStatus  string
+		wantError   string
+	}{
+		{"forbidden", http.StatusForbidden, "text/html", "failed", "HTTP 403 Forbidden"},
+		{"not found", http.StatusNotFound, "text/html", "failed", "HTTP 404 Not Found"},
+		{"server error", http.StatusInternalServerError, "text/html", "failed", "HTTP 500 Internal Server Error"},
+		{"pdf", http.StatusOK, "application/pdf", "skipped", `unsupported content type "application/pdf"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := db.NewTestDB(t)
+			ctx := context.Background()
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(tc.code)
+				_, _ = w.Write([]byte("<html><body><p>not the article</p></body></html>"))
+			}))
+			defer upstream.Close()
+
+			svc, stream := newSavedTestService(t, d, upstream.Client(), &savedEnqueuer{}, false)
+			result, err := svc.SaveURL(ctx, service.SaveURLInput{URL: upstream.URL + "/story"})
+			if err != nil {
+				t.Fatalf("SaveURL: %v", err)
+			}
+			if !result.Created {
+				t.Fatal("SaveURL Created = false, want the bookmark persisted")
+			}
+			if result.Article.ExtractionStatus != tc.wantStatus {
+				t.Errorf("extraction_status = %q, want %q", result.Article.ExtractionStatus, tc.wantStatus)
+			}
+			meta := savedSourceMeta(t, result.Article.SourceMeta)
+			if meta["extraction_error"] != tc.wantError {
+				t.Errorf("source_meta extraction_error = %v, want %q", meta["extraction_error"], tc.wantError)
+			}
+
+			stored, err := stream.GetArticle(ctx, result.Article.ID)
+			if err != nil {
+				t.Fatalf("GetArticle persisted bookmark: %v", err)
+			}
+			if !stored.IsSaved || stored.FeedKind != "manual" || stored.ExtractionStatus != tc.wantStatus {
+				t.Errorf("stored saved/kind/status = %v/%q/%q, want true/manual/%q",
+					stored.IsSaved, stored.FeedKind, stored.ExtractionStatus, tc.wantStatus)
+			}
+		})
 	}
 }

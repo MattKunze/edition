@@ -907,8 +907,10 @@ func (m *TopicManager) PreviewTopic(ctx context.Context, name, prompt string, lo
 	var totalRecent int
 	if err := m.db.QueryRow(ctx, `
 		SELECT count(*)
-		FROM articles
-		WHERE published_at >= ?`,
+		FROM articles a
+		JOIN feeds f ON f.id = a.feed_id
+		WHERE a.published_at >= ?
+		  AND f.kind != 'manual'`,
 		db.FormatTime(cutoff)).Scan(&totalRecent); err != nil {
 		return nil, fmt.Errorf("count recent articles for topic preview: %w", err)
 	}

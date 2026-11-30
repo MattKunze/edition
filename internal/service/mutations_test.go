@@ -967,6 +967,30 @@ func TestMarkStreamReadNeverMarksManualFeed(t *testing.T) {
 	if len(ids) != 0 {
 		t.Errorf("second all mark marked ids = %v, want none", ids)
 	}
+
+	before := now.Add(time.Hour)
+	for _, scope := range []struct {
+		name  string
+		scope string
+		id    int64
+	}{
+		{"topic", "topic", topicID},
+		{"feed", "feed", manualFeed},
+		{"all", "all", 0},
+	} {
+		t.Run("MarkStreamRead "+scope.name, func(t *testing.T) {
+			ids, err := svc.MarkStreamRead(ctx, scope.scope, scope.id, before)
+			if err != nil {
+				t.Fatalf("MarkStreamRead(%s): %v", scope.scope, err)
+			}
+			if len(ids) != 0 {
+				t.Errorf("MarkStreamRead(%s) marked ids = %v, want none", scope.scope, ids)
+			}
+			if loadArticleState(t, ctx, d, manual).isRead {
+				t.Errorf("MarkStreamRead(%s) marked the manual bookmark read", scope.scope)
+			}
+		})
+	}
 }
 
 // TestSetArticleSavedDeletesManualRows proves unsaving a manual bookmark

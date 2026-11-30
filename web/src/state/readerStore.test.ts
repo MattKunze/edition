@@ -1375,6 +1375,79 @@ describe('useReaderStore', () => {
     expect(result.current.sidebar?.saved_total).toBe(1)
   })
 
+  it('TestSaveUrlStartedBeforeSelectScopePrependsIntoCurrentSavedScope', async () => {
+    const freshArticle: Article = {
+      ...articleFixture(41, 9, 'Fresh bookmark'),
+      feed_kind: 'manual',
+      feed_title: 'Saved URLs',
+      is_saved: true,
+      saved_at: '2026-11-28T12:00:00Z',
+      extraction_status: 'ok',
+    }
+    let resolveSave!: (response: Response) => void
+    const saveResponse = new Promise<Response>((resolve) => {
+      resolveSave = resolve
+    })
+    installFetch(
+      readerRoutes({
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('scope') === 'saved'
+            ? jsonResponse({
+                items: [clone(manualItemFixture)],
+                next_cursor: null,
+                has_more: false,
+              })
+            : jsonResponse(clone(streamPageFixture)),
+        'POST /api/saved': () => saveResponse,
+      }),
+    )
+    const { result } = renderHook(() => useReaderStore())
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    // Prime the store on Front Page so the saveUrl closure captured below
+    // still closes over the pre-switch scope.
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(result.current.scope).toBe('frontpage')
+
+    // App.tsx calls selectScope('saved') and then saveUrl on the *same*
+    // pre-switch store object (QuickSwitcher and the PWA share target both
+    // do this). Hold the POST open until the Saved stream has resolved.
+    let savePromise: Promise<Awaited<ReturnType<typeof result.current.saveUrl>>> | undefined
+    act(() => {
+      result.current.selectScope('saved', null)
+      savePromise = result.current.saveUrl({
+        url: 'https://example.com/41',
+        saved_via: 'web',
+      })
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(result.current.items.map((item) => item.id)).toEqual([40])
+
+    resolveSave(
+      jsonResponse(
+        { article: clone(freshArticle), created: true, deduplicated: false },
+        201,
+      ),
+    )
+    let saveResult: Awaited<ReturnType<typeof result.current.saveUrl>> | undefined
+    await act(async () => {
+      saveResult = await savePromise
+    })
+
+    expect(saveResult).toMatchObject({ created: true, deduplicated: false })
+    expect(result.current.items[0]).toMatchObject({
+      kind: 'article',
+      id: 41,
+      headline: 'Fresh bookmark',
+      feed_kind: 'manual',
+    })
+    expect(result.current.articles[41]?.saved_at).toBe('2026-11-28T12:00:00Z')
+    expect(result.current.sidebar?.saved_count).toBe(1)
+  })
+
   it('TestUpdateSavedMetaAndRefetchSavedUpdateItemsAndCache', async () => {
     const updatedArticle: Article = {
       ...articleFixture(20, 2, 'Renamed story'),
