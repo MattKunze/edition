@@ -16,6 +16,7 @@ import {
 import { LoginScreen } from './components/LoginScreen'
 import { MobileTabBar } from './components/MobileTabBar'
 import { QuickSwitcher } from './components/QuickSwitcher'
+import { SaveUrlBar } from './components/SaveUrlBar'
 import { SettingsModal } from './components/SettingsModal'
 import { ShortcutsModal } from './components/ShortcutsModal'
 import { Sidebar } from './components/Sidebar'
@@ -53,6 +54,19 @@ function streamTitle(store: ReaderStore): string {
     )
   }
   return store.filter === 'all' ? 'All Stories' : 'All Unread'
+}
+
+function extractSharedUrl(params: URLSearchParams): string | null {
+  const direct = safeExternalUrl(params.get('url') ?? '')
+  if (direct) {
+    return direct
+  }
+  const text = params.get('text') ?? ''
+  const match = /https?:\/\/[^\s<>"]+/i.exec(text)
+  if (!match) {
+    return null
+  }
+  return safeExternalUrl(match[0].replace(/[.,)!?\]]+$/, ''))
 }
 
 function StreamOptionButton({
@@ -183,11 +197,13 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
   const [mobileStreamMenuOpen, setMobileStreamMenuOpen] = useState(false)
   const [desktopMarkAllOpen, setDesktopMarkAllOpen] = useState(false)
+  const [saveToast, setSaveToast] = useState<string | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const mobileSearchRef = useRef<HTMLInputElement>(null)
   const mobileStreamMenuRef = useRef<HTMLDivElement>(null)
   const desktopMarkAllRef = useRef<HTMLDivElement>(null)
   const navLockRef = useRef(false)
+  const shareHandledRef = useRef(false)
 
   const { auth, scope, scopeId, sort, filter, query, refresh } = store
   const { items, prefetchArticles, articles } = store
@@ -339,6 +355,42 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     store.selectScope(nextScope, nextScopeId ?? null)
     setMobileOpen(false)
   }
+
+  useEffect(() => {
+    if (shareHandledRef.current) return
+    const params = new URLSearchParams(window.location.search)
+    if (params.get('share') !== '1') return
+    shareHandledRef.current = true
+    const sharedUrl = extractSharedUrl(params)
+    const sharedTitle = (params.get('title') ?? '').trim()
+    window.history.replaceState({}, '', window.location.pathname)
+    if (!sharedUrl) {
+      setSaveToast('Could not find a URL in that share')
+      return
+    }
+    selectScope('saved', null)
+    void store
+      .saveUrl({
+        url: sharedUrl,
+        title: sharedTitle || undefined,
+        saved_via: 'share',
+      })
+      .then(
+        (result) =>
+          setSaveToast(
+            result.deduplicated
+              ? 'Already saved — moved to top'
+              : 'Saved to Read Later',
+          ),
+        () => setSaveToast('Could not save URL'),
+      )
+  }, [store])
+
+  useEffect(() => {
+    if (saveToast === null) return
+    const timer = window.setTimeout(() => setSaveToast(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [saveToast])
 
   function subCount(index: number): number {
     const item = items[index]
@@ -1294,7 +1346,8 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               <>
                 {store.scope === 'all' ||
                 store.scope === 'topic' ||
-                store.scope === 'feed' ? (
+                store.scope === 'feed' ||
+                store.scope === 'saved' ? (
                   <div
                     role="group"
                     aria-label="Mobile read filter"
@@ -1506,6 +1559,24 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
           </div>
         ) : null}
 
+        {saveToast ? (
+          <div
+            role="status"
+            data-testid="save-status"
+            className="flex items-center justify-between gap-3 border-b border-border bg-surface safe-px-banner py-1.5 text-[13px] text-muted"
+          >
+            <span>{saveToast}</span>
+            <button
+              type="button"
+              aria-label="Dismiss save notification"
+              onClick={() => setSaveToast(null)}
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-base leading-none text-subtle transition-colors hover:bg-surface-hover hover:text-ink"
+            >
+              ×
+            </button>
+          </div>
+        ) : null}
+
         <main
           {...pullToRefresh.handlers}
           className="edition-main flex-1 pb-[calc(5.25rem+var(--safe-bottom))] md:pb-8"
@@ -1560,6 +1631,12 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
             />
           ) : (
             <>
+              {store.scope === 'saved' ? (
+                <SaveUrlBar
+                  isOffline={store.isOffline}
+                  onSaveUrl={(input) => store.saveUrl(input)}
+                />
+              ) : null}
               <StreamList
                 items={items}
                 sort={store.sort}
@@ -1593,6 +1670,15 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                 onSave={(articleId, isSaved) =>
                   void store.toggleSave(articleId, isSaved)
                 }
+                onRefetchSaved={async (articleId) => {
+                  await store.refetchSaved(articleId)
+                }}
+                onUpdateSavedNote={async (articleId, note) => {
+                  await store.updateSavedMeta(articleId, { note })
+                }}
+                onDeleteSaved={async (articleId) => {
+                  await store.deleteSaved(articleId)
+                }}
                 onFeedback={(targetType, targetId, value) =>
                   void store.setFeedback(targetType, targetId, value)
                 }
@@ -1646,6 +1732,19 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         onSelectFeed={(feed) => {
           selectScope('feed', feed.id)
           setQuickSwitcherOpen(false)
+        }}
+        onSaveUrl={(url) => {
+          setQuickSwitcherOpen(false)
+          selectScope('saved', null)
+          void store.saveUrl({ url, saved_via: 'web' }).then(
+            (res) =>
+              setSaveToast(
+                res.deduplicated
+                  ? 'Already saved — moved to top'
+                  : 'Saved to Read Later',
+              ),
+            () => setSaveToast('Could not save URL'),
+          )
         }}
       />
       <FeedManagerModal
@@ -1703,6 +1802,9 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         onLoadPrompts={apiClient.getPrompts}
         onSavePrompt={apiClient.updatePrompt}
         onResetPrompt={apiClient.resetPrompt}
+        onLoadTokens={() => apiClient.listTokens()}
+        onCreateToken={(name) => apiClient.createToken(name)}
+        onDeleteToken={(id) => apiClient.deleteToken(id)}
       />
 
       <MobileTabBar

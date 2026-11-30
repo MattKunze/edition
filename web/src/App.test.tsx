@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type {
+  APIToken,
   Article,
   AuthStatus,
   Edition,
@@ -297,6 +299,48 @@ const promptFixture: PromptSetting = {
   is_custom: false,
 }
 
+const savedArticleFixture: Article = {
+  ...articleEntity(11, 1, 'example.com', 'Saved Later Story', '<p>Saved later body</p>'),
+  url: 'https://example.com/later',
+  snippet: 'Saved for later.',
+  is_saved: true,
+  saved_at: '2026-11-30T10:00:00Z',
+  feed_kind: 'manual',
+  extraction_status: 'ok',
+}
+
+const savedItemFixture: StreamItem = {
+  kind: 'article',
+  id: 11,
+  headline: 'Saved Later Story',
+  snippet: 'Saved for later.',
+  published_at: '2026-11-30T10:00:00Z',
+  feed_id: 1,
+  feed_title: 'example.com',
+  feed_kind: 'manual',
+  url: 'https://example.com/later',
+  is_read: false,
+  is_saved: true,
+  saved_at: '2026-11-30T10:00:00Z',
+  extraction_status: 'ok',
+  is_dimmed: false,
+  affinity_score: 0,
+  rank_score: 0,
+  feedback_value: 0,
+  distinct_feed_count: 1,
+  article_count: 1,
+  topics: [],
+  articles: [],
+}
+
+const tokenFixture: APIToken = {
+  id: 5,
+  name: 'iPhone Shortcut',
+  token_prefix: 'ed_abc',
+  created_at: '2026-11-30T10:00:00Z',
+  last_used_at: null,
+}
+
 function readerRoutes(overrides: Routes = {}): Routes {
   const feedbackRoute: FetchRoute = ({ init }) => {
     const body = JSON.parse(String(init?.body)) as {
@@ -490,6 +534,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
   window.localStorage.clear()
+  window.history.replaceState({}, '', '/')
   Reflect.deleteProperty(window, 'scrollY')
   Reflect.deleteProperty(window, 'requestAnimationFrame')
   Reflect.deleteProperty(window, 'cancelAnimationFrame')
@@ -1776,5 +1821,317 @@ describe('App', () => {
     expect(screen.getByText('Sources (2)')).toBeInTheDocument()
     expect(screen.getByText('Member Alpha Title')).toBeInTheDocument()
     expect(screen.getByText('Member Beta Title')).toBeInTheDocument()
+  })
+
+  it('TestSavedScopeDefaultsToUnreadChronoShowsSaveBarAndSavesUrl', async () => {
+    const fetchMock = await renderLoadedApp(
+      readerRoutes({
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('scope') === 'saved'
+            ? jsonResponse({ items: [], has_more: false })
+            : jsonResponse(clone(streamPageFixture)),
+        'POST /api/saved': ({ init }) => {
+          const body = JSON.parse(String(init?.body)) as { url: string }
+          return jsonResponse(
+            {
+              article: {
+                ...clone(savedArticleFixture),
+                id: 12,
+                url: body.url,
+                title: 'Saved Via Bar',
+              },
+              created: true,
+              deduplicated: false,
+            },
+            201,
+          )
+        },
+      }),
+    )
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByTestId('scope-saved'),
+    )
+
+    const saveBar = await screen.findByLabelText('Save a URL')
+    expect(saveBar).toBeInTheDocument()
+
+    const headerRow = screen.getByTestId('mobile-header-row')
+    expect(
+      within(headerRow).getByRole('button', { name: 'Unread' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      within(headerRow).getByRole('button', { name: 'All' }),
+    ).toHaveAttribute('aria-pressed', 'false')
+    const desktopFilter = screen.getByRole('group', { name: 'Read filter' })
+    expect(
+      within(desktopFilter).getByRole('button', { name: 'Unread' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+
+    await waitFor(() => {
+      const savedCall = fetchMock.mock.calls
+        .map(([input]) => new URL(String(input), 'http://localhost'))
+        .find(
+          (url) =>
+            url.pathname === '/api/stream' &&
+            url.searchParams.get('scope') === 'saved',
+        )
+      expect(savedCall?.searchParams.get('filter')).toBe('unread')
+      expect(savedCall?.searchParams.get('sort')).toBe('chrono')
+    })
+
+    fireEvent.change(
+      within(saveBar).getByLabelText('Save URL'),
+      { target: { value: 'https://example.com/later' } },
+    )
+    fireEvent.click(within(saveBar).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/saved')).toEqual({
+        url: 'https://example.com/later',
+        saved_via: 'web',
+      }),
+    )
+    expect(await screen.findByText('Saved Via Bar')).toBeInTheDocument()
+    expect(within(saveBar).getByRole('status')).toHaveTextContent('Saved')
+  })
+
+  it('TestSettingsCaptureTabLoadsAndCreatesApiTokens', async () => {
+    const fetchMock = await renderFrontPageApp(
+      readerRoutes({
+        'GET /api/settings/tokens': () =>
+          jsonResponse({ tokens: [clone(tokenFixture)] }),
+        'POST /api/settings/tokens': ({ init }) => {
+          const body = JSON.parse(String(init?.body)) as { name: string }
+          return jsonResponse(
+            {
+              token: {
+                ...clone(tokenFixture),
+                id: 6,
+                name: body.name,
+                token_prefix: 'ed_new',
+              },
+              plaintext: 'ed_plaintext_once',
+            },
+            201,
+          )
+        },
+      }),
+    )
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByRole('button', {
+        name: 'Settings',
+      }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Reading & UX settings',
+    })
+    expect(
+      within(dialog).getByRole('tab', { name: 'Reading' }),
+    ).toBeInTheDocument()
+    expect(
+      within(dialog).getByRole('tab', { name: 'Prompts' }),
+    ).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Capture' }))
+
+    expect(
+      await within(dialog).findByText('iPhone Shortcut'),
+    ).toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some(
+        ([input, init]) =>
+          String(input) === '/api/settings/tokens' &&
+          (init?.method ?? 'GET').toUpperCase() === 'GET',
+      ),
+    ).toBe(true)
+
+    fireEvent.change(
+      within(dialog).getByRole('textbox', { name: 'Token name' }),
+      { target: { value: 'Desktop CLI' } },
+    )
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'Create token' }),
+    )
+
+    await waitFor(() =>
+      expect(postBodies(fetchMock, '/api/settings/tokens')).toEqual([
+        { name: 'Desktop CLI' },
+      ]),
+    )
+    expect(
+      await within(dialog).findByText(
+        'Copy this token now. It will not be shown again.',
+      ),
+    ).toBeInTheDocument()
+    expect(within(dialog).getByTestId('created-token-plaintext')).toHaveTextContent(
+      'ed_plaintext_once',
+    )
+  })
+
+  it('TestQuickSwitcherSavesPastedUrlAndOpensSaved', async () => {
+    const fetchMock = await renderLoadedApp(
+      readerRoutes({
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('scope') === 'saved'
+            ? jsonResponse({
+                items: [clone(savedItemFixture)],
+                has_more: false,
+              })
+            : jsonResponse(clone(streamPageFixture)),
+        'POST /api/saved': () =>
+          jsonResponse(
+            {
+              article: clone(savedArticleFixture),
+              created: true,
+              deduplicated: false,
+            },
+            201,
+          ),
+      }),
+    )
+
+    fireEvent.keyDown(document, { key: 'g' })
+    fireEvent.keyDown(document, { key: 't' })
+    const input = await screen.findByRole('searchbox', {
+      name: 'Search topics and feeds',
+    })
+    fireEvent.change(input, {
+      target: { value: 'https://example.com/quick' },
+    })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/saved')).toEqual({
+        url: 'https://example.com/quick',
+        saved_via: 'web',
+      }),
+    )
+    expect(await screen.findByLabelText('Save a URL')).toBeInTheDocument()
+    expect(await screen.findByText('Saved to Read Later')).toBeInTheDocument()
+  })
+
+  it('TestShareTargetUrlParamSavesStripsQueryAndOpensSaved', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/?share=1&url=https%3A%2F%2Fexample.com%2Fshared&title=Shared+Post',
+    )
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('scope') === 'saved'
+            ? jsonResponse({
+                items: [clone(savedItemFixture)],
+                has_more: false,
+              })
+            : jsonResponse(clone(streamPageFixture)),
+        'POST /api/saved': () =>
+          jsonResponse(
+            {
+              article: clone(savedArticleFixture),
+              created: true,
+              deduplicated: false,
+            },
+            201,
+          ),
+      }),
+    )
+    render(<App />)
+
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/saved')).toEqual({
+        url: 'https://example.com/shared',
+        title: 'Shared Post',
+        saved_via: 'share',
+      }),
+    )
+    expect(window.location.search).toBe('')
+    expect(await screen.findByLabelText('Save a URL')).toBeInTheDocument()
+    expect(await screen.findByText('Saved to Read Later')).toBeInTheDocument()
+  })
+
+  it('TestShareTargetTextParamExtractsUrlAndSaves', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/?share=1&text=Check+this+out+https://example.com/from-text.',
+    )
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('scope') === 'saved'
+            ? jsonResponse({
+                items: [clone(savedItemFixture)],
+                has_more: false,
+              })
+            : jsonResponse(clone(streamPageFixture)),
+        'POST /api/saved': () =>
+          jsonResponse(
+            {
+              article: clone(savedArticleFixture),
+              created: true,
+              deduplicated: false,
+            },
+            201,
+          ),
+      }),
+    )
+    render(<App />)
+
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/saved')).toEqual({
+        url: 'https://example.com/from-text',
+        saved_via: 'share',
+      }),
+    )
+    expect(window.location.search).toBe('')
+    expect(await screen.findByLabelText('Save a URL')).toBeInTheDocument()
+  })
+
+  it('TestShareTargetWithoutUrlWarnsAndDoesNotPost', async () => {
+    window.history.replaceState({}, '', '/?share=1&text=No+link+here')
+    const fetchMock = installFetch(readerRoutes())
+    render(<App />)
+
+    expect(
+      await screen.findByText('Could not find a URL in that share'),
+    ).toBeInTheDocument()
+    expect(window.location.search).toBe('')
+    expect(postBodies(fetchMock, '/api/saved')).toEqual([])
+  })
+
+  it('TestShareTargetSubmitsOnlyOnceUnderStrictMode', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/?share=1&url=https%3A%2F%2Fexample.com%2Fonce',
+    )
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('scope') === 'saved'
+            ? jsonResponse({ items: [], has_more: false })
+            : jsonResponse(clone(streamPageFixture)),
+        'POST /api/saved': () =>
+          jsonResponse(
+            {
+              article: clone(savedArticleFixture),
+              created: true,
+              deduplicated: false,
+            },
+            201,
+          ),
+      }),
+    )
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    )
+
+    expect(await screen.findByLabelText('Save a URL')).toBeInTheDocument()
+    await flushAsyncWork()
+    expect(postBodies(fetchMock, '/api/saved')).toHaveLength(1)
   })
 })
