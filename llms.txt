@@ -1,0 +1,74 @@
+# Edition: install a local RSS reader for one person
+
+> Set up a private feed reader, check that it can read the human’s chosen feed, and hand it back with its data intact.
+
+- [Human setup tutorial](docs/setup.md): follow these steps to read the first article.
+- [Edition source](https://github.com/obra/edition): the reader, Compose file, and configuration reference.
+
+## Agree on scope
+
+Use a fresh directory, an unused Compose project name and host port, and a local Docker daemon. Confirm permission to clone the repository, download build dependencies, run containers, and contact the user's chosen public feed and its article hosts. Do not change an existing instance, reuse its data, install system software, or open a LAN port, firewall rule, proxy, or tunnel without separate approval.
+
+Feed reading and saving links need no LunaRoute key. With AI enabled, Edition can send feed articles to the configured endpoint for briefings and topics, and manually saved pages for embeddings. Charges may apply. Leave AI off unless the user explicitly opts in. Let the user enter any key or password privately; never print, commit, retrieve, or overwrite their secrets. Never dump `.env`, the full resolved Compose configuration, or the container environment.
+
+## Prepare a clean checkout
+
+Use a POSIX shell with Git, curl, jq, and Docker Compose. Run `docker context show`, `docker info --format '{{.ServerVersion}}'`, and `docker compose version`. Confirm the daemon is the intended local one. Start with no inherited `EDITION_*`, `LUNAROUTE_*`, or `COMPOSE_*` settings. The example uses directory and project `edition-local` and port `8080`; substitute agreed unused values throughout. Check for collisions without inspecting other containers' environments:
+
+```sh
+project=edition-local
+port=8080
+docker ps -aq --filter "label=com.docker.compose.project=$project"
+docker volume ls -q --filter "name=^${project}_edition_data$"
+```
+
+If either lists anything, stop. Check the host's listening ports as well. Leave any existing listener or directory alone. From the approved parent directory, run each step only after the preceding one succeeds:
+
+```sh
+test ! -e "$project" &&
+  git clone https://github.com/obra/edition.git "$project" &&
+  cd "$project" &&
+  (umask 077; test ! -e .env && cp .env.example .env)
+```
+
+Keep the default database path, `/data/edition.db`, on the project-scoped `edition_data` volume. Leave the API key blank. If `port` differs from 8080, set `EDITION_PORT` to that number in the new `.env`.
+
+## Restrict the binding before launch
+
+In `compose.yaml`, replace the single `0.0.0.0:${EDITION_PORT:-8080}:8080` port mapping with `127.0.0.1:${EDITION_PORT:-8080}:8080`. The default publishes to every interface with no login. Do not append another mapping. `EDITION_ADDR` only changes the in-container listener; leave it at `:8080`.
+
+Check the effective configuration without emitting secrets. Require `true` before building:
+
+```sh
+docker compose -p "$project" config --format json | jq -e --arg port "$port" '
+  .services.edition as $s | ($s.ports | length) == 1 and
+  ($s.ports[0] | .host_ip == "127.0.0.1" and .published == $port and .target == 8080) and
+  $s.environment.LUNAROUTE_API_KEY == "" and $s.environment.EDITION_DB_PATH == "/data/edition.db"' &&
+  docker compose -p "$project" up -d --build &&
+  docker compose -p "$project" port edition 8080
+```
+
+Require exactly `127.0.0.1:<chosen port>`. On mismatch, stop this project and correct the mapping. Do not probe an existing service if startup fails.
+
+## Verify the database and first article
+
+```sh
+base="http://127.0.0.1:$port"
+curl -fsS --retry 5 --retry-connrefused "$base/api/health" | jq -e '.status == "ok" and .db_ok == true'
+```
+
+Require `true`. Confirm the reader loads at `$base/`. For an approved feed, use the sidebar's **Manage feeds** → **Add feed**. Enter the URL in **Feed or site URL**, click **Find feeds**, then **Subscribe to** the matching result. For example, `https://go.dev/blog/feed.atom` resolves to **The Go Blog**. Wait for **Subscribed!**, close the manager, and open **All Unread** (**Unread** on a phone). Choose **Full article →** or **Read full post →** (the headline in compact view) and check that you can read the article. Do not import other subscriptions or enable private feed fetching for this check.
+
+On a fresh install with one populated feed, verify ingestion after the first poll:
+
+```sh
+curl -fsS "$base/api/health" | jq -e '.db_ok == true and .feed_count == 1 and .article_count > 0'
+```
+
+Zero embeddings are normal without a key. If no feed is approved, skip the subscription check. If the human instead supplies a public article to save, open **Saved**, paste its URL, and choose **Save**. Verify the article opens from the queue; this does not create a subscription. If neither is approved, leave the reader empty. Report which checks you skipped.
+
+## Hand the reader back
+
+Give the user the exact local browser URL, checkout path, project name, exposed address, database health, AI setting, and first feed and headline (if checked). Explain that loopback works on the Docker host. Do not expose it to make a remote handoff easier.
+
+From that checkout, `docker compose -p "$project" stop` pauses Edition; `docker compose -p "$project" start` resumes it. Substitute the literal project name in the handoff. The named volume survives container recreation with `down` and `up -d` under the same project name. Never use `down -v`, delete the volume, or prune Docker resources as part of installation.
