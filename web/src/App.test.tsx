@@ -1049,6 +1049,62 @@ describe('App', () => {
     expect(fetchMock).toHaveBeenCalled()
   })
 
+  it('TestManageFeedsUnsubscribeRefreshesAllUnreadStream', async () => {
+    let unsubscribed = false
+    const fetchMock = await renderLoadedApp(
+      readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse(
+            clone(
+              unsubscribed
+                ? {
+                    ...sidebarFixture,
+                    feeds: sidebarFixture.feeds.filter((feed) => feed.id !== 1),
+                  }
+                : sidebarFixture,
+            ),
+          ),
+        'GET /api/stream': () =>
+          jsonResponse(
+            clone(
+              unsubscribed
+                ? { items: [clusterItem, linkblogItem], has_more: false }
+                : streamPageFixture,
+            ),
+          ),
+        'DELETE /api/feeds/1': () => {
+          unsubscribed = true
+          return {
+            ok: true,
+            status: 204,
+            json: async () => undefined,
+          } as unknown as Response
+        },
+      }),
+    )
+
+    expect(screen.getByText('Standalone Lead Story')).toBeInTheDocument()
+    const streamCallsBefore = streamCalls(fetchMock).length
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Manage feeds' }),
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'Manage feeds' })
+    const feedRow = within(dialog).getByTestId('manage-feed-1')
+    fireEvent.click(within(feedRow).getByRole('button', { name: 'Unsubscribe Techmeme' }))
+    fireEvent.click(
+      within(feedRow).getByRole('button', { name: 'Confirm unsubscribe Techmeme' }),
+    )
+
+    await waitFor(() => expect(unsubscribed).toBe(true))
+    await waitFor(() =>
+      expect(streamCalls(fetchMock).length).toBeGreaterThan(streamCallsBefore),
+    )
+    await waitFor(() =>
+      expect(screen.queryByText('Standalone Lead Story')).not.toBeInTheDocument(),
+    )
+  })
+
   it('TestSingleFeedHeaderUnsubscribeFailureShowsToastAndResetsConfirm', async () => {
     await renderLoadedApp(
       readerRoutes({

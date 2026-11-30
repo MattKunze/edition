@@ -255,6 +255,216 @@ func TestCreateUpdateDeleteFeedAndHealth(t *testing.T) {
 	}
 }
 
+// TestDeleteFeedSoftUnsubscribesAndReactivates proves unsubscribing keeps every
+// historical article, FTS entry, embedding, and saved item, clears only the
+// triage state of unsaved unread posts, hides the feed from subscription views,
+// and lets a re-subscribe reactivate the same row cleanly.
+func TestDeleteFeedSoftUnsubscribesAndReactivates(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	poller := newRecordingPoller()
+	svc := service.NewFeedService(d, nil, poller, nil)
+
+	feed, err := svc.CreateFeed(ctx, "https://archive.example/feed.xml", "Archive Feed", nil)
+	if err != nil {
+		t.Fatalf("CreateFeed: %v", err)
+	}
+	poller.waitForCall(t, feed.ID)
+
+	publishedAt := db.FormatTime(time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC))
+	oldState := db.FormatTime(time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC))
+	insertArticle := func(guid, title, content string, isRead, isSaved bool) int64 {
+		t.Helper()
+		var id int64
+		if err := d.WriteQueryRow(ctx, `
+			INSERT INTO articles (feed_id, guid, url, title, content_text, published_at, is_read, is_saved, state_updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			RETURNING id`,
+			feed.ID, guid, "https://archive.example/"+guid, title, content,
+			publishedAt, isRead, isSaved, oldState,
+		).Scan(&id); err != nil {
+			t.Fatalf("insert article %q: %v", guid, err)
+		}
+		return id
+	}
+	readID := insertArticle("already-read", "Already Read", "archive alpha", true, false)
+	unreadID := insertArticle("unread", "Unread Post", "archive quokka", false, false)
+	savedID := insertArticle("saved", "Saved Gem", "archive bookmark", false, true)
+
+	for _, articleID := range []int64{readID, unreadID, savedID} {
+		if _, err := d.Exec(ctx, `
+			INSERT INTO article_embeddings (article_id, model, dims, embedding)
+			VALUES (?, 'test-model', 2, ?)`,
+			articleID, db.EncodeVector([]float32{1, 0}),
+		); err != nil {
+			t.Fatalf("insert embedding for article %d: %v", articleID, err)
+		}
+	}
+	if _, err := d.Exec(ctx, `
+		UPDATE feeds SET error_count = 4, last_error = 'boom', next_poll_at = ?
+		WHERE id = ?`, db.FormatTime(time.Now().Add(time.Hour)), feed.ID); err != nil {
+		t.Fatalf("seed feed error state: %v", err)
+	}
+
+	if err := svc.DeleteFeed(ctx, feed.ID); err != nil {
+		t.Fatalf("DeleteFeed: %v", err)
+	}
+
+	var unsubscribedAt string
+	var paused bool
+	if err := d.QueryRow(ctx,
+		`SELECT COALESCE(unsubscribed_at, ''), paused FROM feeds WHERE id = ?`, feed.ID).
+		Scan(&unsubscribedAt, &paused); err != nil {
+		t.Fatalf("load unsubscribed feed: %v", err)
+	}
+	if unsubscribedAt == "" {
+		t.Error("DeleteFeed left unsubscribed_at NULL")
+	}
+	if !paused {
+		t.Error("DeleteFeed left the feed unpaused")
+	}
+
+	var articleCount, savedCount, unreadSavedCount, ftsCount, embeddingCount int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE feed_id = ?`, feed.ID).Scan(&articleCount); err != nil {
+		t.Fatalf("count articles: %v", err)
+	}
+	if articleCount != 3 {
+		t.Errorf("article count after delete = %d, want 3 (history must be preserved)", articleCount)
+	}
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE is_saved = 1 AND feed_id = ?`, feed.ID).Scan(&savedCount); err != nil {
+		t.Fatalf("count saved articles: %v", err)
+	}
+	if savedCount != 1 {
+		t.Errorf("saved article count after delete = %d, want 1", savedCount)
+	}
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE is_saved = 1 AND is_read = 0 AND feed_id = ?`, feed.ID).Scan(&unreadSavedCount); err != nil {
+		t.Fatalf("count unread saved articles: %v", err)
+	}
+	if unreadSavedCount != 1 {
+		t.Errorf("unread saved article count after delete = %d, want 1", unreadSavedCount)
+	}
+	var unread int
+	var readAt, stateUpdated string
+	if err := d.QueryRow(ctx, `
+		SELECT is_read, COALESCE(read_at, ''), state_updated_at
+		FROM articles WHERE id = ?`, unreadID).Scan(&unread, &readAt, &stateUpdated); err != nil {
+		t.Fatalf("load previously unread article: %v", err)
+	}
+	if unread != 1 {
+		t.Errorf("unsaved unread article is_read = %d, want 1", unread)
+	}
+	if readAt == "" {
+		t.Error("unsaved unread article read_at is NULL after delete")
+	}
+	if stateUpdated <= oldState {
+		t.Errorf("unsaved unread article state_updated_at = %q, want later than %q", stateUpdated, oldState)
+	}
+	if err := d.QueryRow(ctx,
+		`SELECT count(*) FROM articles_fts WHERE articles_fts MATCH 'quokka'`).Scan(&ftsCount); err != nil {
+		t.Fatalf("search FTS after delete: %v", err)
+	}
+	if ftsCount != 1 {
+		t.Errorf("FTS matches after delete = %d, want 1", ftsCount)
+	}
+	if err := d.QueryRow(ctx,
+		`SELECT count(*) FROM article_embeddings WHERE article_id IN (?, ?, ?)`,
+		readID, unreadID, savedID).Scan(&embeddingCount); err != nil {
+		t.Fatalf("count embeddings after delete: %v", err)
+	}
+	if embeddingCount != 3 {
+		t.Errorf("embedding count after delete = %d, want 3", embeddingCount)
+	}
+
+	feeds, err := svc.ListFeeds(ctx)
+	if err != nil {
+		t.Fatalf("ListFeeds after delete: %v", err)
+	}
+	if len(feeds) != 0 {
+		t.Errorf("ListFeeds after delete = %+v, want no feeds", feeds)
+	}
+	health, err := svc.GetHealth(ctx)
+	if err != nil {
+		t.Fatalf("GetHealth after delete: %v", err)
+	}
+	if health.FeedCount != 0 {
+		t.Errorf("FeedCount after delete = %d, want 0", health.FeedCount)
+	}
+	if health.ArticleCount != 3 {
+		t.Errorf("ArticleCount after delete = %d, want 3", health.ArticleCount)
+	}
+	renamed := "Unsubscribed"
+	if _, err := svc.UpdateFeed(ctx, feed.ID, service.FeedUpdate{Title: &renamed}); !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("UpdateFeed on unsubscribed feed error = %v, want ErrNotFound", err)
+	}
+	if err := svc.DeleteFeed(ctx, feed.ID); !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("second DeleteFeed error = %v, want ErrNotFound", err)
+	}
+
+	categoryID := queryID(t, ctx, d, `INSERT INTO categories (name) VALUES ('Archive') RETURNING id`)
+	reactivated, err := svc.CreateFeed(ctx, "https://archive.example/feed.xml", "Archive Reborn", &categoryID)
+	if err != nil {
+		t.Fatalf("CreateFeed re-subscribe: %v", err)
+	}
+	poller.waitForCall(t, feed.ID)
+	if reactivated.ID != feed.ID {
+		t.Errorf("reactivated feed id = %d, want %d (same row)", reactivated.ID, feed.ID)
+	}
+	if reactivated.Title != "Archive Reborn" {
+		t.Errorf("reactivated title = %q, want Archive Reborn", reactivated.Title)
+	}
+	if reactivated.Paused {
+		t.Error("reactivated feed is paused, want active")
+	}
+	if reactivated.ErrorCount != 0 || reactivated.LastError != "" || reactivated.NextPollAt != nil {
+		t.Errorf("reactivated error state = (count %d, last %q, next %v), want clean",
+			reactivated.ErrorCount, reactivated.LastError, reactivated.NextPollAt)
+	}
+	if reactivated.CategoryID == nil || *reactivated.CategoryID != categoryID || reactivated.CategoryName != "Archive" {
+		t.Errorf("reactivated category = (%v, %q), want %d Archive",
+			reactivated.CategoryID, reactivated.CategoryName, categoryID)
+	}
+	if err := svc.DeleteFeed(ctx, feed.ID); err != nil {
+		t.Fatalf("second DeleteFeed: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		UPDATE feeds
+		SET etag = '"stale-etag"', last_modified = 'Wed, 27 Nov 2026 10:00:00 GMT',
+		    error_count = 3, last_error = 'stale error', next_poll_at = ?
+		WHERE id = ?`, db.FormatTime(time.Now().Add(time.Hour)), feed.ID); err != nil {
+		t.Fatalf("seed stale poll state: %v", err)
+	}
+	reactivatedAgain, err := svc.CreateFeed(ctx, "https://archive.example/feed.xml", "Archive Preserved", nil)
+	if err != nil {
+		t.Fatalf("CreateFeed re-subscribe without a category: %v", err)
+	}
+	poller.waitForCall(t, feed.ID)
+	if reactivatedAgain.CategoryID == nil || *reactivatedAgain.CategoryID != categoryID ||
+		reactivatedAgain.CategoryName != "Archive" {
+		t.Errorf("reactivated category without a caller category = (%v, %q), want %d Archive",
+			reactivatedAgain.CategoryID, reactivatedAgain.CategoryName, categoryID)
+	}
+	if reactivatedAgain.ETag != "" || reactivatedAgain.LastModified != "" {
+		t.Errorf("reactivated cache state = (%q, %q), want both empty",
+			reactivatedAgain.ETag, reactivatedAgain.LastModified)
+	}
+	if reactivatedAgain.ErrorCount != 0 || reactivatedAgain.LastError != "" ||
+		reactivatedAgain.NextPollAt != nil {
+		t.Errorf("reactivated error state = (count %d, last %q, next %v), want clean",
+			reactivatedAgain.ErrorCount, reactivatedAgain.LastError, reactivatedAgain.NextPollAt)
+	}
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE feed_id = ?`, feed.ID).Scan(&articleCount); err != nil {
+		t.Fatalf("count articles after re-subscribe: %v", err)
+	}
+	if articleCount != 3 {
+		t.Errorf("article count after re-subscribe = %d, want 3", articleCount)
+	}
+	if _, err := svc.CreateFeed(ctx, "https://archive.example/feed.xml", "Duplicate", nil); !errors.Is(err, service.ErrConflict) {
+		t.Errorf("CreateFeed for the active URL error = %v, want ErrConflict", err)
+	}
+}
+
 func TestGetHealthEmbeddedArticleCount(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

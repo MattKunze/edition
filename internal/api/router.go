@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -167,6 +168,7 @@ func writeServiceError(w http.ResponseWriter, err error) {
 	case errors.Is(err, service.ErrUnavailable):
 		WriteError(w, http.StatusServiceUnavailable, "service unavailable")
 	default:
+		slog.Error("api internal error", "error", err)
 		WriteError(w, http.StatusInternalServerError, "internal server error")
 	}
 }

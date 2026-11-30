@@ -57,7 +57,8 @@ type opmlEntry struct {
 }
 
 // ImportOPML inserts the feeds in an OPML 2.0 document, creating categories
-// from folder outlines. It returns the number of newly inserted feeds.
+// from folder outlines. It returns the number of newly inserted and
+// reactivated feeds.
 func (s *OPMLService) ImportOPML(ctx context.Context, r io.Reader) (int, error) {
 	var doc opmlDocument
 	if err := xml.NewDecoder(r).Decode(&doc); err != nil {
@@ -118,7 +119,35 @@ func (s *OPMLService) ImportOPML(ctx context.Context, r io.Reader) (int, error) 
 		if entry.category != "" {
 			categoryID = categoryIDs[entry.category]
 		}
+		// Reactivate an unsubscribed feed instead of ignoring the URL conflict,
+		// keeping its historical articles while restoring an active subscription.
 		tag, err := tx.Exec(ctx, `
+			UPDATE feeds
+			SET unsubscribed_at = NULL,
+			    paused = 0,
+			    error_count = 0,
+			    last_error = NULL,
+			    next_poll_at = NULL,
+			    etag = NULL,
+			    last_modified = NULL,
+			    title = CASE WHEN ? <> '' THEN ? ELSE title END,
+			    site_url = CASE WHEN ? <> '' THEN ? ELSE site_url END,
+			    category_id = COALESCE(?, category_id)
+			WHERE url = ? AND kind != 'manual' AND unsubscribed_at IS NOT NULL`,
+			entry.title, entry.title, entry.siteURL, entry.siteURL, categoryID, entry.url,
+		)
+		if err != nil {
+			return 0, fmt.Errorf("reactivate feed %q: %w", entry.url, err)
+		}
+		reactivated, err := tag.RowsAffected()
+		if err != nil {
+			return 0, fmt.Errorf("count reactivated feed %q: %w", entry.url, err)
+		}
+		if reactivated > 0 {
+			inserted += int(reactivated)
+			continue
+		}
+		tag, err = tx.Exec(ctx, `
 			INSERT INTO feeds (kind, url, title, site_url, category_id)
 			VALUES ('rss', ?, ?, NULLIF(?, ''), ?)
 			ON CONFLICT (url) DO NOTHING`,
@@ -146,7 +175,7 @@ func (s *OPMLService) ExportOPML(ctx context.Context, w io.Writer) error {
 		SELECT f.url, f.title, COALESCE(f.site_url, ''), COALESCE(c.name, '')
 		FROM feeds f
 		LEFT JOIN categories c ON c.id = f.category_id
-		WHERE f.kind != 'manual'
+		WHERE f.kind != 'manual' AND f.unsubscribed_at IS NULL
 		ORDER BY c.name, f.title`)
 	if err != nil {
 		return fmt.Errorf("query feeds for OPML: %w", err)

@@ -88,7 +88,7 @@ SELECT f.id, f.kind, f.title, f.url, f.category_id, COALESCE(c.name, ''),
 	COALESCE(f.last_error, ''), f.error_count, f.paused
 FROM feeds f
 LEFT JOIN categories c ON c.id = f.category_id
-WHERE f.kind != 'manual'
+WHERE f.kind != 'manual' AND f.unsubscribed_at IS NULL
 ORDER BY lower(f.title), f.id`
 
 const sidebarCategoriesSQL = `

@@ -840,3 +840,197 @@ func TestPollerSkipsManualFeeds(t *testing.T) {
 		}
 	}
 }
+
+// TestPollerSkipsUnsubscribedFeeds proves the due-feed query and PollFeedNow
+// never fetch an unsubscribed feed, even when it is unpaused and due.
+func TestPollerSkipsUnsubscribedFeeds(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	requests := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests[r.URL.Path]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Unsubscribed Feed</title>
+    <link>http://%s</link>
+    <description>fixture</description>
+  </channel>
+</rss>
+`, r.Host)
+	}))
+	defer srv.Close()
+
+	unsubscribedAt := db.Now()
+	var dueFeedID, nowFeedID int64
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title, paused, next_poll_at, unsubscribed_at)
+		 VALUES (?, 'Unsubscribed Due', 0, NULL, ?)
+		 RETURNING id`,
+		srv.URL+"/unsubscribed-due", unsubscribedAt,
+	).Scan(&dueFeedID); err != nil {
+		t.Fatalf("insert due unsubscribed feed: %v", err)
+	}
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title, paused, next_poll_at, unsubscribed_at)
+		 VALUES (?, 'Unsubscribed Now', 0, NULL, ?)
+		 RETURNING id`,
+		srv.URL+"/unsubscribed-now", unsubscribedAt,
+	).Scan(&nowFeedID); err != nil {
+		t.Fatalf("insert unsubscribed feed for PollFeedNow: %v", err)
+	}
+
+	poller := NewPoller(d, srv.Client(), &pollerTestEnqueuer{}, 1)
+	poller.pollDueFeeds(ctx)
+	if err := poller.PollFeedNow(ctx, nowFeedID); err != nil {
+		t.Fatalf("PollFeedNow(unsubscribed feed): %v", err)
+	}
+
+	for _, feedID := range []int64{dueFeedID, nowFeedID} {
+		state := pollerTestLoadFeed(t, d, feedID)
+		if state.lastPolledAt != nil || state.lastError != "" || state.errorCount != 0 || state.nextPollAt != nil {
+			t.Errorf("unsubscribed feed %d was touched: last_polled_at=%v last_error=%q error_count=%d next_poll_at=%v",
+				feedID, state.lastPolledAt, state.lastError, state.errorCount, state.nextPollAt)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, path := range []string{"/unsubscribed-due", "/unsubscribed-now"} {
+		if requests[path] != 0 {
+			t.Errorf("HTTP requests to %s = %d, want 0", path, requests[path])
+		}
+	}
+}
+
+// TestPollerSkipsInsertAfterUnsubscribeDuringFetch proves a poll that was
+// already fetching when the feed was unsubscribed inserts no articles,
+// enqueues no follow-up jobs, and leaves the feed's poll metadata untouched.
+func TestPollerSkipsInsertAfterUnsubscribeDuringFetch(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		fmt.Fprintf(w, pollerTestUndatedFeed, "http://"+r.Host)
+	}))
+	defer srv.Close()
+
+	var feedID int64
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, 'Race Feed') RETURNING id`,
+		srv.URL+"/feed",
+	).Scan(&feedID); err != nil {
+		t.Fatalf("insert feed: %v", err)
+	}
+
+	enqueuer := &pollerTestEnqueuer{}
+	poller := NewPoller(d, srv.Client(), enqueuer, 1)
+
+	pollDone := make(chan error, 1)
+	go func() { pollDone <- poller.PollFeedNow(ctx, feedID) }()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll fetch did not start")
+	}
+	if _, err := d.Exec(ctx,
+		`UPDATE feeds SET unsubscribed_at = ?, paused = 1 WHERE id = ?`,
+		db.Now(), feedID,
+	); err != nil {
+		t.Fatalf("unsubscribe feed during fetch: %v", err)
+	}
+	close(release)
+
+	select {
+	case err := <-pollDone:
+		if err != nil {
+			t.Fatalf("PollFeedNow after in-flight unsubscribe: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("PollFeedNow did not finish")
+	}
+
+	if got := pollerTestCountArticles(t, d, feedID); got != 0 {
+		t.Errorf("article count after in-flight unsubscribe = %d, want 0", got)
+	}
+	if jobs := enqueuer.snapshot(); len(jobs) != 0 {
+		t.Errorf("jobs enqueued after in-flight unsubscribe = %d, want 0: %+v", len(jobs), jobs)
+	}
+	state := pollerTestLoadFeed(t, d, feedID)
+	if state.lastPolledAt != nil {
+		t.Errorf("last_polled_at after in-flight unsubscribe = %v, want NULL", state.lastPolledAt)
+	}
+}
+
+// TestPollerFailureSkipsUnsubscribedFeed proves a failure that arrives after
+// the feed was unsubscribed does not increment its error state.
+func TestPollerFailureSkipsUnsubscribedFeed(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	var feedID int64
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (url, title) VALUES (?, 'Failing Race Feed') RETURNING id`,
+		srv.URL+"/feed",
+	).Scan(&feedID); err != nil {
+		t.Fatalf("insert feed: %v", err)
+	}
+
+	poller := NewPoller(d, srv.Client(), &pollerTestEnqueuer{}, 1)
+
+	pollDone := make(chan error, 1)
+	go func() { pollDone <- poller.PollFeedNow(ctx, feedID) }()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll fetch did not start")
+	}
+	if _, err := d.Exec(ctx,
+		`UPDATE feeds SET unsubscribed_at = ?, paused = 1 WHERE id = ?`,
+		db.Now(), feedID,
+	); err != nil {
+		t.Fatalf("unsubscribe feed during failing fetch: %v", err)
+	}
+	close(release)
+
+	select {
+	case err := <-pollDone:
+		if err != nil {
+			t.Fatalf("PollFeedNow after in-flight unsubscribe: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("PollFeedNow did not finish")
+	}
+
+	state := pollerTestLoadFeed(t, d, feedID)
+	if state.errorCount != 0 {
+		t.Errorf("error_count after in-flight unsubscribe = %d, want 0", state.errorCount)
+	}
+	if state.lastError != "" {
+		t.Errorf("last_error after in-flight unsubscribe = %q, want NULL", state.lastError)
+	}
+	if state.lastPolledAt != nil {
+		t.Errorf("last_polled_at after in-flight unsubscribe = %v, want NULL", state.lastPolledAt)
+	}
+}

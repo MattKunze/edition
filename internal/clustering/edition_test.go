@@ -701,3 +701,66 @@ func TestEditionGeneratorExcludesManualFeedArticles(t *testing.T) {
 		t.Fatal("HasNewArticlesSinceLatest = true after only a fresh manual article, want false")
 	}
 }
+
+// TestEditionGeneratorExcludesUnsubscribedFeedArticles proves preserved posts
+// from an unsubscribed feed never trigger or enter a new Front Page edition.
+func TestEditionGeneratorExcludesUnsubscribedFeedArticles(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
+
+	unsubFeed := storyTestFeed(t, pool, "Unsubscribed News", "https://unsub.example/rss")
+	activeFeed := storyTestFeed(t, pool, "Active News", "https://active.example/rss")
+	topicID := editionTestTopic(t, pool, "tech", "Tech", "Tech coverage", "auto", "")
+
+	unsubArticle := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      unsubFeed,
+		Title:       "Preserved unsubscribed post",
+		URL:         "https://unsub.example/post-1",
+		ContentText: "Old post preserved after unsubscribe.",
+		PublishedAt: now.Add(-time.Hour),
+	})
+	editionTestTagArticle(t, pool, unsubArticle, topicID)
+
+	if _, err := pool.Exec(ctx, `UPDATE feeds SET unsubscribed_at = ?, paused = 1 WHERE id = ?`, db.Now(), unsubFeed); err != nil {
+		t.Fatalf("soft-unsubscribe feed: %v", err)
+	}
+
+	fake := &editionFakeGenerator{
+		defaultReply: editionTopicReply{summaryMD: "A brief."},
+		blurb:        "A blurb.",
+	}
+	generator := NewEditionGenerator(pool, fake, "test-llm", "UTC", nil)
+
+	hasNew, err := generator.HasNewArticlesSinceLatest(ctx)
+	if err != nil {
+		t.Fatalf("HasNewArticlesSinceLatest with only an unsubscribed article: %v", err)
+	}
+	if hasNew {
+		t.Fatal("HasNewArticlesSinceLatest = true with only an unsubscribed article, want false")
+	}
+	if _, err := generator.GenerateEdition(ctx, now); !errors.Is(err, ErrEditionEmpty) {
+		t.Fatalf("GenerateEdition with only an unsubscribed article error = %v, want ErrEditionEmpty", err)
+	}
+
+	activeArticle := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      activeFeed,
+		Title:       "Active post",
+		URL:         "https://active.example/post-1",
+		ContentText: "Fresh post from active subscription.",
+		PublishedAt: now.Add(-2 * time.Hour),
+	})
+	editionTestTagArticle(t, pool, activeArticle, topicID)
+
+	edition, err := generator.GenerateEdition(ctx, now)
+	if err != nil {
+		t.Fatalf("GenerateEdition with active article: %v", err)
+	}
+	if edition.SourceArticleCount != 1 {
+		t.Fatalf("source_article_count = %d, want 1", edition.SourceArticleCount)
+	}
+	input := editionFakeInput(t, fake, "Topic: Tech")
+	if strings.Contains(input, fmt.Sprintf("Article ID %d", unsubArticle)) {
+		t.Fatalf("edition prompt included unsubscribed feed article: %s", input)
+	}
+}

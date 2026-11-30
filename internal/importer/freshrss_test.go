@@ -254,6 +254,76 @@ func TestImportFreshRSSEnqueuesJobsAfterCommit(t *testing.T) {
 	}
 }
 
+// TestImportFreshRSSReactivatesUnsubscribedFeed proves an import reuses an
+// existing feed row and clears the state that hides an unsubscribed feed.
+func TestImportFreshRSSReactivatesUnsubscribedFeed(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	fixture := newFreshRSSFixture(t)
+	d := db.NewTestDB(t)
+
+	staleNextPollAt := db.FormatTime(time.Now().Add(time.Hour))
+	var feedID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO feeds (kind, url, title, paused, unsubscribed_at, error_count,
+			last_error, next_poll_at, etag, last_modified)
+		VALUES ('rss', 'https://example.com/feed.xml', 'Old Example', 1, ?, 3,
+			'stale error', ?, '"stale-etag"', 'Wed, 27 Nov 2026 10:00:00 GMT')
+		RETURNING id`,
+		db.Now(), staleNextPollAt,
+	).Scan(&feedID); err != nil {
+		t.Fatalf("insert unsubscribed feed: %v", err)
+	}
+
+	if _, err := ImportFreshRSS(ctx, d, &recordingEnqueuer{}, FreshRSSOptions{
+		DBPath:    fixture.path,
+		BatchSize: 2,
+	}); err != nil {
+		t.Fatalf("ImportFreshRSS: %v", err)
+	}
+
+	var unsubscribedAt, lastError, nextPollAt, etag, lastModified string
+	var paused bool
+	var errorCount int
+	if err := d.QueryRow(ctx, `
+		SELECT COALESCE(unsubscribed_at, ''), paused, error_count, COALESCE(last_error, ''),
+		       COALESCE(next_poll_at, ''), COALESCE(etag, ''), COALESCE(last_modified, '')
+		FROM feeds WHERE id = ?`, feedID,
+	).Scan(&unsubscribedAt, &paused, &errorCount, &lastError, &nextPollAt, &etag, &lastModified); err != nil {
+		t.Fatalf("load imported feed: %v", err)
+	}
+	if unsubscribedAt != "" {
+		t.Errorf("imported feed unsubscribed_at = %q, want NULL", unsubscribedAt)
+	}
+	if paused {
+		t.Error("imported feed remained paused")
+	}
+	if errorCount != 0 {
+		t.Errorf("imported feed error_count = %d, want 0", errorCount)
+	}
+	if lastError != "" {
+		t.Errorf("imported feed last_error = %q, want NULL", lastError)
+	}
+	if nextPollAt != "" {
+		t.Errorf("imported feed next_poll_at = %q, want NULL", nextPollAt)
+	}
+	if etag != "" {
+		t.Errorf("imported feed etag = %q, want NULL", etag)
+	}
+	if lastModified != "" {
+		t.Errorf("imported feed last_modified = %q, want NULL", lastModified)
+	}
+
+	var attached int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE feed_id = ?`, feedID).Scan(&attached); err != nil {
+		t.Fatalf("count imported articles: %v", err)
+	}
+	if attached != 2 {
+		t.Errorf("imported articles attached to the existing feed = %d, want 2", attached)
+	}
+}
+
 func TestImportFreshRSSSchemaMappingAndIdempotency(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()

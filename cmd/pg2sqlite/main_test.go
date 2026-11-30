@@ -271,6 +271,12 @@ var derivedSQLiteTables = map[string]bool{
 	"api_tokens":              true, // SQLite-only API tokens; Postgres has no source rows
 }
 
+// sqliteOnlyColumns are columns the SQLite schema adds for local behavior and
+// that Postgres has no source column for, so copySpecs must not copy them.
+var sqliteOnlyColumns = map[string]map[string]bool{
+	"feeds": {"unsubscribed_at": true}, // soft-unsubscribe state
+}
+
 // sqliteUserTables lists the real user tables in the canonical SQLite schema,
 // excluding SQLite internals, FTS tables and their shadow tables, and derived
 // tables.
@@ -364,6 +370,9 @@ func TestCopySpecsMatchSQLiteSchema(t *testing.T) {
 			specColumns[name] = true
 		}
 		for name := range sqliteColumns {
+			if sqliteOnlyColumns[spec.table][name] {
+				continue
+			}
 			if !specColumns[name] {
 				t.Errorf("SQLite column %s.%s is not copied by copySpecs", spec.table, name)
 			}

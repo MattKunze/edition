@@ -190,7 +190,7 @@ func (c *sqlOPMLCodec) ImportOPML(ctx context.Context, r io.Reader) (int, error)
 }
 
 func (c *sqlOPMLCodec) ExportOPML(ctx context.Context, w io.Writer) error {
-	rows, err := c.db.Query(ctx, `SELECT url, title FROM feeds WHERE kind != 'manual' ORDER BY lower(title), id`)
+	rows, err := c.db.Query(ctx, `SELECT url, title FROM feeds WHERE kind != 'manual' AND unsubscribed_at IS NULL ORDER BY lower(title), id`)
 	if err != nil {
 		return fmt.Errorf("query OPML feeds: %w", err)
 	}
@@ -958,6 +958,107 @@ func TestAPIFeedCRUDAndOPML(t *testing.T) {
 	}
 	if calls := app.discoverer.callCount(); calls != 1 {
 		t.Errorf("discoverer calls = %d, want 1", calls)
+	}
+}
+
+// TestAPIDeleteFeedSoftUnsubscribesPreservingArticles proves DELETE
+// /api/feeds/{id} keeps historical articles while hiding the feed from the
+// feed list and sidebar.
+func TestAPIDeleteFeedSoftUnsubscribesPreservingArticles(t *testing.T) {
+	app := newAPITestApp(t, nil)
+	ctx := context.Background()
+
+	resp := app.requestJSON(t, http.MethodPost, "/api/feeds", map[string]any{
+		"url":   "https://soft-delete.example/feed.xml",
+		"title": "Soft Deleted Feed",
+	})
+	var created model.Feed
+	decodeAPIResponse(t, resp, http.StatusCreated, &created)
+
+	for _, article := range []struct {
+		guid  string
+		saved bool
+		title string
+		read  bool
+	}{
+		{guid: "soft-unread", title: "Unread Archive", saved: false},
+		{guid: "soft-saved", title: "Saved Archive", saved: true},
+	} {
+		if _, err := app.db.Exec(ctx, `
+			INSERT INTO articles (feed_id, guid, url, title, published_at, is_read, is_saved)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			created.ID, article.guid, "https://soft-delete.example/"+article.guid,
+			article.title, db.Now(), article.read, article.saved); err != nil {
+			t.Fatalf("insert article %q: %v", article.guid, err)
+		}
+	}
+
+	var before model.SidebarData
+	app.getJSON(t, "/api/sidebar", http.StatusOK, &before)
+	if before.AllUnread != 2 {
+		t.Fatalf("AllUnread before delete = %d, want 2", before.AllUnread)
+	}
+	feedFound := false
+	for _, feed := range before.Feeds {
+		if feed.ID == created.ID {
+			feedFound = true
+		}
+	}
+	if !feedFound {
+		t.Fatalf("feed %d missing from sidebar before delete: %+v", created.ID, before.Feeds)
+	}
+
+	resp = app.request(t, http.MethodDelete, fmt.Sprintf("/api/feeds/%d", created.ID), "", nil)
+	if body := readAPIResponse(t, resp); resp.StatusCode != http.StatusNoContent || len(body) != 0 {
+		t.Fatalf("DELETE feed status = %d, body = %q; want 204 with no body", resp.StatusCode, body)
+	}
+
+	var articleCount, savedUnreadCount int
+	if err := app.db.QueryRow(ctx,
+		`SELECT count(*) FROM articles WHERE feed_id = ?`, created.ID).Scan(&articleCount); err != nil {
+		t.Fatalf("count articles after delete: %v", err)
+	}
+	if articleCount != 2 {
+		t.Errorf("articles after delete = %d, want 2 preserved", articleCount)
+	}
+	if err := app.db.QueryRow(ctx,
+		`SELECT count(*) FROM articles WHERE feed_id = ? AND is_saved = 1 AND is_read = 0`,
+		created.ID).Scan(&savedUnreadCount); err != nil {
+		t.Fatalf("count unread saved articles after delete: %v", err)
+	}
+	if savedUnreadCount != 1 {
+		t.Errorf("unread saved articles after delete = %d, want 1", savedUnreadCount)
+	}
+
+	var feeds []model.Feed
+	app.getJSON(t, "/api/feeds", http.StatusOK, &feeds)
+	for _, feed := range feeds {
+		if feed.ID == created.ID {
+			t.Errorf("unsubscribed feed %d still listed by /api/feeds: %+v", created.ID, feeds)
+		}
+	}
+
+	var after model.SidebarData
+	app.getJSON(t, "/api/sidebar", http.StatusOK, &after)
+	for _, feed := range after.Feeds {
+		if feed.ID == created.ID {
+			t.Errorf("unsubscribed feed %d still in /api/sidebar: %+v", created.ID, after.Feeds)
+		}
+	}
+	if after.AllUnread != 1 {
+		t.Errorf("AllUnread after delete = %d, want 1 (saved unread preserved)", after.AllUnread)
+	}
+
+	var page model.StreamPage
+	app.getJSON(t, fmt.Sprintf("/api/stream?scope=feed&id=%d&filter=all&sort=chrono", created.ID),
+		http.StatusOK, &page)
+	if len(page.Items) != 2 {
+		t.Fatalf("historical stream items = %d, want 2", len(page.Items))
+	}
+	for _, item := range page.Items {
+		if item.FeedTitle != "Soft Deleted Feed" {
+			t.Errorf("historical item %d FeedTitle = %q, want Soft Deleted Feed", item.ID, item.FeedTitle)
+		}
 	}
 }
 

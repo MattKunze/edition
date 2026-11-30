@@ -524,6 +524,54 @@ describe('FeedManagerModal', () => {
     expect(actions.onDeleteFeed).toHaveBeenCalledWith(10)
   })
 
+  it('shows Removing... and blocks double-submit while unsubscribe is pending', async () => {
+    const user = userEvent.setup()
+    let resolveDelete: () => void = () => {}
+    const pending = new Promise<void>((resolve) => {
+      resolveDelete = resolve
+    })
+    const onDeleteFeed = vi.fn(() => pending)
+    renderModal({ onDeleteFeed })
+
+    const feedRow = screen.getByTestId('manage-feed-10')
+    expect(feedRow).toHaveAttribute('draggable', 'true')
+
+    await user.click(within(feedRow).getByRole('button', { name: 'Unsubscribe Ars Technica' }))
+    expect(feedRow).toHaveAttribute('draggable', 'false')
+
+    const confirm = within(feedRow).getByRole('button', {
+      name: 'Confirm unsubscribe Ars Technica',
+    })
+    await user.click(confirm)
+
+    expect(confirm).toHaveTextContent('Removing...')
+    expect(confirm).toBeDisabled()
+    expect(
+      within(feedRow).getByRole('button', { name: 'Cancel unsubscribe Ars Technica' }),
+    ).toBeDisabled()
+    expect(feedRow).toHaveAttribute('draggable', 'false')
+
+    await user.keyboard('{Escape}')
+    expect(confirm).toBeInTheDocument()
+    expect(feedRow).toHaveAttribute('draggable', 'false')
+
+    const otherRow = screen.getByTestId('manage-feed-12')
+    expect(
+      within(otherRow).getByRole('button', { name: 'Unsubscribe Local Gazette' }),
+    ).toBeDisabled()
+
+    await user.click(confirm)
+    expect(onDeleteFeed).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveDelete()
+      await pending
+    })
+    expect(
+      within(feedRow).queryByRole('button', { name: 'Confirm unsubscribe Ars Technica' }),
+    ).not.toBeInTheDocument()
+  })
+
   it('navigates categories and Issues in the rail, filters by text, shows feed errors in editor, and supports drag-and-drop categorization', async () => {
     const user = userEvent.setup()
     const { actions } = renderModal({ initialEditFeedId: 11 })
