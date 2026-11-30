@@ -559,7 +559,7 @@ export function StoryCard({
             type="button"
             aria-label="Collapse article"
             onClick={() => onToggleStandalone(item.id)}
-            className="edition-collapse-btn mt-2"
+            className="edition-collapse-btn mt-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
           >
             Collapse
           </button>

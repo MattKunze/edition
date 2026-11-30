@@ -325,10 +325,9 @@ button:active .edition-glass-orb {
     font-size: 13px;
     min-height: 34px;
   }
-
 }
 
-/* One-tap close for an expanded article on compact touch viewports. */
+/* One-tap close for an expanded standalone article. */
 .edition-collapse-btn {
   display: inline-flex;
   align-items: center;
