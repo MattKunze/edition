@@ -213,7 +213,7 @@ func (g *EditionGenerator) HasNewArticlesSinceLatest(ctx context.Context) (bool,
 				SELECT 1
 				FROM articles a
 				JOIN feeds f ON f.id = a.feed_id
-				WHERE a.published_at >= ? AND f.kind != 'manual'
+				WHERE a.published_at >= ? AND f.kind != 'manual' AND f.unsubscribed_at IS NULL
 			) AND `+editionActiveTopicExistsSQL, db.FormatTime(cutoff)).Scan(&hasNew)
 	} else {
 		err = g.db.QueryRow(ctx, `
@@ -221,7 +221,7 @@ func (g *EditionGenerator) HasNewArticlesSinceLatest(ctx context.Context) (bool,
 				SELECT 1
 				FROM articles a
 				JOIN feeds f ON f.id = a.feed_id
-				WHERE a.published_at > ? AND f.kind != 'manual'
+				WHERE a.published_at > ? AND f.kind != 'manual' AND f.unsubscribed_at IS NULL
 			) AND `+editionActiveTopicExistsSQL, db.FormatTime(latest)).Scan(&hasNew)
 	}
 	if err != nil {
@@ -296,6 +296,7 @@ func (g *EditionGenerator) loadEditionTopics(ctx context.Context) ([]editionTopi
 				JOIN feeds f ON f.id = a.feed_id
 				WHERE a.is_read = 0
 					AND f.kind != 'manual'
+					AND f.unsubscribed_at IS NULL
 					AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id)
 					AND EXISTS (SELECT 1 FROM article_topics at WHERE at.article_id = a.id AND at.topic_id = t.id)
 			)) AS unread_count
@@ -441,6 +442,7 @@ func (g *EditionGenerator) loadTopicStoriesInWindow(ctx context.Context, topicID
 		LEFT JOIN feedback fb ON fb.target_type = 'article' AND fb.target_id = a.id
 		WHERE a.published_at >= ? AND a.published_at < ?
 			AND f.kind != 'manual'
+			AND f.unsubscribed_at IS NULL
 			AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id)
 		ORDER BY a.published_at DESC, a.id DESC
 		LIMIT ?`, topicID, db.FormatTime(start), db.FormatTime(end), editionCandidateLimit)
@@ -508,6 +510,7 @@ func (g *EditionGenerator) loadEditionClusterMembers(ctx context.Context, cluste
 		JOIN feeds f ON f.id = a.feed_id
 		WHERE sca.cluster_id IN (SELECT value FROM json_each(?))
 			AND f.kind != 'manual'
+			AND f.unsubscribed_at IS NULL
 		ORDER BY sca.cluster_id, a.published_at DESC, a.id ASC`, db.JSONInt64s(clusterIDs))
 	if err != nil {
 		return nil, fmt.Errorf("load edition cluster members: %w", err)

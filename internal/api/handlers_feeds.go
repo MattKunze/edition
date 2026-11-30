@@ -91,7 +91,7 @@ func (h *handlers) updateFeed(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, feed)
 }
 
-// deleteFeed removes a feed and its articles.
+// deleteFeed soft-unsubscribes a feed while preserving its historical articles.
 func (h *handlers) deleteFeed(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
