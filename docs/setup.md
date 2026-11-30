@@ -53,6 +53,8 @@ Open `http://127.0.0.1:8080`. In the sidebar (open **Library** on a phone), choo
 
 After **Subscribed!**, close the feed manager. Allow the first poll to finish, then open **All Unread** (**Unread** on a phone). Choose **Full article →** or **Read full post →** beneath a post; in compact view, select its headline. If the list stays empty, check `/api/health`: `feed_count` confirms the subscription; `article_count` rises when Edition imports posts.
 
+If you later unsubscribe, Edition stops polling the feed and keeps its articles and bookmarks. Unsaved unread posts are marked read. You can subscribe again using the same feed URL.
+
 ## Save a link for later
 
 Open **Saved**, paste a public article URL into **Paste a URL to read later...**, and choose **Save**. Use **+ Note** first if you want to remember why you kept it. New saves appear at the top. The **Unread** filter shows what you still want to read. Unsaving a manually captured page deletes its local copy; unsaving a feed article leaves it in its feed.
