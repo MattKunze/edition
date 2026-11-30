@@ -26,6 +26,11 @@ const (
 	manualFeedTitle     = "Saved URLs"
 )
 
+// allowedSavedVia lists the client identifiers accepted in saved_via.
+var allowedSavedVia = map[string]struct{}{
+	"web": {}, "shortcut": {}, "share": {}, "bookmarklet": {}, "api": {},
+}
+
 // SavedService implements the read-it-later queue: saving arbitrary web URLs
 // into the manual system feed, editing bookmark metadata, refetching pages,
 // and removing bookmarks.
@@ -92,6 +97,12 @@ func (s *SavedService) SaveURL(ctx context.Context, input SaveURLInput) (SaveURL
 	if err != nil {
 		return SaveURLResult{}, err
 	}
+	input.SavedVia = strings.ToLower(strings.TrimSpace(input.SavedVia))
+	if input.SavedVia != "" {
+		if _, ok := allowedSavedVia[input.SavedVia]; !ok {
+			return SaveURLResult{}, ErrInvalidInput
+		}
+	}
 	canonical := feeds.CanonicalizeURL(safeURL)
 	if canonical == "" {
 		return SaveURLResult{}, ErrInvalidInput
@@ -123,34 +134,27 @@ func (s *SavedService) UpdateSaved(ctx context.Context, id int64, title *string,
 		}
 	}
 
-	target, err := s.loadSavedTarget(ctx, id)
-	if err != nil {
-		return model.Article{}, err
-	}
-
-	meta := decodeSavedMeta(target.SourceMeta)
-	if title != nil {
-		meta["title_source"] = "user"
-	}
-	if note != nil {
-		if noteValue == "" {
-			delete(meta, "note")
-		} else {
-			meta["note"] = noteValue
+	if err := s.withSavedTx(ctx, id, true, func(tx *db.Tx, meta map[string]any) error {
+		if title != nil {
+			meta["title_source"] = "user"
 		}
-	}
-
-	if title != nil {
-		_, err = s.db.Exec(ctx, `
-			UPDATE articles SET title = ?, source_meta = ?, state_updated_at = ? WHERE id = ?`,
+		if note != nil {
+			if noteValue == "" {
+				delete(meta, "note")
+			} else {
+				meta["note"] = noteValue
+			}
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE articles SET title = COALESCE(NULLIF(?, ''), title),
+				source_meta = ?, state_updated_at = ? WHERE id = ?`,
 			titleValue, encodeSavedMeta(meta), db.Now(), id)
-	} else {
-		_, err = s.db.Exec(ctx, `
-			UPDATE articles SET source_meta = ?, state_updated_at = ? WHERE id = ?`,
-			encodeSavedMeta(meta), db.Now(), id)
-	}
-	if err != nil {
-		return model.Article{}, fmt.Errorf("update saved article %d: %w", id, err)
+		if err != nil {
+			return fmt.Errorf("update saved article %d: %w", id, err)
+		}
+		return nil
+	}); err != nil {
+		return model.Article{}, err
 	}
 	return s.loadArticle(ctx, id)
 }
@@ -167,7 +171,7 @@ func (s *SavedService) RefetchSaved(ctx context.Context, id int64) (model.Articl
 	page := feeds.ExtractFromURL(extractCtx, s.httpClient, target.URL)
 	cancel()
 
-	if err := s.withSavedTx(ctx, id, func(tx *db.Tx, meta map[string]any) error {
+	if err := s.withSavedTx(ctx, id, true, func(tx *db.Tx, meta map[string]any) error {
 		if err := s.applyExtractedPage(ctx, tx, target, page, meta); err != nil {
 			return err
 		}
@@ -189,7 +193,8 @@ func (s *SavedService) RefetchSaved(ctx context.Context, id int64) (model.Articl
 // withSavedTx runs fn in a short write transaction after re-reading the
 // article's current source_meta. Callers finish network fetches before calling
 // it, so a note saved during a slow fetch is merged instead of overwritten.
-func (s *SavedService) withSavedTx(ctx context.Context, id int64, fn func(tx *db.Tx, meta map[string]any) error) error {
+// When requireSaved is set, a missing or unsaved row returns ErrNotFound.
+func (s *SavedService) withSavedTx(ctx context.Context, id int64, requireSaved bool, fn func(tx *db.Tx, meta map[string]any) error) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin saved article %d: %w", id, err)
@@ -197,12 +202,16 @@ func (s *SavedService) withSavedTx(ctx context.Context, id int64, fn func(tx *db
 	defer func() { _ = tx.Rollback() }()
 
 	var sourceMeta string
+	var isSaved bool
 	if err := tx.QueryRow(ctx,
-		`SELECT COALESCE(source_meta, 'null') FROM articles WHERE id = ?`, id).Scan(&sourceMeta); err != nil {
+		`SELECT COALESCE(source_meta, 'null'), is_saved FROM articles WHERE id = ?`, id).Scan(&sourceMeta, &isSaved); err != nil {
 		if errors.Is(err, db.ErrNoRows) {
 			return ErrNotFound
 		}
 		return fmt.Errorf("reload saved article %d: %w", id, err)
+	}
+	if requireSaved && !isSaved {
+		return ErrNotFound
 	}
 	if err := fn(tx, decodeSavedMeta(sourceMeta)); err != nil {
 		return err
@@ -329,7 +338,7 @@ func (s *SavedService) saveExistingTarget(ctx context.Context, target savedTarge
 		}
 	}
 
-	if err := s.withSavedTx(ctx, target.ID, func(tx *db.Tx, meta map[string]any) error {
+	if err := s.withSavedTx(ctx, target.ID, false, func(tx *db.Tx, meta map[string]any) error {
 		if note != "" {
 			meta["note"] = note
 		}
@@ -435,8 +444,8 @@ func (s *SavedService) saveNewTarget(ctx context.Context, input SaveURLInput, sa
 	switch {
 	case title != "":
 		titleSource = "user"
-	case page.Status == "ok" && page.Title != "":
-		titleSource = "extracted"
+	case page.TitleSource != "":
+		titleSource = page.TitleSource
 	}
 	if rowTitle == "" && page.Title != "" {
 		rowTitle = page.Title
@@ -522,7 +531,12 @@ func (s *SavedService) applyExtractedPage(ctx context.Context, exec db.Execer, t
 		}
 		title, author := "", ""
 		if target.FeedKind == "manual" {
-			if source, _ := meta["title_source"].(string); source == "fallback" && page.Title != "" {
+			source, _ := meta["title_source"].(string)
+			if source == "" {
+				source = "fallback"
+				meta["title_source"] = source
+			}
+			if source == "fallback" && page.TitleSource == "extracted" && page.Title != "" {
 				meta["title_source"] = "extracted"
 				title, author = page.Title, page.Author
 			}

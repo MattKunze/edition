@@ -536,6 +536,49 @@ func TestStreamFullTextSearchAndSavedScope(t *testing.T) {
 	}
 }
 
+// TestStreamSavedScopeDefaultsToChrono proves the saved scope orders by
+// saved_at DESC when the caller omits sort.
+func TestStreamSavedScopeDefaultsToChrono(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	svc := service.NewStreamService(d)
+
+	now := time.Now().UTC()
+	feed := seedFeed(t, d, "Saved Default Feed")
+	firstSavedAt := now.Add(-3 * time.Hour)
+	secondSavedAt := now.Add(-2 * time.Hour)
+	thirdSavedAt := now.Add(-time.Hour)
+	// Publication order is the reverse of save order, so a ranked default
+	// would return a different ordering.
+	firstSaved := seedArticle(t, d, feed, articleSpec{
+		Title:       "Saved first",
+		ContentText: "Saved first body.",
+		PublishedAt: now.Add(-30 * time.Minute),
+		IsSaved:     true,
+		SavedAt:     &firstSavedAt,
+	})
+	secondSaved := seedArticle(t, d, feed, articleSpec{
+		Title:       "Saved second",
+		ContentText: "Saved second body.",
+		PublishedAt: now.Add(-2 * time.Hour),
+		IsSaved:     true,
+		SavedAt:     &secondSavedAt,
+	})
+	thirdSaved := seedArticle(t, d, feed, articleSpec{
+		Title:       "Saved third",
+		ContentText: "Saved third body.",
+		PublishedAt: now.Add(-3 * time.Hour),
+		IsSaved:     true,
+		SavedAt:     &thirdSavedAt,
+	})
+
+	page, err := svc.GetStream(ctx, model.StreamQuery{Scope: "saved"})
+	if err != nil {
+		t.Fatalf("GetStream saved default sort: %v", err)
+	}
+	requireItemIDs(t, page, []int64{thirdSaved, secondSaved, firstSaved})
+}
+
 // TestStreamClusterSearchMatchesMemberFields proves full-text search in the
 // all scope matches a clustered member's title, content_text, and
 // extracted_text, returning the cluster rather than splitting out its members.

@@ -572,6 +572,45 @@ func TestHydrateArticleManualUpgradesFallbackTitleAndMetadata(t *testing.T) {
 	}
 }
 
+// TestHydrateArticleManualTitlelessPageKeepsFallback proves a manual bookmark
+// keeps its URL-derived title and fallback provenance when the fetched page has
+// no title of its own.
+func TestHydrateArticleManualTitlelessPageKeepsFallback(t *testing.T) {
+	d := db.NewTestDB(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		var body strings.Builder
+		for i := 0; i < 8; i++ {
+			fmt.Fprintf(&body, "<p>%s</p>\n", extractTestParagraph)
+		}
+		fmt.Fprint(w, "<!doctype html><html><body>"+body.String()+"</body></html>")
+	}))
+	defer srv.Close()
+
+	articleID := seedManualArticle(t, d, srv.URL+"/story", "127.0.0.1/story", `{"title_source":"fallback","note":"read later"}`)
+
+	h := NewHydrator(d, srv.Client())
+	if err := h.HydrateArticle(context.Background(), articleID); err != nil {
+		t.Fatalf("HydrateArticle: %v", err)
+	}
+
+	state := loadArticleState(t, d, articleID)
+	if state.extractionStatus != "ok" {
+		t.Errorf("extraction_status = %q, want %q", state.extractionStatus, "ok")
+	}
+	if state.title != "127.0.0.1/story" {
+		t.Errorf("title = %q, want the fallback title preserved", state.title)
+	}
+	meta := decodeTestSourceMeta(t, state.sourceMeta)
+	if got := meta["title_source"]; got != "fallback" {
+		t.Errorf("source_meta.title_source = %v, want %q", got, "fallback")
+	}
+	if got := meta["note"]; got != "read later" {
+		t.Errorf("source_meta.note = %v, want %q", got, "read later")
+	}
+}
+
 func TestHydrateArticleDoesNotUpgradeRSSFallbackTitle(t *testing.T) {
 	d := db.NewTestDB(t)
 

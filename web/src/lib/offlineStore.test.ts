@@ -376,4 +376,33 @@ describe('offlineStore', () => {
     })
     expect(saved.page.items.map((item) => item.id).sort()).toEqual([41, 42])
   })
+
+  it('a full sync snapshot only prunes omitted saved or manual rows', async () => {
+    const store = createMemoryOfflineStore()
+    await store.saveArticles([
+      makeArticle(40, { feed_kind: 'manual', is_saved: true }),
+      makeArticle(41, { is_saved: true }),
+      makeArticle(99, { is_read: true }),
+    ])
+
+    await store.applySyncSnapshot({
+      server_time: '2026-11-30T11:00:00Z',
+      full: true,
+      sidebar: {
+        all_unread: 0,
+        saved_count: 1,
+        saved_total: 1,
+        topics: [],
+        feeds: [],
+        categories: [],
+      },
+      active_cluster_ids: [],
+      clusters: [],
+      articles: [makeArticle(41, { is_saved: true })],
+    })
+
+    expect(await store.loadArticle(40)).toBeNull()
+    expect((await store.loadArticle(41))?.id).toBe(41)
+    expect((await store.loadArticle(99))?.id).toBe(99)
+  })
 })

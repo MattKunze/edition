@@ -178,6 +178,7 @@ describe('SaveUrlBar', () => {
 
     expect(urlInput()).toBeDisabled()
     expect(screen.getByLabelText('Personal note')).toBeDisabled()
+    expect(screen.getByRole('button', { name: '+ Note' })).toBeDisabled()
 
     await act(async () => {
       pending.resolve(savedResult())
@@ -252,10 +253,11 @@ describe('SaveUrlBar', () => {
     const props = renderBar({ isOffline: true })
 
     expect(screen.getByText('Connect to save new URLs')).toBeInTheDocument()
+    expect(urlInput()).toBeDisabled()
+    expect(screen.getByRole('button', { name: '+ Note' })).toBeDisabled()
     const save = screen.getByRole('button', { name: 'Save' })
     expect(save).toBeDisabled()
 
-    await user.type(urlInput(), 'https://example.com/story')
     await user.click(save)
 
     expect(props.onSaveUrl).not.toHaveBeenCalled()

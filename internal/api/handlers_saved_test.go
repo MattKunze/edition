@@ -145,6 +145,13 @@ func TestSavedAPIEndpointsLifecycle(t *testing.T) {
 		t.Errorf("invalid url error = %q, want invalid input", message)
 	}
 
+	invalidVia := app.requestJSON(t, http.MethodPost, "/api/saved", map[string]any{
+		"url": "https://apilife.example/via", "saved_via": "email", "wait": false,
+	})
+	if message := decodeAPIError(t, invalidVia, http.StatusBadRequest); message != "invalid input" {
+		t.Errorf("invalid saved_via error = %q, want invalid input", message)
+	}
+
 	url := "https://apilife.example/story?utm_source=feed"
 	createdResp := app.requestJSON(t, http.MethodPost, "/api/saved", map[string]any{
 		"url":          url,

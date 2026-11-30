@@ -125,7 +125,9 @@ export function ExpandedArticle({
   const refetch = (): Promise<void> => run('refetch', () => onRefetch?.(article.id), 'Could not refetch this page.')
   const saveNote = (note: string): Promise<void> =>
     run('note', () => onUpdateNote?.(article.id, note), 'Could not save your note.', () => setNoteEditing(false))
-  const deleteBookmark = (): Promise<void> => run('delete', () => onDeleteSaved?.(article.id), 'Could not delete this bookmark.')
+  const deleteBookmark = (): Promise<void> =>
+    run('delete', () => onDeleteSaved?.(article.id), 'Could not delete this bookmark.')
+      .finally(() => setConfirmDelete(false))
   const startNote = (): void => {
     setNoteDraft(article.note ?? '')
     setActionError('')

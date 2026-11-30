@@ -125,7 +125,11 @@ func (h *Hydrator) HydrateArticle(ctx context.Context, articleID int64) error {
 				meta["image_url"] = extracted.ImageURL
 			}
 			titleSource, _ := meta["title_source"].(string)
-			if titleSource == "fallback" && extracted.Title != "" {
+			if titleSource == "" {
+				titleSource = "fallback"
+				meta["title_source"] = titleSource
+			}
+			if titleSource == "fallback" && extracted.TitleSource == "extracted" && extracted.Title != "" {
 				meta["title_source"] = "extracted"
 				title, author = extracted.Title, extracted.Author
 			}

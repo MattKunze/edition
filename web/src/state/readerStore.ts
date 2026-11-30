@@ -254,17 +254,18 @@ function adjustSidebarReadCounts(
   item: StreamItem,
   isRead: boolean,
   feedIdOverride?: number,
+  savedFlipOverride?: number,
 ): SidebarData | null {
   if (!sidebar) {
     return sidebar
   }
   const delta = isRead ? -1 : 1
   const manual = item.feed_kind === 'manual'
-  const savedCount = item.kind === 'cluster'
+  const savedCount = savedFlipOverride ?? (item.kind === 'cluster'
     ? item.articles.filter(
         (article) => article.is_saved && article.is_read !== isRead,
       ).length
-    : item.is_saved && item.is_read !== isRead ? 1 : 0
+    : item.is_saved && item.is_read !== isRead ? 1 : 0)
   const savedDelta = savedCount * delta
   const topicIds = new Set(item.topics.map((topic) => topic.id))
   const feedDeltas = new Map<number, number>()
@@ -1610,6 +1611,7 @@ export function useReaderStore(
               clusterItem,
               clusterRead,
               memberArticle?.feed_id,
+              clusterRead ? undefined : (memberArticle?.is_saved ? 1 : 0),
             )
           }
           return memberArticle?.is_saved
@@ -1732,20 +1734,20 @@ export function useReaderStore(
           return next
         })
       }
-      if (current !== undefined && current !== nextSaved) {
-        const totalDelta = nextSaved ? 1 : -1
-        setSidebar((prev) =>
-          adjustSavedCounts(prev, articleIsRead ? 0 : totalDelta, totalDelta))
+      const totalDelta = nextSaved ? 1 : -1
+      const nextSidebar =
+        current !== undefined && current !== nextSaved
+          ? adjustSavedCounts(
+              sidebarRef.current,
+              articleIsRead ? 0 : totalDelta,
+              totalDelta,
+            )
+          : null
+      if (nextSidebar) {
+        setSidebar(nextSidebar)
       }
       if (isBrowserOffline()) {
         setIsOffline(true)
-        if (removingManual) {
-          void offlineStore.removeArticle(articleId)
-        } else if (cached && current === true) {
-          void offlineStore.saveArticles([
-            { ...cached, is_saved: false, saved_at: null },
-          ])
-        }
         await queueOfflineMutation({
           kind: 'article_save',
           articleId,
@@ -1766,13 +1768,17 @@ export function useReaderStore(
         )
         if (!result.is_saved && current === true) {
           if (removingManual) {
-            void offlineStore.removeArticle(resultId)
+            await offlineStore.removeArticle(resultId)
           } else if (cached) {
-            void offlineStore.saveArticles([
+            await offlineStore.saveArticles([
               { ...cached, is_saved: false, saved_at: null },
             ])
           }
+          if (nextSidebar) {
+            await offlineStore.saveSidebar(nextSidebar)
+          }
         }
+        await offlineStore.removeMutation(`article_save:${resultId}`)
       } catch (err) {
         restoreSnapshot(snapshot)
         setError(describeError(err, 'save article'))
@@ -1854,7 +1860,7 @@ export function useReaderStore(
       const wasUnread = cached ? cached.is_saved && !cached.is_read
         : Boolean(direct?.is_saved && !direct.is_read)
       const feedKind = cached?.feed_kind ?? direct?.feed_kind
-      const applyLocalState = (): void => {
+      const applyLocalState = (): SidebarData | null => {
         setArticles((prev) => {
           const article = prev[articleId]
           if (!article) return prev
@@ -1866,7 +1872,13 @@ export function useReaderStore(
         setItems((prev) => prev
           .filter((item) => !(scope === 'saved' && item.kind === 'article' && item.id === articleId))
           .map((item) => withArticleSaved(item, articleId, false)))
-        setSidebar((prev) => adjustSavedCounts(prev, wasUnread ? -1 : 0, -1))
+        const nextSidebar = adjustSavedCounts(
+          sidebarRef.current,
+          wasUnread ? -1 : 0,
+          -1,
+        )
+        setSidebar(nextSidebar)
+        return nextSidebar
       }
       const persistLocalState = async (): Promise<void> => {
         if (feedKind === 'manual') {
@@ -1880,7 +1892,6 @@ export function useReaderStore(
       if (isBrowserOffline()) {
         setIsOffline(true)
         applyLocalState()
-        await persistLocalState()
         await queueOfflineMutation({
           kind: 'article_save',
           articleId,
@@ -1889,8 +1900,12 @@ export function useReaderStore(
         return
       }
       await apiClient.deleteSaved(articleId)
-      applyLocalState()
-      void persistLocalState()
+      const nextSidebar = applyLocalState()
+      await persistLocalState()
+      if (nextSidebar) {
+        await offlineStore.saveSidebar(nextSidebar)
+      }
+      await offlineStore.removeMutation(`article_save:${articleId}`)
     },
     [offlineStore, queueOfflineMutation, scope],
   )
@@ -2084,7 +2099,6 @@ export function useReaderStore(
 
   const markAllRead = useCallback(async () => {
     if (scope === 'saved') {
-      await markLoadedRead()
       return
     }
     const snapshotSidebar = sidebarRef.current
@@ -2184,7 +2198,6 @@ export function useReaderStore(
     scopeId,
     captureMarkSnapshot,
     queueOfflineMutation,
-    markLoadedRead,
     refreshSidebar,
     restoreSnapshot,
     undoMarkAllRead,

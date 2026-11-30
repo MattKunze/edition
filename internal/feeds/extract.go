@@ -32,6 +32,7 @@ type ExtractedPage struct {
 	FinalURL      string
 	CanonicalURL  string
 	Title         string
+	TitleSource   string
 	Author        string
 	SiteName      string
 	Domain        string
@@ -133,6 +134,7 @@ func ExtractFromHTML(pageURL *url.URL, htmlBody string) ExtractedPage {
 	preparedHTML, documentTitle := prepareHTMLDocument(documentBase, htmlBody)
 	if documentTitle != "" {
 		page.Title = documentTitle
+		page.TitleSource = "extracted"
 	}
 
 	article, readErr := readability.FromReader(strings.NewReader(preparedHTML), documentBase)
@@ -152,6 +154,7 @@ func ExtractFromHTML(pageURL *url.URL, htmlBody string) ExtractedPage {
 	page.ExtractedText = plainText
 	if title := strings.TrimSpace(article.Title()); title != "" {
 		page.Title = title
+		page.TitleSource = "extracted"
 	}
 	if strings.TrimSpace(plainText) == "" {
 		page.Status = "failed"
@@ -214,6 +217,7 @@ func baseExtractedPage(pageURL *url.URL) ExtractedPage {
 	page.Domain = strings.TrimPrefix(strings.ToLower(pageURL.Hostname()), "www.")
 	page.SiteName = page.Domain
 	page.Title = FallbackTitleForURL(finalURL)
+	page.TitleSource = "fallback"
 	return page
 }
 

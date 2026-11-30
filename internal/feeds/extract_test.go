@@ -532,6 +532,66 @@ func TestExtractFromHTMLShortFragmentFallsBackToSanitize(t *testing.T) {
 	}
 }
 
+// TestExtractFromHTMLReportsTitleSource proves a URL-derived fallback title is
+// labeled "fallback", while a title found in the document or by readability is
+// labeled "extracted".
+func TestExtractFromHTMLReportsTitleSource(t *testing.T) {
+	pageURL := mustParseTestURL(t, "https://www.example.com/notes/entry")
+	paragraphs := func() string {
+		var body strings.Builder
+		for i := 0; i < 8; i++ {
+			fmt.Fprintf(&body, "<p>%s</p>\n", extractTestParagraph)
+		}
+		return body.String()
+	}
+
+	cases := []struct {
+		name       string
+		htmlBody   string
+		wantSource string
+		wantTitle  string
+	}{
+		{
+			name:       "bare fragment",
+			htmlBody:   "<h2>Fragment heading</h2>" + paragraphs(),
+			wantSource: "fallback",
+			wantTitle:  "example.com/notes/entry",
+		},
+		{
+			name:       "titleless document",
+			htmlBody:   "<!doctype html><html><body>" + paragraphs() + "</body></html>",
+			wantSource: "fallback",
+			wantTitle:  "example.com/notes/entry",
+		},
+		{
+			name:       "document title",
+			htmlBody:   "<!doctype html><html><head><title>Document title</title></head><body>" + paragraphs() + "</body></html>",
+			wantSource: "extracted",
+			wantTitle:  "Document title",
+		},
+		{
+			name:       "readability heading title",
+			htmlBody:   "<!doctype html><html><body><h1>A workshop full of glowing clocks</h1>" + paragraphs() + "</body></html>",
+			wantSource: "extracted",
+			wantTitle:  "A workshop full of glowing clocks",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page := ExtractFromHTML(pageURL, tc.htmlBody)
+			if page.Status != "ok" {
+				t.Fatalf("Status = %q, ErrorMessage = %q, want ok", page.Status, page.ErrorMessage)
+			}
+			if page.TitleSource != tc.wantSource {
+				t.Errorf("TitleSource = %q, want %q", page.TitleSource, tc.wantSource)
+			}
+			if page.Title != tc.wantTitle {
+				t.Errorf("Title = %q, want %q", page.Title, tc.wantTitle)
+			}
+		})
+	}
+}
+
 func TestFallbackTitleForURL(t *testing.T) {
 	cases := []struct {
 		name string

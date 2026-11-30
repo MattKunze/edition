@@ -154,7 +154,7 @@ func TestSavedServiceCreateFromContentHTML(t *testing.T) {
 		Title:       "My bookmark title",
 		Note:        "  read this on the train  ",
 		ContentHTML: readableSavedPage("Page Title", "zorblax"),
-		SavedVia:    "web",
+		SavedVia:    "  WEB  ",
 	})
 	if err != nil {
 		t.Fatalf("SaveURL: %v", err)
@@ -505,6 +505,7 @@ func TestSavedServiceValidation(t *testing.T) {
 		{"oversized url", service.SaveURLInput{URL: longURL}},
 		{"oversized title", service.SaveURLInput{URL: "https://example.com/t", Title: strings.Repeat("t", 501)}},
 		{"oversized note", service.SaveURLInput{URL: "https://example.com/n", Note: strings.Repeat("n", 4001)}},
+		{"invalid saved_via", service.SaveURLInput{URL: "https://example.com/via", SavedVia: "email", Wait: boolPtr(false)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -512,6 +513,123 @@ func TestSavedServiceValidation(t *testing.T) {
 				t.Errorf("SaveURL error = %v, want ErrInvalidInput", err)
 			}
 		})
+	}
+}
+
+// TestSavedUpdateSavedConcurrentTitleAndNote proves concurrent title and note
+// edits merge into the latest source_meta instead of overwriting each other.
+func TestSavedUpdateSavedConcurrentTitleAndNote(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	svc, stream := newSavedTestService(t, d, http.DefaultClient, &savedEnqueuer{}, false)
+
+	created, err := svc.SaveURL(ctx, service.SaveURLInput{
+		URL:         "https://race-update.example/story",
+		ContentHTML: readableSavedPage("Race update page", "raceupdateword"),
+	})
+	if err != nil {
+		t.Fatalf("SaveURL: %v", err)
+	}
+
+	// Hold the single write connection so both edits read source_meta before
+	// either one can write.
+	blocker, err := d.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin write blocker: %v", err)
+	}
+	title := "Concurrent title"
+	note := "Concurrent note"
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, err := svc.UpdateSaved(ctx, created.Article.ID, &title, nil)
+		errs <- err
+	}()
+	go func() {
+		defer wg.Done()
+		_, err := svc.UpdateSaved(ctx, created.Article.ID, nil, &note)
+		errs <- err
+	}()
+	time.Sleep(250 * time.Millisecond)
+	if err := blocker.Rollback(); err != nil {
+		t.Fatalf("release write blocker: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("concurrent UpdateSaved calls did not finish")
+	}
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent UpdateSaved: %v", err)
+		}
+	}
+
+	article, err := stream.GetArticle(ctx, created.Article.ID)
+	if err != nil {
+		t.Fatalf("GetArticle: %v", err)
+	}
+	if article.Title != title {
+		t.Errorf("Title = %q, want %q", article.Title, title)
+	}
+	if article.Note != note {
+		t.Errorf("Note = %q, want %q", article.Note, note)
+	}
+	meta := savedSourceMeta(t, article.SourceMeta)
+	if meta["title_source"] != "user" || meta["note"] != note {
+		t.Errorf("source_meta = %+v, want user title_source and note %q", meta, note)
+	}
+}
+
+// TestSavedFallbackTitleSourceRefetchUpgrade proves a bare content_html
+// fragment is stored with a fallback title source, and refetching a page with
+// an HTML title upgrades the title and flips the provenance.
+func TestSavedFallbackTitleSourceRefetchUpgrade(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	server := &staticSavedServer{body: readableSavedPage("Titled after refetch", "refetchupgradeword")}
+	upstream := httptest.NewServer(server)
+	defer upstream.Close()
+	svc, _ := newSavedTestService(t, d, savedServerClient(upstream), &savedEnqueuer{}, false)
+
+	fragment := "<h2>Saved fragment heading</h2><p>" +
+		strings.Repeat("Bare fragment prose without a document title. ", 20) + "</p>"
+	created, err := svc.SaveURL(ctx, service.SaveURLInput{
+		URL:         "https://fragment.example/story?utm_source=x",
+		ContentHTML: fragment,
+	})
+	if err != nil {
+		t.Fatalf("SaveURL fragment: %v", err)
+	}
+	if created.Article.ExtractionStatus != "ok" {
+		t.Fatalf("fragment extraction_status = %q, want ok", created.Article.ExtractionStatus)
+	}
+	if created.Article.Title != "fragment.example/story" {
+		t.Errorf("fragment title = %q, want the URL fallback title", created.Article.Title)
+	}
+	meta := savedSourceMeta(t, created.Article.SourceMeta)
+	if meta["title_source"] != "fallback" {
+		t.Errorf("fragment title_source = %v, want fallback", meta["title_source"])
+	}
+
+	refetched, err := svc.RefetchSaved(ctx, created.Article.ID)
+	if err != nil {
+		t.Fatalf("RefetchSaved: %v", err)
+	}
+	if refetched.Title != "Titled after refetch" {
+		t.Errorf("refetched title = %q, want Titled after refetch", refetched.Title)
+	}
+	meta = savedSourceMeta(t, refetched.SourceMeta)
+	if meta["title_source"] != "extracted" {
+		t.Errorf("refetched title_source = %v, want extracted", meta["title_source"])
 	}
 }
 

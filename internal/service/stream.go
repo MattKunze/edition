@@ -240,7 +240,11 @@ func (s *StreamService) GetStream(ctx context.Context, q model.StreamQuery) (*mo
 		return nil, ErrInvalidInput
 	}
 	if q.Sort == "" {
-		q.Sort = "ranked"
+		if q.Scope == "saved" {
+			q.Sort = "chrono"
+		} else {
+			q.Sort = "ranked"
+		}
 	}
 	if q.Sort != "ranked" && q.Sort != "chrono" {
 		return nil, ErrInvalidInput

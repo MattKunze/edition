@@ -1482,6 +1482,26 @@ describe('App', () => {
     )
   })
 
+  it('TestShiftAInSavedScopeDoesNotMarkAnythingRead', async () => {
+    const fetchMock = await renderLoadedApp()
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByTestId('scope-saved'),
+    )
+    await waitFor(() =>
+      expect(
+        streamCalls(fetchMock).some(([input]) =>
+          String(input).includes('scope=saved'),
+        ),
+      ).toBe(true),
+    )
+
+    fireEvent.keyDown(document, { key: 'A', shiftKey: true })
+    await flushAsyncWork()
+
+    expect(postBodies(fetchMock, '/api/articles/read-bulk')).toEqual([])
+    expect(postBodies(fetchMock, '/api/stream/mark-all-read')).toEqual([])
+  })
+
   it('TestMobileStreamOptionsClosesOnEscapeOutsideClickAndScopeChange', async () => {
     await renderLoadedApp()
 
@@ -2147,9 +2167,9 @@ describe('App', () => {
         saved_via: 'share',
       }),
     )
-    expect(window.location.search).toBe('')
     expect(await screen.findByLabelText('Save a URL')).toBeInTheDocument()
     expect(await screen.findByText('Saved to Read Later')).toBeInTheDocument()
+    expect(window.location.search).toBe('')
   })
 
   it('TestShareTargetTextParamExtractsUrlAndSaves', async () => {
@@ -2186,8 +2206,33 @@ describe('App', () => {
         saved_via: 'share',
       }),
     )
-    expect(window.location.search).toBe('')
     expect(await screen.findByLabelText('Save a URL')).toBeInTheDocument()
+    expect(window.location.search).toBe('')
+  })
+
+  it('TestShareTargetPreservesShareQueryWhenSaveRejectsSoReloadCanRetry', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/?share=1&url=https%3A%2F%2Fexample.com%2Fretry&title=Retry+Later',
+    )
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('scope') === 'saved'
+            ? jsonResponse({ items: [], has_more: false })
+            : jsonResponse(clone(streamPageFixture)),
+        'POST /api/saved': () => jsonResponse({ error: 'save failed' }, 500),
+      }),
+    )
+    render(<App />)
+
+    expect(await screen.findByText('Could not save URL')).toBeInTheDocument()
+    expect(postBodies(fetchMock, '/api/saved')).toHaveLength(1)
+    expect(window.location.search).toContain('share=1')
+    expect(window.location.search).toContain(
+      'url=https%3A%2F%2Fexample.com%2Fretry',
+    )
   })
 
   it('TestShareTargetWithoutUrlWarnsAndDoesNotPost', async () => {
@@ -2298,6 +2343,7 @@ describe('App', () => {
         saved_via: 'share',
       }),
     )
+    expect(await screen.findByText('Saved to Read Later')).toBeInTheDocument()
     expect(window.location.search).toBe('')
   })
 })

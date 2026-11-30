@@ -340,8 +340,10 @@ export function createMemoryOfflineStore(): OfflineStore {
       if (snapshot.full) {
         const authoritative = fullSyncArticleIDs(snapshot, outbox.values())
         const removed = new Set<number>()
-        for (const id of articles.keys()) {
-          if (!authoritative.has(id)) {
+        for (const [id, record] of articles) {
+          const prunable =
+            record.article.is_saved || record.article.feed_kind === 'manual'
+          if (prunable && !authoritative.has(id)) {
             articles.delete(id)
             removed.add(id)
           }
@@ -786,7 +788,9 @@ export function createIndexedDBOfflineStore(): OfflineStore {
         if (snapshot.full) {
           const authoritative = fullSyncArticleIDs(snapshot, pendingMutations)
           for (const record of allArticles) {
-            if (!authoritative.has(record.id)) {
+            const prunable =
+              record.article.is_saved || record.article.feed_kind === 'manual'
+            if (prunable && !authoritative.has(record.id)) {
               removed.add(record.id)
               articleStore.delete(record.id)
             }

@@ -1738,6 +1738,57 @@ describe('StreamList', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
     await waitFor(() => expect(onDeleteSaved).toHaveBeenCalledWith(307))
     expect(onDeleteSaved).toHaveBeenCalledTimes(1)
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Confirm delete' }),
+      ).not.toBeInTheDocument(),
+    )
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+  })
+
+  it('TestManualBookmarkDeleteFailureLeavesConfirmationMode', async () => {
+    vi.useRealTimers()
+    const article = makeArticle({
+      id: 308,
+      feed_kind: 'manual',
+      is_saved: true,
+      content_html: '<p>Bookmark body</p>',
+      content_text: 'Bookmark body',
+      extracted_html: '<p>Bookmark body</p>',
+      extracted_text: 'Bookmark body',
+      extraction_status: 'ok',
+    })
+    const item = makeItem({
+      id: 308,
+      feed_kind: 'manual',
+      is_saved: true,
+      articles: [article],
+    })
+    const onDeleteSaved = vi
+      .fn()
+      .mockRejectedValue(new Error('Delete service unavailable'))
+    render(
+      <StreamList
+        {...baseProps([item], {
+          openArticles: new Set([308]),
+          articlesById: { 308: article },
+          onDeleteSaved,
+        })}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Delete service unavailable',
+    )
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('button', { name: 'Confirm delete' }),
+      ).not.toBeInTheDocument(),
+    )
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
   })
 })
 

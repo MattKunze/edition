@@ -204,6 +204,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   const desktopMarkAllRef = useRef<HTMLDivElement>(null)
   const navLockRef = useRef(false)
   const shareHandledRef = useRef(false)
+  const shareInFlightRef = useRef(false)
 
   const { auth, scope, scopeId, sort, filter, query, refresh } = store
   const { items, prefetchArticles, articles } = store
@@ -357,18 +358,19 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }
 
   useEffect(() => {
-    if (shareHandledRef.current) return
+    if (shareHandledRef.current || shareInFlightRef.current) return
     if (!store.authVerified) return
     const params = new URLSearchParams(window.location.search)
     if (params.get('share') !== '1') return
-    shareHandledRef.current = true
     const sharedUrl = extractSharedUrl(params)
     const sharedTitle = (params.get('title') ?? '').trim()
-    window.history.replaceState({}, '', window.location.pathname)
     if (!sharedUrl) {
+      shareHandledRef.current = true
+      window.history.replaceState({}, '', window.location.pathname)
       setSaveToast('Could not find a URL in that share')
       return
     }
+    shareInFlightRef.current = true
     selectScope('saved', null)
     void store
       .saveUrl({
@@ -377,15 +379,22 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         saved_via: 'share',
       })
       .then(
-        (result) =>
+        (result) => {
+          shareHandledRef.current = true
+          shareInFlightRef.current = false
+          window.history.replaceState({}, '', window.location.pathname)
           setSaveToast(
             result.deduplicated
               ? 'Already saved — moved to top'
               : 'Saved to Read Later',
-          ),
-        () => setSaveToast('Could not save URL'),
+          )
+        },
+        () => {
+          shareInFlightRef.current = false
+          setSaveToast('Could not save URL')
+        },
       )
-  }, [store])
+  }, [store.authVerified, store.saveUrl])
 
   useEffect(() => {
     if (saveToast === null) return
@@ -742,11 +751,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   }
 
   function markWholeStreamRead(): void {
-    if (store.scope === 'frontpage') {
-      return
-    }
-    if (store.scope === 'saved') {
-      void store.markLoadedRead()
+    if (store.scope === 'frontpage' || store.scope === 'saved') {
       return
     }
     if (wholeScopeUnreadCount > 50) {
