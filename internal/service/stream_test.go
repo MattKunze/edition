@@ -1389,3 +1389,125 @@ func TestStreamManualFeedIsolation(t *testing.T) {
 		t.Errorf("SavedCount = %d, want 1 manual unread saved item", sidebar.SavedCount)
 	}
 }
+
+// TestStreamUnsubscribedFeedPreservesHistory proves an unsubscribed feed leaves
+// the sidebar and AllUnread while its historical posts stay searchable, readable
+// in All, and visible in Saved with their original feed title.
+func TestStreamUnsubscribedFeedPreservesHistory(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	streams := service.NewStreamService(d)
+
+	feedID := seedFeed(t, d, "Archive Feed")
+	otherFeedID := seedFeed(t, d, "Active Feed")
+	topicID := seedTopic(t, d, "history", "History")
+	publishedAt := time.Date(2026, 5, 1, 8, 0, 0, 0, time.UTC)
+	savedAt := publishedAt.Add(time.Minute)
+
+	unreadID := seedArticle(t, d, feedID, articleSpec{
+		Title: "Unread Archive", ContentText: "quokka migration notes", PublishedAt: publishedAt,
+	})
+	savedID := seedArticle(t, d, feedID, articleSpec{
+		Title: "Saved Archive", ContentText: "saved quokka bookmark", PublishedAt: publishedAt.Add(time.Minute),
+		IsSaved: true, SavedAt: &savedAt,
+	})
+	readID := seedArticle(t, d, feedID, articleSpec{
+		Title: "Read Archive", ContentText: "old quokka story", PublishedAt: publishedAt.Add(2 * time.Minute),
+		IsRead: true,
+	})
+	activeID := seedArticle(t, d, otherFeedID, articleSpec{
+		Title: "Active Unread", ContentText: "active body", PublishedAt: publishedAt.Add(3 * time.Minute),
+	})
+	addArticleTopic(t, d, unreadID, topicID, 0.9)
+
+	before, err := streams.GetSidebar(ctx)
+	if err != nil {
+		t.Fatalf("GetSidebar before delete: %v", err)
+	}
+	sidebarFeed(t, before, feedID)
+	if before.AllUnread != 3 {
+		t.Fatalf("AllUnread before delete = %d, want 3", before.AllUnread)
+	}
+	if topic := sidebarTopic(t, before, topicID); topic.UnreadCount != 1 {
+		t.Fatalf("topic UnreadCount before delete = %d, want 1", topic.UnreadCount)
+	}
+
+	feedService := service.NewFeedService(d, nil, nil, nil)
+	if err := feedService.DeleteFeed(ctx, feedID); err != nil {
+		t.Fatalf("DeleteFeed: %v", err)
+	}
+
+	after, err := streams.GetSidebar(ctx)
+	if err != nil {
+		t.Fatalf("GetSidebar after delete: %v", err)
+	}
+	for _, feed := range after.Feeds {
+		if feed.ID == feedID {
+			t.Errorf("unsubscribed feed %d still in sidebar: %+v", feedID, after.Feeds)
+		}
+	}
+	sidebarFeed(t, after, otherFeedID)
+	if after.AllUnread != 2 {
+		t.Errorf("AllUnread after delete = %d, want 2 (unsaved unread cleared, saved unread kept)", after.AllUnread)
+	}
+	if topic := sidebarTopic(t, after, topicID); topic.UnreadCount != 0 {
+		t.Errorf("topic UnreadCount after delete = %d, want 0", topic.UnreadCount)
+	}
+	if after.SavedCount != 1 || after.SavedTotal != 1 {
+		t.Errorf("saved counts after delete = (%d, %d), want (1, 1)", after.SavedCount, after.SavedTotal)
+	}
+	if slices.Contains(pageItemIDs(mustStream(t, streams, model.StreamQuery{Scope: "all", Filter: "unread"})), unreadID) {
+		t.Errorf("unread stream still lists unsaved unread article %d from an unsubscribed feed", unreadID)
+	}
+
+	all, err := streams.GetStream(ctx, model.StreamQuery{Scope: "all", Filter: "all"})
+	if err != nil {
+		t.Fatalf("GetStream all: %v", err)
+	}
+	for _, articleID := range []int64{unreadID, savedID, readID} {
+		item := streamItem(t, all, "article", articleID)
+		if item.FeedTitle != "Archive Feed" {
+			t.Errorf("all item %d FeedTitle = %q, want Archive Feed", articleID, item.FeedTitle)
+		}
+	}
+	if !slices.Contains(pageItemIDs(all), activeID) {
+		t.Errorf("all stream missing the active feed article %d", activeID)
+	}
+
+	search, err := streams.GetStream(ctx, model.StreamQuery{Scope: "all", Filter: "all", Query: "quokka"})
+	if err != nil {
+		t.Fatalf("GetStream search: %v", err)
+	}
+	for _, articleID := range []int64{unreadID, savedID, readID} {
+		item := streamItem(t, search, "article", articleID)
+		if item.FeedTitle != "Archive Feed" {
+			t.Errorf("search item %d FeedTitle = %q, want Archive Feed", articleID, item.FeedTitle)
+		}
+	}
+
+	saved, err := streams.GetStream(ctx, model.StreamQuery{Scope: "saved", Filter: "all"})
+	if err != nil {
+		t.Fatalf("GetStream saved: %v", err)
+	}
+	savedItem := streamItem(t, saved, "article", savedID)
+	if savedItem.FeedTitle != "Archive Feed" {
+		t.Errorf("saved item FeedTitle = %q, want Archive Feed", savedItem.FeedTitle)
+	}
+	readArticle, err := streams.GetArticle(ctx, unreadID)
+	if err != nil {
+		t.Fatalf("GetArticle from unsubscribed feed: %v", err)
+	}
+	if readArticle.FeedTitle != "Archive Feed" {
+		t.Errorf("GetArticle FeedTitle = %q, want Archive Feed", readArticle.FeedTitle)
+	}
+}
+
+// mustStream is a test convenience for a stream query that must succeed.
+func mustStream(t *testing.T, svc *service.StreamService, q model.StreamQuery) *model.StreamPage {
+	t.Helper()
+	page, err := svc.GetStream(context.Background(), q)
+	if err != nil {
+		t.Fatalf("GetStream %+v: %v", q, err)
+	}
+	return page
+}

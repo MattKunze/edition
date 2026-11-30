@@ -220,7 +220,7 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 	}
 	wantVersions := []string{
 		"001_init.sql", "002_custom_topics.sql", "003_editions_and_coverage.sql",
-		"004_prompt_settings.sql", "005_read_it_later.sql",
+		"004_prompt_settings.sql", "005_read_it_later.sql", "006_feed_unsubscribe.sql",
 	}
 	if len(versions) != len(wantVersions) {
 		t.Fatalf("applied migrations = %v, want %v", versions, wantVersions)
@@ -267,6 +267,7 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 		"idx_editions_cadence_period",
 		"idx_edition_topic_briefs_edition",
 		"idx_articles_saved_queue",
+		"idx_feeds_active",
 	}
 	for _, index := range indexes {
 		if got := queryInt64(t, ctx, d,
@@ -541,7 +542,7 @@ func TestSchemaColumnInventory(t *testing.T) {
 		"feeds": {
 			"id", "kind", "url", "title", "site_url", "description", "category_id",
 			"freshrss_id", "etag", "last_modified", "poll_interval_sec", "next_poll_at",
-			"last_polled_at", "last_error", "error_count", "paused",
+			"last_polled_at", "last_error", "error_count", "paused", "unsubscribed_at",
 		},
 		"articles": {
 			"id", "feed_id", "guid", "url", "canonical_url", "linked_urls", "title",

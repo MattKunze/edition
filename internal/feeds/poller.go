@@ -64,22 +64,25 @@ type pollFeed struct {
 	lastModified    string
 	pollIntervalSec int
 	errorCount      int
+	unsubscribedAt  string
 }
 
-// PollFeedNow polls one feed once. A manual read-it-later feed returns without
-// a request. Fetch, HTTP status, parse, and enqueue failures are recorded in
-// the feeds row; only database errors are returned.
+// PollFeedNow polls one feed once. A manual read-it-later feed and an
+// unsubscribed feed return without a request or any state change. Fetch, HTTP
+// status, parse, and enqueue failures are recorded in the feeds row; only
+// database errors are returned.
 func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 	var feed pollFeed
 	err := p.db.QueryRow(ctx, `
-		SELECT kind, url, COALESCE(etag, ''), COALESCE(last_modified, ''), poll_interval_sec, error_count
+		SELECT kind, url, COALESCE(etag, ''), COALESCE(last_modified, ''), poll_interval_sec, error_count,
+		       COALESCE(unsubscribed_at, '')
 		FROM feeds
 		WHERE id = ?`, feedID,
-	).Scan(&feed.kind, &feed.url, &feed.etag, &feed.lastModified, &feed.pollIntervalSec, &feed.errorCount)
+	).Scan(&feed.kind, &feed.url, &feed.etag, &feed.lastModified, &feed.pollIntervalSec, &feed.errorCount, &feed.unsubscribedAt)
 	if err != nil {
 		return fmt.Errorf("load feed %d: %w", feedID, err)
 	}
-	if feed.kind == "manual" {
+	if feed.kind == "manual" || feed.unsubscribedAt != "" {
 		return nil
 	}
 
@@ -221,12 +224,13 @@ func (p *Poller) Run(ctx context.Context) error {
 	}
 }
 
-// pollDueFeeds polls every unpaused non-manual feed that is due now and waits
-// for the round to finish before returning.
+// pollDueFeeds polls every unpaused, subscribed non-manual feed that is due now
+// and waits for the round to finish before returning.
 func (p *Poller) pollDueFeeds(ctx context.Context) {
 	rows, err := p.db.Query(ctx, `
 		SELECT id FROM feeds
-		WHERE paused = 0 AND kind != 'manual' AND (next_poll_at IS NULL OR next_poll_at <= ?)
+		WHERE paused = 0 AND kind != 'manual' AND unsubscribed_at IS NULL
+		  AND (next_poll_at IS NULL OR next_poll_at <= ?)
 		ORDER BY id`, db.Now())
 	if err != nil {
 		pollerLogError(ctx, "select due feeds", err)

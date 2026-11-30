@@ -81,7 +81,7 @@ func scanFeed(row rowScanner) (*model.Feed, error) {
 // and id. The read-it-later system feed is not a subscription and stays hidden.
 func (s *FeedService) ListFeeds(ctx context.Context) ([]model.Feed, error) {
 	rows, err := s.db.Query(ctx, feedSelect+`
-		WHERE f.kind != 'manual'
+		WHERE f.kind != 'manual' AND f.unsubscribed_at IS NULL
 		ORDER BY lower(f.title), f.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list feeds: %w", err)
@@ -126,9 +126,10 @@ func (s *FeedService) DiscoverFeeds(ctx context.Context, rawURL string) ([]model
 	return feeds, nil
 }
 
-// CreateFeed subscribes to url. A blank title falls back to the URL itself,
-// and a successful create triggers an immediate background poll when a
-// poller is configured.
+// CreateFeed subscribes to url, reactivating an unsubscribed feed with that
+// URL instead of failing. A blank title falls back to the URL itself, and a
+// successful create triggers an immediate background poll when a poller is
+// configured.
 func (s *FeedService) CreateFeed(ctx context.Context, url string, title string, categoryID *int64) (*model.Feed, error) {
 	url = strings.TrimSpace(url)
 	if url == "" || feeds.SafeHTTPURL(url) == "" {
@@ -140,10 +141,19 @@ func (s *FeedService) CreateFeed(ctx context.Context, url string, title string, 
 	}
 
 	var id int64
-	if err := s.db.WriteQueryRow(ctx, `
-		INSERT INTO feeds (kind, url, title, category_id)
-		VALUES ('rss', ?, ?, ?)
-		RETURNING id`, url, title, categoryID).Scan(&id); err != nil {
+	err := s.db.WriteQueryRow(ctx, `
+		UPDATE feeds
+		SET unsubscribed_at = NULL, paused = 0, title = ?, category_id = ?,
+		    error_count = 0, last_error = NULL, next_poll_at = NULL
+		WHERE url = ? AND kind != 'manual' AND unsubscribed_at IS NOT NULL
+		RETURNING id`, title, categoryID, url).Scan(&id)
+	if errors.Is(err, db.ErrNoRows) {
+		err = s.db.WriteQueryRow(ctx, `
+			INSERT INTO feeds (kind, url, title, category_id)
+			VALUES ('rss', ?, ?, ?)
+			RETURNING id`, url, title, categoryID).Scan(&id)
+	}
+	if err != nil {
 		return nil, feedWriteError("create feed", err)
 	}
 
@@ -211,7 +221,9 @@ func (s *FeedService) UpdateFeed(ctx context.Context, id int64, patch FeedUpdate
 	defer func() { _ = tx.Rollback() }()
 
 	var currentURL string
-	if err := tx.QueryRow(ctx, `SELECT url FROM feeds WHERE id = ? AND kind != 'manual'`, id).Scan(&currentURL); err != nil {
+	if err := tx.QueryRow(ctx, `
+		SELECT url FROM feeds
+		WHERE id = ? AND kind != 'manual' AND unsubscribed_at IS NULL`, id).Scan(&currentURL); err != nil {
 		if errors.Is(err, db.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -303,19 +315,42 @@ func (s *FeedService) triggerBackgroundPoll(ctx context.Context, feedID int64) {
 	}()
 }
 
-// DeleteFeed removes a subscribed feed and, by cascade, its articles. The
-// read-it-later system feed is protected and reports ErrNotFound.
+// DeleteFeed soft-unsubscribes a feed: the row and every historical article,
+// FTS entry, embedding, and saved item stay put, while unsaved unread articles
+// are marked read so they leave unread triage. The read-it-later system feed
+// and already-unsubscribed feeds report ErrNotFound.
 func (s *FeedService) DeleteFeed(ctx context.Context, id int64) error {
-	tag, err := s.db.Exec(ctx, `DELETE FROM feeds WHERE id = ? AND kind != 'manual'`, id)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("delete feed %d: %w", id, err)
+		return fmt.Errorf("begin feed deletion: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := db.Now()
+	tag, err := tx.Exec(ctx, `
+		UPDATE feeds
+		SET unsubscribed_at = ?, paused = 1
+		WHERE id = ? AND kind != 'manual' AND unsubscribed_at IS NULL`, now, id)
+	if err != nil {
+		return fmt.Errorf("unsubscribe feed %d: %w", id, err)
 	}
 	n, err := tag.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("delete feed %d: %w", id, err)
+		return fmt.Errorf("unsubscribe feed %d: %w", id, err)
 	}
 	if n == 0 {
 		return ErrNotFound
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE articles
+		SET is_read = 1, read_at = ?, state_updated_at = ?
+		WHERE feed_id = ? AND is_read = 0 AND is_saved = 0`, now, now, id); err != nil {
+		return fmt.Errorf("clear unread articles for feed %d: %w", id, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit feed deletion: %w", err)
 	}
 	return nil
 }
@@ -352,7 +387,7 @@ func (s *FeedService) GetHealth(ctx context.Context) (*model.HealthStatus, error
 		return nil, fmt.Errorf("count pending jobs: %w", err)
 	}
 	if err := s.db.QueryRow(ctx,
-		`SELECT count(*) FROM feeds WHERE kind != 'manual'`).Scan(&status.FeedCount); err != nil {
+		`SELECT count(*) FROM feeds WHERE kind != 'manual' AND unsubscribed_at IS NULL`).Scan(&status.FeedCount); err != nil {
 		return nil, fmt.Errorf("count feeds: %w", err)
 	}
 	if err := s.db.QueryRow(ctx,

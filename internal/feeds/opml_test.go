@@ -269,3 +269,94 @@ func TestOPMLRoundTripWithCategories(t *testing.T) {
 		}
 	}
 }
+
+// TestOPMLSkipsAndReactivatesUnsubscribedFeeds proves export omits unsubscribed
+// feeds and a later import reactivates the same row instead of duplicating it.
+func TestOPMLSkipsAndReactivatesUnsubscribedFeeds(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	svc := NewOPMLService(d)
+
+	if _, err := svc.ImportOPML(ctx, strings.NewReader(opmlTestDocument)); err != nil {
+		t.Fatalf("ImportOPML: %v", err)
+	}
+	var lwnID int64
+	if err := d.QueryRow(ctx,
+		`SELECT id FROM feeds WHERE url = 'https://lwn.net/headlines/rss'`).Scan(&lwnID); err != nil {
+		t.Fatalf("load LWN feed: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO articles (feed_id, guid, url, title, published_at)
+		VALUES (?, 'lwn-old', 'https://lwn.net/old', 'Old LWN Story', ?)`,
+		lwnID, db.Now()); err != nil {
+		t.Fatalf("insert historical article: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		UPDATE feeds SET unsubscribed_at = ?, paused = 1, title = 'Stale LWN'
+		WHERE id = ?`, db.Now(), lwnID); err != nil {
+		t.Fatalf("unsubscribe LWN feed: %v", err)
+	}
+
+	var buf bytes.Buffer
+	if err := svc.ExportOPML(ctx, &buf); err != nil {
+		t.Fatalf("ExportOPML with an unsubscribed feed: %v", err)
+	}
+	if strings.Contains(buf.String(), "https://lwn.net/headlines/rss") {
+		t.Errorf("ExportOPML included the unsubscribed feed:\n%s", buf.String())
+	}
+	var exported opmlTestExported
+	if err := xml.Unmarshal(buf.Bytes(), &exported); err != nil {
+		t.Fatalf("unmarshal exported OPML: %v\n%s", err, buf.String())
+	}
+	if got := len(opmlTestFeedOutlines(exported.Body.Outlines)); got != 3 {
+		t.Errorf("exported %d feed outlines, want 3 active feeds\n%s", got, buf.String())
+	}
+
+	imported, err := svc.ImportOPML(ctx, strings.NewReader(opmlTestDocument))
+	if err != nil {
+		t.Fatalf("re-import OPML: %v", err)
+	}
+	if imported != 1 {
+		t.Errorf("re-imported = %d, want 1 reactivated feed", imported)
+	}
+	if got := opmlTestRowCount(t, d, "feeds"); got != 4 {
+		t.Errorf("feeds rows after reactivation = %d, want 4 (no duplicate)", got)
+	}
+
+	var unsubscribedAt, title, category string
+	var paused bool
+	if err := d.QueryRow(ctx, `
+		SELECT COALESCE(f.unsubscribed_at, ''), f.paused, f.title, COALESCE(c.name, '')
+		FROM feeds f
+		LEFT JOIN categories c ON c.id = f.category_id
+		WHERE f.id = ?`, lwnID).Scan(&unsubscribedAt, &paused, &title, &category); err != nil {
+		t.Fatalf("load reactivated feed: %v", err)
+	}
+	if unsubscribedAt != "" {
+		t.Errorf("reactivated feed unsubscribed_at = %q, want NULL", unsubscribedAt)
+	}
+	if paused {
+		t.Error("reactivated feed is paused, want active")
+	}
+	if title != "LWN" {
+		t.Errorf("reactivated feed title = %q, want LWN from the import", title)
+	}
+	if category != "Tech" {
+		t.Errorf("reactivated feed category = %q, want Tech", category)
+	}
+	var historyCount int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE feed_id = ?`, lwnID).Scan(&historyCount); err != nil {
+		t.Fatalf("count historical articles: %v", err)
+	}
+	if historyCount != 1 {
+		t.Errorf("historical article count after reactivation = %d, want 1", historyCount)
+	}
+
+	buf.Reset()
+	if err := svc.ExportOPML(ctx, &buf); err != nil {
+		t.Fatalf("ExportOPML after reactivation: %v", err)
+	}
+	if !strings.Contains(buf.String(), "https://lwn.net/headlines/rss") {
+		t.Errorf("ExportOPML after reactivation is missing the feed:\n%s", buf.String())
+	}
+}

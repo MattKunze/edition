@@ -165,6 +165,7 @@ export function FeedManagerModal({
   const [draft, setDraft] = useState<EditDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState<number | null>(null)
+  const [deletingFeedId, setDeletingFeedId] = useState<number | null>(null)
 
   const [draggingFeedId, setDraggingFeedId] = useState<number | null>(null)
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null)
@@ -258,6 +259,7 @@ export function FeedManagerModal({
     setDiscovering(false)
     setSubscribed(false)
     setConfirmingDelete(null)
+    setDeletingFeedId(null)
     setSaving(false)
     setDraggingFeedId(null)
     setDropTargetKey(null)
@@ -528,7 +530,9 @@ export function FeedManagerModal({
   }
 
   async function handleDelete(feed: SidebarFeed) {
+    if (deletingFeedId !== null) return
     setError(null)
+    setDeletingFeedId(feed.id)
     try {
       await onDeleteFeed(feed.id)
       setConfirmingDelete(null)
@@ -537,6 +541,8 @@ export function FeedManagerModal({
       }
     } catch (deleteError) {
       setError(describeError(deleteError))
+    } finally {
+      setDeletingFeedId(null)
     }
   }
 
@@ -964,7 +970,7 @@ export function FeedManagerModal({
                                 <li
                                   key={feed.id}
                                   data-testid={`manage-feed-${feed.id}`}
-                                  draggable={!editing}
+                                  draggable={!editing && !confirming}
                                   onDragStart={(event) =>
                                     handleFeedDragStart(feed, event)
                                   }
@@ -1119,17 +1125,19 @@ export function FeedManagerModal({
                                                 type="button"
                                                 aria-label={`Confirm unsubscribe ${feed.title}`}
                                                 onClick={() => void handleDelete(feed)}
-                                                className="rounded-md bg-red-600 px-2.5 py-1 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-red-700"
+                                                disabled={deletingFeedId === feed.id}
+                                                className="rounded-md bg-red-600 px-2.5 py-1 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
                                               >
-                                                Confirm
+                                                {deletingFeedId === feed.id ? 'Removing...' : 'Confirm'}
                                               </button>
                                               <button
                                                 type="button"
                                                 aria-label={`Cancel unsubscribe ${feed.title}`}
+                                                disabled={deletingFeedId === feed.id}
                                                 onClick={() =>
                                                   setConfirmingDelete(null)
                                                 }
-                                                className={rowActionButton}
+                                                className={`${rowActionButton} disabled:cursor-not-allowed disabled:opacity-60`}
                                               >
                                                 Cancel
                                               </button>
@@ -1236,17 +1244,19 @@ export function FeedManagerModal({
                                               type="button"
                                               aria-label={`Confirm unsubscribe ${feed.title}`}
                                               onClick={() => void handleDelete(feed)}
-                                              className="rounded-md bg-red-600 px-2.5 py-1 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-red-700"
+                                              disabled={deletingFeedId === feed.id}
+                                              className="rounded-md bg-red-600 px-2.5 py-1 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
                                             >
-                                              Confirm
+                                              {deletingFeedId === feed.id ? 'Removing...' : 'Confirm'}
                                             </button>
                                             <button
                                               type="button"
                                               aria-label={`Cancel unsubscribe ${feed.title}`}
+                                              disabled={deletingFeedId === feed.id}
                                               onClick={() =>
                                                 setConfirmingDelete(null)
                                               }
-                                              className={rowActionButton}
+                                              className={`${rowActionButton} disabled:cursor-not-allowed disabled:opacity-60`}
                                             >
                                               Cancel
                                             </button>
