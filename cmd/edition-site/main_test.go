@@ -55,7 +55,7 @@ func TestBuildSite(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantFiles := map[string]string{
-		"index.html": "", "setup/index.html": "", "setup.md": guide, "llms.txt": "Agent instructions\r\n", "assets/css/style.css": "body {}",
+		"index.html": "", "setup/index.html": "", "docs/setup.md": guide, "llms.txt": "Agent instructions\r\n", "assets/css/style.css": "body {}",
 		"media/edition-desktop.png": "edition-desktop.png", "media/edition-mobile.png": "edition-mobile.png", "media/edition-manage-feeds.png": "edition-manage-feeds.png", "media/edition-custom-topics.png": "edition-custom-topics.png", "media/edition-reader-open.png": "edition-reader-open.png",
 	}
 	var got, want []string
@@ -105,7 +105,7 @@ func TestBuildSite(t *testing.T) {
 	if html := read(t, filepath.Join(out, "setup/index.html")); !strings.Contains(html, `<h2 id="updated-guide">Updated guide</h2>`) || strings.Contains(html, "<h2 id=\"install\">") {
 		t.Fatalf("stale HTML: %s", html)
 	}
-	if read(t, filepath.Join(out, "setup.md")) != "## Updated guide\n" {
+	if read(t, filepath.Join(out, "docs/setup.md")) != "## Updated guide\n" {
 		t.Fatal("stale Markdown")
 	}
 	if _, err := os.Stat(filepath.Join(out, "assets/css/style.css")); !os.IsNotExist(err) {
@@ -149,7 +149,7 @@ func TestCustomOutput(t *testing.T) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("building site: %s: %v", output, err)
 	}
-	if read(t, filepath.Join(out, "setup.md")) != guide {
+	if read(t, filepath.Join(out, "docs/setup.md")) != guide {
 		t.Fatal("missing guide from custom output")
 	}
 	put(t, filepath.Join(out, "keep"), "keep")

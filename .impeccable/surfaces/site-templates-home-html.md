@@ -13,15 +13,15 @@ Build a standalone static site for the person deciding whether to install Editio
 
 **Thesis.** An illustrated cover followed by a working reader’s guide. A reader understands the difference before seeing a terminal command.
 
-**Own-world.** Cobalt printing ink, an editorial serif, broad open margins, and a camera illustration with two source slips. White reading sheets, graphite text and unobtrusive controls borrow from the app itself.
+**Own-world.** Cobalt printing ink, an editorial serif, broad open margins, and a duotone camera photograph with two source slips. White reading sheets, graphite text and unobtrusive controls borrow from the app itself.
 
 **Story.** Open the captured story, inspect an original, discover topic streams, then follow the human or agent installation path. Every screenshot opens at its original resolution.
 
-**First viewport.** A small Edition masthead; a large left-aligned “Two sources. One story.” with a plain description and an install link; alongside it a cobalt Leica story plate. On phones, the text and action come first and the illustration follows intact.
+**First viewport.** A small Edition masthead; a large left-aligned “Two sources. One story.” with a plain description and an install link; alongside it a cobalt Leica story plate. On phones, the text and action come first and the plate follows intact.
 
 **Form.** A camera-story cover that opens into a reading demonstration, first grounded candidate. `seed:c299fd0c942bf570`. Installation-first would bury the reason to try it; replacing the app homepage would displace people already using Edition.
 
-**Finish.** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
+**Finish.** Inspect both viewport captures and record the visual system in `DESIGN.md`. Ship credits with every image: keep the original product screenshots byte-for-byte and include their source in the asset notes.
 
 ## Deliverables and boundaries
 

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-30T03:08:50Z",
+  "title": "Design System: Edition marketing site",
+  "extensions": {
+    "breakpoints": [
+      {"name": "two-column cover narrows", "value": "900px"},
+      {"name": "stacked article and compact guide", "value": "720px"},
+      {"name": "two-column gallery controls", "value": "460px"},
+      {"name": "short navigation labels", "value": "374px"}
+    ],
+    "shadows": [{"name": "reading sheet", "value": "0 .75rem 1.7rem -.7rem rgba(29, 50, 87, .25)", "purpose": "Separate an unmodified product screenshot from blue paper."}]
+  },
+  "components": [{
+    "name": "Install link", "kind": "button", "refersTo": "install-link",
+    "description": "The cover links to the human tutorial before offering the agent runbook.",
+    "html": "<a class=\"ds-install\" href=\"setup/\">Install Edition <span aria-hidden=\"true\">→</span></a>",
+    "css": ".ds-install{display:inline-flex;align-items:center;gap:1rem;min-height:46px;padding:.74rem 1.05rem;border-radius:.3rem;background:var(--blue,#2545b9);color:white;font:630 .96rem/1.55 system-ui,sans-serif;text-decoration:none}.ds-install:hover{background:var(--blue-dark,#193399)}.ds-install:focus-visible{outline:3px solid #b74416;outline-offset:4px}"
+  }],
+  "narrative": {"northStar": "The Sunday camera page", "keyCharacteristics": ["One photographed object", "Two named sources", "Unmodified reader screenshots"]}
+}

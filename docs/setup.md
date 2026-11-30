@@ -2,19 +2,19 @@
 
 Install Edition on the computer where you'll read it. You'll need Git, Docker with the Compose plugin, and an internet connection. Docker builds the reader and runs its SQLite database; you don't need Go, Node.js, a database server, or an AI account.
 
-Prefer to hand this to an agent? Give it the [installation runbook](https://raw.githubusercontent.com/obra/edition/main/llms.txt). The [Edition source](https://github.com/obra/edition) includes the Compose file and configuration reference.
+Prefer to hand this to an agent? Give it the [installation runbook](../llms.txt). The [Edition source](https://github.com/obra/edition) includes the Compose file and configuration reference.
 
 ## Get a fresh copy
 
-Start Docker, open a terminal, and run:
+Start Docker and choose a new directory with an unused Compose project name (`edition-local` below). If you already run Edition, leave its checkout, `.env`, port, and volume alone. In a terminal, run:
 
 ```sh
-docker compose version
-git clone https://github.com/obra/edition.git edition-local
-cd edition-local
+docker compose version &&
+  git clone https://github.com/obra/edition.git edition-local &&
+  cd edition-local
 ```
 
-Use a new directory and an unused Compose project name (`edition-local` by default here). If you already run Edition, leave its checkout, `.env`, port, and volume alone. Run the remaining commands from the new directory.
+Continue only after the clone succeeds. Run the remaining commands from that new directory.
 
 ## Keep the reader on this computer
 

@@ -115,7 +115,7 @@ func build(root, out string) error {
 			return err
 		}
 	}
-	if err := write("setup.md", guide); err != nil {
+	if err := write("docs/setup.md", guide); err != nil {
 		return err
 	}
 	if err := copyFile(filepath.Join(root, "llms.txt"), "llms.txt"); err != nil {

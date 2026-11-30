@@ -1,7 +1,9 @@
 # Edition: install a local RSS reader for one person
 
-Source: https://github.com/obra/edition
-Human tutorial: https://github.com/obra/edition/blob/main/docs/setup.md
+> Set up a private feed reader, check that it can read the human’s chosen feed, and hand it back with its data intact.
+
+- [Human setup tutorial](docs/setup.md): follow these steps to read the first article.
+- [Edition source](https://github.com/obra/edition): the reader, Compose file, and configuration reference.
 
 ## Agree on scope
 
@@ -23,9 +25,10 @@ docker volume ls -q --filter "name=^${project}_edition_data$"
 If either lists anything, stop. Check the host's listening ports as well. Leave any existing listener or directory alone. From the approved parent directory, run each step only after the preceding one succeeds:
 
 ```sh
-test ! -e "$project" && git clone https://github.com/obra/edition.git "$project"
-cd "$project"
-(umask 077; test ! -e .env && cp .env.example .env)
+test ! -e "$project" &&
+  git clone https://github.com/obra/edition.git "$project" &&
+  cd "$project" &&
+  (umask 077; test ! -e .env && cp .env.example .env)
 ```
 
 Keep the default database path, `/data/edition.db`, on the project-scoped `edition_data` volume. Leave the API key blank. If `port` differs from 8080, set `EDITION_PORT` to that number in the new `.env`.
@@ -40,9 +43,9 @@ Check the effective configuration without emitting secrets. Require `true` befor
 docker compose -p "$project" config --format json | jq -e --arg port "$port" '
   .services.edition as $s | ($s.ports | length) == 1 and
   ($s.ports[0] | .host_ip == "127.0.0.1" and .published == $port and .target == 8080) and
-  $s.environment.LUNAROUTE_API_KEY == "" and $s.environment.EDITION_DB_PATH == "/data/edition.db"'
-docker compose -p "$project" up -d --build
-docker compose -p "$project" port edition 8080
+  $s.environment.LUNAROUTE_API_KEY == "" and $s.environment.EDITION_DB_PATH == "/data/edition.db"' &&
+  docker compose -p "$project" up -d --build &&
+  docker compose -p "$project" port edition 8080
 ```
 
 Require exactly `127.0.0.1:<chosen port>`. On mismatch, stop this project and correct the mapping. Do not probe an existing service if startup fails.
