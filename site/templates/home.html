@@ -38,6 +38,7 @@
         <input class="visually-hidden" type="radio" id="view-source" name="view" aria-controls="shot-source"><label for="view-source">Open a source</label>
         <input class="visually-hidden" type="radio" id="view-topics" name="view" aria-controls="shot-topics"><label for="view-topics">Custom topics</label>
         <input class="visually-hidden" type="radio" id="view-feeds" name="view" aria-controls="shot-feeds"><label for="view-feeds">Feed library</label>
+        <input class="visually-hidden" type="radio" id="view-saved" name="view" aria-controls="shot-saved"><label for="view-saved">Read it later</label>
       </div>
       <figure class="shot" id="shot-story">
         <a class="screen" href="media/edition-desktop.png" aria-label="Open the full-size story briefing screenshot"><img src="media/edition-desktop.png" alt="Leica firmware briefing with inline citations and the two source reports expanded below" width="1440" height="810" loading="lazy"></a>
@@ -53,7 +54,11 @@
       </figure>
       <figure class="shot" id="shot-feeds">
         <a class="screen" href="media/edition-manage-feeds.png" aria-label="Open the full-size feed library screenshot"><img src="media/edition-manage-feeds.png" alt="Manage feeds directory with categories, feed addresses, and an Issues view for failing subscriptions" width="1440" height="810" loading="lazy"></a>
-        <figcaption><p><strong>Bring the publications you already read.</strong> Add a feed, import an OPML file, or bring over a FreshRSS collection. Organize subscriptions by category.</p><a href="media/edition-manage-feeds.png">Full size {{template "external"}}</a></figcaption>
+        <figcaption><p><strong>Bring the publications you already read.</strong> Add feeds or import OPML here, then organize subscriptions by category. Coming from FreshRSS? The import command can bring your reading history too.</p><a href="media/edition-manage-feeds.png">Full size {{template "external"}}</a></figcaption>
+      </figure>
+      <figure class="shot" id="shot-saved">
+        <a class="screen" href="media/edition-saved.png" aria-label="Open the full-size Saved queue screenshot"><img src="media/edition-saved.png" alt="Edition’s Saved queue shows a URL field, a note button, and three Go Blog articles, with Go Turns 17 at the top" width="1440" height="810" loading="lazy"></a>
+        <figcaption><p><strong>Keep the link, close the tab.</strong> Paste a public article URL into Saved, add a note if you like, and read it later without subscribing. Your latest save comes first.</p><a href="media/edition-saved.png">Full size {{template "external"}}</a></figcaption>
       </figure>
     </fieldset>
   </div>
@@ -66,9 +71,11 @@
       <dt>Catch up at a glance</dt>
       <dd>Open the Front Page for an edition of your feeds. Follow a topic into the stories behind it, or go straight to All Unread.</dd>
       <dt>Give a story more or less attention</dt>
-      <dd>Use <kbd>+</kbd> to boost what interests you and <kbd>−</kbd> to dim what doesn’t. Switch to chronological order to see everything in sequence.</dd>
+      <dd>Use <kbd>+</kbd> to boost what interests you and <kbd>−</kbd> to dim what doesn’t. Switch to chronological order to read the same stream by date.</dd>
       <dt>Read with keys or a thumb</dt>
       <dd>Page through stories with <kbd>j</kbd> and <kbd>k</kbd> on a keyboard. On a phone, swipe to triage and tap a source to read it.</dd>
+      <dt>Save the piece a friend sent</dt>
+      <dd>Settings → Capture has a browser bookmarklet and instructions for an Apple Shortcut. Links you send land in Saved beside your bookmarked feed articles.</dd>
     </dl>
   </div>
   <figure class="pocket">

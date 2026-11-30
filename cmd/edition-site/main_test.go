@@ -34,7 +34,7 @@ func fixture(t *testing.T) (root, out string) {
 	} {
 		put(t, filepath.Join(root, name), value)
 	}
-	for _, name := range []string{"edition-desktop.png", "edition-mobile.png", "edition-manage-feeds.png", "edition-custom-topics.png", "edition-reader-open.png"} {
+	for _, name := range []string{"edition-desktop.png", "edition-mobile.png", "edition-manage-feeds.png", "edition-custom-topics.png", "edition-reader-open.png", "edition-saved.png"} {
 		put(t, filepath.Join(root, "docs/media", name), name)
 	}
 	return root, filepath.Join(root, "site/dist")
@@ -57,6 +57,7 @@ func TestBuildSite(t *testing.T) {
 	wantFiles := map[string]string{
 		"index.html": "", "setup/index.html": "", "docs/setup.md": guide, "llms.txt": "Agent instructions\r\n", "assets/css/style.css": "body {}",
 		"media/edition-desktop.png": "edition-desktop.png", "media/edition-mobile.png": "edition-mobile.png", "media/edition-manage-feeds.png": "edition-manage-feeds.png", "media/edition-custom-topics.png": "edition-custom-topics.png", "media/edition-reader-open.png": "edition-reader-open.png",
+		"media/edition-saved.png": "edition-saved.png",
 	}
 	var got, want []string
 	for name, value := range wantFiles {

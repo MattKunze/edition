@@ -121,7 +121,7 @@ func build(root, out string) error {
 	if err := copyFile(filepath.Join(root, "llms.txt"), "llms.txt"); err != nil {
 		return err
 	}
-	for _, name := range []string{"edition-desktop.png", "edition-mobile.png", "edition-manage-feeds.png", "edition-custom-topics.png", "edition-reader-open.png"} {
+	for _, name := range []string{"edition-desktop.png", "edition-mobile.png", "edition-manage-feeds.png", "edition-custom-topics.png", "edition-reader-open.png", "edition-saved.png"} {
 		if err := copyFile(filepath.Join(root, "docs/media", name), filepath.Join("media", name)); err != nil {
 			return err
 		}

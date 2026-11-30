@@ -6,7 +6,7 @@ Prefer to hand this to an agent? Give it the [installation runbook](../llms.txt)
 
 ## Get a fresh copy
 
-Start Docker and choose a new directory with an unused Compose project name (`edition-local` below). If you already run Edition, leave its checkout, `.env`, port, and volume alone. In a terminal, run:
+Start Docker on this computer and use its local Docker context. Choose a new directory with an unused Compose project name (`edition-local` below). Use a shell without `COMPOSE_*`, `EDITION_*`, or `LUNAROUTE_*` overrides from another project. If you already run Edition, leave its checkout, `.env`, port, and volume alone. In a terminal, run:
 
 ```sh
 docker compose version &&
@@ -34,7 +34,9 @@ Create a private configuration file only if one doesn't exist:
 (umask 077; test -e .env || cp .env.example .env)
 ```
 
-For feed reading, leave `LUNAROUTE_API_KEY` empty in `.env` and unset in your shell. Edition fetches feeds and articles from their publishers. Generated briefings and AI topic features need a key: enabling them sends article data to the configured LunaRoute endpoint and may incur charges. If you opt in later, enter the key privately in `.env` and run `docker compose up -d` to apply it. Never share or commit `.env`.
+Reading feeds and saving links need no key. Leave `LUNAROUTE_API_KEY` empty in `.env` and unset in your shell. Edition fetches articles from their publishers.
+
+If you want generated briefings and topics for your feeds, enter a LunaRoute key privately in `.env`. With AI enabled, Edition can also send text from manually saved pages to the configured endpoint for embeddings. Charges may apply. If you add a key after installation, run `docker compose up -d` to apply it. Never share or commit `.env`.
 
 ## Start Edition and check the database
 
@@ -49,7 +51,11 @@ Expect `127.0.0.1:8080` (or your chosen port). If it shows another address, run 
 
 Open `http://127.0.0.1:8080`. In the sidebar (open **Library** on a phone), choose **Manage feeds**, then **Add feed**. Paste an RSS or Atom address, for example `https://go.dev/blog/feed.atom`, into **Feed or site URL**. Choose **Find feeds**, then **Subscribe to The Go Blog** (or your chosen feed).
 
-After **Subscribed!**, close the feed manager. Allow the first poll to finish, then open **All Unread**. Choose **Full article →** or **Read full post →** beneath a post; in compact view, select its headline. If the list stays empty, check `/api/health`: `feed_count` confirms the subscription; `article_count` rises when Edition imports posts.
+After **Subscribed!**, close the feed manager. Allow the first poll to finish, then open **All Unread** (**Unread** on a phone). Choose **Full article →** or **Read full post →** beneath a post; in compact view, select its headline. If the list stays empty, check `/api/health`: `feed_count` confirms the subscription; `article_count` rises when Edition imports posts.
+
+## Save a link for later
+
+Open **Saved**, paste a public article URL into **Paste a URL to read later...**, and choose **Save**. Use **+ Note** first if you want to remember why you kept it. New saves appear at the top. The **Unread** filter shows what you still want to read. Unsaving a manually captured page deletes its local copy; unsaving a feed article leaves it in its feed.
 
 ## Stop and return to your feeds
 

@@ -92,7 +92,7 @@ func TestPublishedReadingAndInstallPaths(t *testing.T) {
 			want := []string{"/edition/llms.txt"}
 			if page == "/edition/" {
 				want = append(want, "/edition/setup/")
-				for _, name := range []string{"desktop", "reader-open", "custom-topics", "manage-feeds", "mobile"} {
+				for _, name := range []string{"desktop", "reader-open", "custom-topics", "manage-feeds", "saved", "mobile"} {
 					want = append(want, "/edition/media/edition-"+name+".png")
 				}
 			} else {
