@@ -1,0 +1,23 @@
+{{define "content"}}
+<div class="guide wrap">
+  <article class="guide-prose" aria-label="Installation tutorial">
+    <details class="step-menu"><summary>In this guide</summary>{{template "steps" .}}</details>
+    {{.Guide}}
+  </article>
+  <aside class="guide-rail" id="contents">
+    <div class="rail-inner">
+      <nav aria-labelledby="contents-title">
+        <h2 id="contents-title">In this guide</h2>
+        {{template "steps" .}}
+      </nav>
+      <div class="guide-files">
+        <h2>Take it with you</h2>
+        <a href="../llms.txt">Agent instructions {{template "forward"}}</a>
+        <a href="../docs/setup.md">Markdown tutorial {{template "forward"}}</a>
+      </div>
+    </div>
+  </aside>
+</div>
+{{end}}
+
+{{define "steps"}}<ol>{{range .Sections}}<li><a href="#{{.ID}}">{{.Text}}</a></li>{{end}}</ol>{{end}}

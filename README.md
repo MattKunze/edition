@@ -4,6 +4,8 @@ Edition is a fast, self-hosted, single-user RSS and Atom feed reader designed as
 
 Built as a single static Go binary with an embedded React and TypeScript web app, backed by pure-Go SQLite in WAL mode, FTS5 full-text search, and an in-process vector index.
 
+[Set up Edition and read your first feed](docs/setup.md) · [Install with an agent](llms.txt)
+
 ![Edition desktop reading stream](docs/media/edition-desktop.png)
 
 > **Promo video:** Watch [`docs/media/edition-promo.mp4`](docs/media/edition-promo.mp4) (script in [`docs/promo/script.md`](docs/promo/script.md)).
@@ -64,27 +66,9 @@ flowchart LR
 
 ## Quick start (Docker Compose)
 
-1. Copy the example configuration and set your API key:
+[Follow the setup tutorial](docs/setup.md) to start a local reader, check `/api/health`, and subscribe to your first feed. The stock Compose file listens on every host interface with login off. The tutorial binds it to `127.0.0.1` before first launch and keeps your database in the `edition_data` volume.
 
-   ```bash
-   cp .env.example .env
-   ```
-
-   Edit `.env` and set `LUNAROUTE_API_KEY` (and optionally `EDITION_PASSWORD` or `EDITION_PASSWORD_HASH` if exposing Edition outside a private Tailscale network). Leave password variables blank to run without login on a private network.
-
-2. Build and start Edition:
-
-   ```bash
-   docker compose up -d --build
-   ```
-
-   The database persists in the `edition_data` Docker volume at `/data/edition.db`.
-
-3. Open `http://localhost:8080` (or `http://<your-host>:8080` over Tailscale). Check server health at:
-
-   ```bash
-   curl -s http://localhost:8080/api/health
-   ```
+An agent can follow [`llms.txt`](llms.txt) on your behalf. Feed reading works without a LunaRoute key. Add one if you want generated briefings and topic classification.
 
 ## Configuration
 
@@ -176,6 +160,16 @@ npm --prefix web run build
 make build
 ```
 
+### Marketing site
+
+From the repository root, run `make site`. Serve the resulting `site/dist/` directory from a static host, at its root or under a project path. To preview it on your own computer:
+
+```bash
+python3 -m http.server 8417 --bind 127.0.0.1 --directory site/dist
+```
+
+Open `http://127.0.0.1:8417/`. The site builds `/setup/` from [`docs/setup.md`](docs/setup.md) and copies [`llms.txt`](llms.txt) to the site root. It does not replace the reader or require a running Edition instance.
+
 ## License
 
-MIT
+MIT. The marketing site's [asset credits](site/static/CREDITS.md) list the licenses for the cover photograph and typeface.

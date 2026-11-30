@@ -1,0 +1,89 @@
+{{define "content"}}
+<section class="cover wrap" aria-labelledby="cover-title">
+  <div class="cover-copy">
+    <h1 id="cover-title"><span>Two sources.</span> <span>One story.</span></h1>
+    <p>Edition turns your RSS feeds into a personal front page. Read one briefing, then open the reporting behind it.</p>
+    <div class="actions">
+      <a class="button" href="setup/">Install Edition {{template "forward"}}</a>
+      <a class="text-link" href="llms.txt">Install with an agent</a>
+    </div>
+    <p class="cover-note">An open-source feed reader you host yourself.</p>
+  </div>
+  <figure class="cover-art">
+    <div class="plate">
+      <div class="plate-legend"><span>Photography</span><span>Leica Q3</span></div>
+      <svg class="plate-lines" viewBox="0 0 540 415" preserveAspectRatio="xMidYMid slice" aria-hidden="true" fill="none">
+        <g stroke="currentColor" stroke-width=".9"><circle cx="292" cy="175" r="154"/><circle cx="292" cy="175" r="166"/><path d="M-15 166h131m348 0h100M292-3v25m0 317v41"/><path d="M30 65V53h12m457 0h12v12M30 350v12h12m457 0h12v-12"/></g>
+      </svg>
+      <img class="plate-camera" src="assets/leica-q3.webp" width="820" height="652" alt="A Leica Q3 camera, printed in two shades of blue">
+      <div class="clippings" aria-label="Sources for this story">
+        <p class="slip slip-first"><span>Source 1</span>L mount system camera rumors and news</p>
+        <p class="slip slip-second"><span>Source 2</span>Leica Rumors</p>
+      </div>
+    </div>
+    <figcaption>From the feeds: two reports on Leica’s firmware 5.0 release.</figcaption>
+  </figure>
+</section>
+
+<section class="tour" id="reader" aria-labelledby="tour-title">
+  <div class="wrap">
+    <div class="tour-heading">
+      <h2 id="tour-title">From the briefing<br>to the byline.</h2>
+      <p>Start with a cited summary of the event. Open a report for the details, or follow a topic to see what else your feeds have to say.</p>
+    </div>
+    <fieldset class="gallery">
+      <legend class="visually-hidden">Choose a view of the reader</legend>
+      <div class="view-switch">
+        <input class="visually-hidden" type="radio" id="view-story" name="view" aria-controls="shot-story" checked><label for="view-story">Story briefing</label>
+        <input class="visually-hidden" type="radio" id="view-source" name="view" aria-controls="shot-source"><label for="view-source">Open a source</label>
+        <input class="visually-hidden" type="radio" id="view-topics" name="view" aria-controls="shot-topics"><label for="view-topics">Custom topics</label>
+        <input class="visually-hidden" type="radio" id="view-feeds" name="view" aria-controls="shot-feeds"><label for="view-feeds">Feed library</label>
+      </div>
+      <figure class="shot" id="shot-story">
+        <a class="screen" href="media/edition-desktop.png" aria-label="Open the full-size story briefing screenshot"><img src="media/edition-desktop.png" alt="Leica firmware briefing with inline citations and the two source reports expanded below" width="1440" height="810" loading="lazy"></a>
+        <figcaption><p><strong>One event, two bylines.</strong> Edition groups the Leica reports together. The source list shows who published each account.</p><a href="media/edition-desktop.png">Full size {{template "external"}}</a></figcaption>
+      </figure>
+      <figure class="shot" id="shot-source">
+        <a class="screen" href="media/edition-reader-open.png" aria-label="Open the full-size inline reading screenshot"><img src="media/edition-reader-open.png" alt="One source opened directly under the briefing, with extracted article text and a link to the original" width="1440" height="810" loading="lazy"></a>
+        <figcaption><p><strong>Stay with the story.</strong> Expand a source to read it inline. Switch to the original feed text or visit the publisher when you want to.</p><a href="media/edition-reader-open.png">Full size {{template "external"}}</a></figcaption>
+      </figure>
+      <figure class="shot" id="shot-topics">
+        <a class="screen" href="media/edition-custom-topics.png" aria-label="Open the full-size custom topic screenshot"><img src="media/edition-custom-topics.png" alt="A custom topic named Split Keyboards &amp; Firmware with a prompt describing QMK, ZMK and ergonomic keyboards" width="1440" height="810" loading="lazy"></a>
+        <figcaption><p><strong>Follow an interest in your own words.</strong> Name a topic and describe what belongs. Edition checks the last 14 days and sorts new articles as they arrive.</p><a href="media/edition-custom-topics.png">Full size {{template "external"}}</a></figcaption>
+      </figure>
+      <figure class="shot" id="shot-feeds">
+        <a class="screen" href="media/edition-manage-feeds.png" aria-label="Open the full-size feed library screenshot"><img src="media/edition-manage-feeds.png" alt="Manage feeds directory with categories, feed addresses, and an Issues view for failing subscriptions" width="1440" height="810" loading="lazy"></a>
+        <figcaption><p><strong>Bring the publications you already read.</strong> Add a feed, import an OPML file, or bring over a FreshRSS collection. Organize subscriptions by category.</p><a href="media/edition-manage-feeds.png">Full size {{template "external"}}</a></figcaption>
+      </figure>
+    </fieldset>
+  </div>
+</section>
+
+<section class="reading wrap" aria-labelledby="reading-title">
+  <div class="reading-copy">
+    <h2 id="reading-title">Keep your place.<br>Choose your pace.</h2>
+    <dl class="reading-notes">
+      <dt>Catch up at a glance</dt>
+      <dd>Open the Front Page for an edition of your feeds. Follow a topic into the stories behind it, or go straight to All Unread.</dd>
+      <dt>Give a story more or less attention</dt>
+      <dd>Use <kbd>+</kbd> to boost what interests you and <kbd>−</kbd> to dim what doesn’t. Switch to chronological order to see everything in sequence.</dd>
+      <dt>Read with keys or a thumb</dt>
+      <dd>Page through stories with <kbd>j</kbd> and <kbd>k</kbd> on a keyboard. On a phone, swipe to triage and tap a source to read it.</dd>
+    </dl>
+  </div>
+  <figure class="pocket">
+    <a href="media/edition-mobile.png" aria-label="Open the full-size mobile reader screenshot"><img src="media/edition-mobile.png" width="390" height="844" alt="The same two-source Leica briefing in Edition’s phone layout" loading="lazy"></a>
+    <figcaption>Same story, pocket edition. <a href="media/edition-mobile.png">Full size {{template "external"}}</a></figcaption>
+  </figure>
+</section>
+
+<section class="install" aria-labelledby="install-title">
+  <div class="wrap install-inner">
+    <h2 id="install-title">Read your<br>first edition.</h2>
+    <div>
+      <p>Bring a feed and a machine with Docker. Edition keeps your reading history in SQLite. Add a LunaRoute key if you want generated briefings and topics.</p>
+      <div class="actions"><a class="button" href="setup/">Read the setup guide {{template "forward"}}</a><a class="text-link" href="llms.txt">Instructions for agents</a></div>
+    </div>
+  </div>
+</section>
+{{end}}

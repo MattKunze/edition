@@ -1,0 +1,5 @@
+# Edition site credits
+
+- **Cover photograph:** [*Leica Q3 with Summilix* by Burkhard Mücke](https://commons.wikimedia.org/wiki/File:Leica_Q3_with_Summilix.jpg), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The Edition cover crops the photograph, removes its background with `site/art/q3-contour.svg`, and reproduces it in blue. The resulting file is `leica-q3.webp`.
+- **Reader screens:** The [five product captures in Edition’s repository](https://github.com/obra/edition/tree/main/docs/media) show the real reader. The build copies `edition-desktop.png`, `edition-reader-open.png`, `edition-custom-topics.png`, `edition-manage-feeds.png`, and `edition-mobile.png` unchanged. Every preview links to the full capture.
+- **Type:** [Newsreader](https://github.com/productiontype/Newsreader), © 2020 The Newsreader Project Authors, [SIL Open Font License 1.1](fonts/OFL.txt). The self-hosted Latin variable font is `newsreader-latin-standard-normal.woff2` from [`@fontsource-variable/newsreader` 5.3.0](https://www.npmjs.com/package/@fontsource-variable/newsreader/v/5.3.0).
