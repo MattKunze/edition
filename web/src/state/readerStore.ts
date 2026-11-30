@@ -10,14 +10,17 @@ import type {
   LatestEditionResponse,
   PreviousCoverage,
   ReadStateResult,
+  SaveUrlInput,
+  SaveUrlResult,
   SidebarData,
   StreamFilter,
   StreamItem,
   StreamScope,
   StreamSort,
   SyncMeta,
+  UpdateSavedInput,
 } from '../api/types'
-import { queryLocalStream } from '../lib/localStream'
+import { articleToStreamItem, queryLocalStream } from '../lib/localStream'
 import {
   defaultOfflineStore,
   streamCacheKey,
@@ -91,6 +94,10 @@ export interface ReaderStore {
     opts?: { item?: StreamItem; isRead?: boolean },
   ) => Promise<void>
   toggleSave: (articleId: number, isSaved?: boolean) => Promise<void>
+  saveUrl: (input: SaveUrlInput) => Promise<SaveUrlResult>
+  updateSavedMeta: (articleId: number, patch: UpdateSavedInput) => Promise<Article>
+  refetchSaved: (articleId: number) => Promise<Article>
+  deleteSaved: (articleId: number) => Promise<void>
   setFeedback: (
     targetType: 'article' | 'cluster' | 'topic',
     targetId: number,
@@ -141,7 +148,7 @@ function describeError(error: unknown, action: string): string {
 const EDITION_POLL_INTERVAL_MS = 4000
 
 function defaultFilterForScope(scope: StreamScope): StreamFilter {
-  return scope === 'all' || scope === 'topic' ? 'unread' : 'all'
+  return scope === 'feed' || scope === 'frontpage' ? 'all' : 'unread'
 }
 
 export function coverageCacheKey(kind: CoverageKind, id: number): string {
@@ -220,6 +227,21 @@ function withArticleSaved(
   return { ...item, articles }
 }
 
+function adjustSavedCounts(
+  sidebar: SidebarData | null,
+  countDelta: number,
+  totalDelta: number,
+): SidebarData | null {
+  if (!sidebar) return sidebar
+  return {
+    ...sidebar,
+    saved_count: clampZero(sidebar.saved_count + countDelta),
+    ...(sidebar.saved_total === undefined ? {} : {
+      saved_total: clampZero(sidebar.saved_total + totalDelta),
+    }),
+  }
+}
+
 function withFeedback<
   T extends { is_dimmed: boolean; feedback_value: -1 | 0 | 1 },
 >(target: T, value: -1 | 0 | 1, isDimmed: boolean): T {
@@ -236,6 +258,11 @@ function adjustSidebarReadCounts(
     return sidebar
   }
   const delta = isRead ? -1 : 1
+  const manual = item.feed_kind === 'manual'
+  const savedCount = item.kind === 'cluster'
+    ? item.articles.filter((article) => article.is_saved).length
+    : item.is_saved ? 1 : 0
+  const savedDelta = savedCount * delta
   const topicIds = new Set(item.topics.map((topic) => topic.id))
   const feedDeltas = new Map<number, number>()
   if (feedIdOverride !== undefined) {
@@ -249,13 +276,14 @@ function adjustSidebarReadCounts(
   }
   return {
     ...sidebar,
-    all_unread: clampZero(sidebar.all_unread + delta),
-    topics: sidebar.topics.map((topic) =>
+    all_unread: manual ? sidebar.all_unread : clampZero(sidebar.all_unread + delta),
+    saved_count: clampZero(sidebar.saved_count + savedDelta),
+    topics: manual ? sidebar.topics : sidebar.topics.map((topic) =>
       topicIds.has(topic.id)
         ? { ...topic, unread_count: clampZero(topic.unread_count + delta) }
         : topic,
     ),
-    feeds: sidebar.feeds.map((feed) => {
+    feeds: manual ? sidebar.feeds : sidebar.feeds.map((feed) => {
       const feedDelta = feedDeltas.get(feed.id)
       return feedDelta === undefined
         ? feed
@@ -1019,6 +1047,11 @@ export function useReaderStore(
       setScopeState(nextScope)
       setScopeIdState(nextScopeId)
       setFilterState(defaultFilterForScope(nextScope))
+      const leavingSaved = streamQueryRef.current.scope === 'saved' &&
+        (nextScope === 'all' || nextScope === 'topic')
+      setSortState((prev) =>
+        nextScope === 'saved' ? 'chrono' : leavingSaved ? 'ranked' : prev,
+      )
     },
     [],
   )
@@ -1548,14 +1581,17 @@ export function useReaderStore(
           const clusterRead =
             updatedMembers.length > 0 &&
             updatedMembers.every((article) => article.is_read)
-          return clusterRead === clusterItem.is_read
-            ? prev
-            : adjustSidebarReadCounts(
-                prev,
-                clusterItem,
-                clusterRead,
-                memberArticle?.feed_id,
-              )
+          if (clusterRead !== clusterItem.is_read) {
+            return adjustSidebarReadCounts(
+              prev,
+              clusterItem,
+              clusterRead,
+              memberArticle?.feed_id,
+            )
+          }
+          return memberArticle?.is_saved
+            ? adjustSavedCounts(prev, nextRead ? -1 : 1, 0)
+            : prev
         })
       }
       if (isBrowserOffline()) {
@@ -1656,16 +1692,27 @@ export function useReaderStore(
       const current =
         cached?.is_saved ?? directItem?.is_saved ?? clusterMember?.is_saved
       const nextSaved = isSaved ?? !(current ?? false)
+      const articleIsRead =
+        cached?.is_read ?? directItem?.is_read ?? clusterMember?.is_read ?? false
+      const feedKind = cached?.feed_kind ?? directItem?.feed_kind
+      const removingManual = feedKind === 'manual' && !nextSaved
       setError(null)
       setArticles((prev) => applyArticlesSaved(prev, [articleId], nextSaved))
-      setItems((prev) =>
-        prev.map((item) => withArticleSaved(item, articleId, nextSaved)),
-      )
+      setItems((prev) => prev
+        .map((item) => withArticleSaved(item, articleId, nextSaved))
+        .filter((item) =>
+          !(removingManual && item.kind === 'article' && item.id === articleId)))
+      if (removingManual) {
+        setArticles((prev) => {
+          const next = { ...prev }
+          delete next[articleId]
+          return next
+        })
+      }
       if (current !== undefined && current !== nextSaved) {
-        const delta = nextSaved ? 1 : -1
+        const totalDelta = nextSaved ? 1 : -1
         setSidebar((prev) =>
-          prev ? { ...prev, saved_count: clampZero(prev.saved_count + delta) } : prev,
-        )
+          adjustSavedCounts(prev, articleIsRead ? 0 : totalDelta, totalDelta))
       }
       if (isBrowserOffline()) {
         setIsOffline(true)
@@ -1693,6 +1740,83 @@ export function useReaderStore(
       }
     },
     [captureSnapshot, queueOfflineMutation, restoreSnapshot],
+  )
+
+  const saveUrl = useCallback(
+    async (input: SaveUrlInput): Promise<SaveUrlResult> => {
+      const result = await apiClient.saveUrl(input)
+      const article = result.article
+      const prior = articlesRef.current[article.id]
+      const wasUnread = Boolean(prior?.is_saved && !prior.is_read)
+      const isUnread = Boolean(article.is_saved && !article.is_read)
+      const countDelta = prior ? Number(isUnread) - Number(wasUnread)
+        : result.created && isUnread ? 1 : 0
+      const totalDelta = prior ? Number(article.is_saved) - Number(prior.is_saved)
+        : result.created ? 1 : 0
+      const item = articleToStreamItem(article, Date.now())
+      setArticles((prev) => ({ ...prev, [article.id]: article }))
+      setItems((prev) => scope === 'saved'
+        ? [item, ...prev.filter((e) => !(e.kind === 'article' && e.id === article.id))]
+        : prev.map((e) => (e.kind === 'article' && e.id === article.id ? item : e)))
+      setSidebar((prev) => adjustSavedCounts(prev, countDelta, totalDelta))
+      return result
+    },
+    [scope],
+  )
+  const updateSavedMeta = useCallback(
+    async (articleId: number, patch: UpdateSavedInput): Promise<Article> => {
+      const article = await apiClient.updateSaved(articleId, patch)
+      setArticles((prev) => ({ ...prev, [article.id]: article }))
+      setItems((prev) => prev.map((item) => item.kind === 'article' && item.id === article.id
+        ? { ...item, headline: article.title, note: article.note }
+        : item))
+      return article
+    },
+    [],
+  )
+  const refetchSaved = useCallback(
+    async (articleId: number): Promise<Article> => {
+      const article = await apiClient.refetchSaved(articleId)
+      setArticles((prev) => ({ ...prev, [article.id]: article }))
+      setItems((prev) =>
+        prev.map((item) =>
+          item.kind === 'article' && item.id === article.id
+            ? {
+                ...item,
+                headline: article.title,
+                snippet: article.snippet,
+                image_url: article.image_url,
+                extraction_status: article.extraction_status,
+                feed_title: article.feed_title,
+              }
+            : item,
+        ),
+      )
+      return article
+    },
+    [],
+  )
+  const deleteSaved = useCallback(
+    async (articleId: number): Promise<void> => {
+      const cached = articlesRef.current[articleId]
+      const direct = itemsRef.current.find((i) => i.kind === 'article' && i.id === articleId)
+      const wasUnread = cached ? cached.is_saved && !cached.is_read
+        : Boolean(direct?.is_saved && !direct.is_read)
+      await apiClient.deleteSaved(articleId)
+      setArticles((prev) => {
+        const article = prev[articleId]
+        if (!article) return prev
+        const next = { ...prev }
+        if (article.feed_kind === 'manual') delete next[articleId]
+        else next[articleId] = { ...article, is_saved: false, saved_at: null }
+        return next
+      })
+      setItems((prev) => prev
+        .filter((item) => !(scope === 'saved' && item.kind === 'article' && item.id === articleId))
+        .map((item) => withArticleSaved(item, articleId, false)))
+      setSidebar((prev) => adjustSavedCounts(prev, wasUnread ? -1 : 0, -1))
+    },
+    [scope],
   )
 
   const restoreMarkSnapshotState = useCallback((snapshot: MarkAllSnapshot) => {
@@ -2112,6 +2236,10 @@ export function useReaderStore(
     toggleArticleRead,
     toggleClusterRead,
     toggleSave,
+    saveUrl,
+    updateSavedMeta,
+    refetchSaved,
+    deleteSaved,
     setFeedback,
     markAllRead,
     markLoadedRead,

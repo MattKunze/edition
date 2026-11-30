@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { apiClient, ApiError } from './client'
-import type { PromptSetting, SidebarFeed, StreamItem } from './types'
+import type {
+  APIToken,
+  Article,
+  PromptSetting,
+  SidebarFeed,
+  StreamItem,
+} from './types'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return {
@@ -58,6 +64,34 @@ const streamItem: StreamItem = {
   article_count: 0,
   topics: [],
   articles: [],
+}
+
+const savedArticle: Article = {
+  id: 42,
+  feed_id: 9,
+  feed_title: 'Saved URLs',
+  feed_kind: 'manual',
+  guid: 'guid-42',
+  url: 'https://example.com/saved',
+  title: 'Saved story',
+  published_at: '2026-11-28T09:00:00Z',
+  fetched_at: '2026-11-28T09:05:00Z',
+  is_read: false,
+  is_saved: true,
+  saved_at: '2026-11-28T10:00:00Z',
+  note: 'Read later',
+  is_dimmed: false,
+  affinity_score: 0,
+  feedback_value: 0,
+  topics: [],
+}
+
+const apiToken: APIToken = {
+  id: 7,
+  name: 'iPhone Shortcut',
+  token_prefix: 'ed_1234567',
+  created_at: '2026-11-28T10:00:00Z',
+  last_used_at: null,
 }
 
 describe('apiClient', () => {
@@ -366,5 +400,111 @@ describe('apiClient', () => {
     expect(String(deleteCall[0])).toBe(encodedPath)
     expect(deleteCall[1]?.method).toBe('DELETE')
     expect(deleteCall[1]?.body).toBeUndefined()
+  })
+
+  it('saves, updates, refetches, and deletes read-it-later items', async () => {
+    const fetchMock = installFetch((url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase()
+      switch (url.pathname) {
+        case '/api/saved':
+          return jsonResponse(
+            { article: savedArticle, created: true, deduplicated: false },
+            201,
+          )
+        case '/api/saved/42':
+          if (method === 'DELETE') {
+            return jsonResponse(null, 204)
+          }
+          return jsonResponse({
+            article: { ...savedArticle, title: 'Renamed', note: 'Updated note' },
+          })
+        case '/api/saved/42/refetch':
+          return jsonResponse({
+            article: { ...savedArticle, extraction_status: 'ok' },
+          })
+        default:
+          return jsonResponse(null, 204)
+      }
+    })
+
+    await expect(
+      apiClient.saveUrl({
+        url: 'https://example.com/saved',
+        title: 'Saved story',
+        note: 'Read later',
+        saved_via: 'web',
+      }),
+    ).resolves.toMatchObject({
+      article: { id: 42 },
+      created: true,
+      deduplicated: false,
+    })
+    await expect(
+      apiClient.updateSaved(42, { title: 'Renamed', note: 'Updated note' }),
+    ).resolves.toMatchObject({ title: 'Renamed', note: 'Updated note' })
+    await expect(apiClient.refetchSaved(42)).resolves.toMatchObject({
+      extraction_status: 'ok',
+    })
+    await expect(apiClient.deleteSaved(42)).resolves.toBeUndefined()
+
+    const calls = fetchMock.mock.calls.map(([input, init]) => ({
+      url: String(input),
+      method: (init?.method ?? 'GET').toUpperCase(),
+      body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+    }))
+    expect(calls).toEqual([
+      {
+        url: '/api/saved',
+        method: 'POST',
+        body: {
+          url: 'https://example.com/saved',
+          title: 'Saved story',
+          note: 'Read later',
+          saved_via: 'web',
+        },
+      },
+      {
+        url: '/api/saved/42',
+        method: 'PATCH',
+        body: { title: 'Renamed', note: 'Updated note' },
+      },
+      { url: '/api/saved/42/refetch', method: 'POST', body: undefined },
+      { url: '/api/saved/42', method: 'DELETE', body: undefined },
+    ])
+  })
+
+  it('lists, creates, and deletes API tokens', async () => {
+    const fetchMock = installFetch((url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/api/settings/tokens' && method === 'GET') {
+        return jsonResponse({ tokens: [apiToken] })
+      }
+      if (url.pathname === '/api/settings/tokens' && method === 'POST') {
+        return jsonResponse({ token: apiToken, plaintext: 'ed_secret' }, 201)
+      }
+      return jsonResponse(null, 204)
+    })
+
+    await expect(apiClient.listTokens()).resolves.toEqual([apiToken])
+    await expect(apiClient.createToken('iPhone Shortcut')).resolves.toEqual({
+      token: apiToken,
+      plaintext: 'ed_secret',
+    })
+    await expect(apiClient.deleteToken(7)).resolves.toBeUndefined()
+
+    const calls = fetchMock.mock.calls.map(([input, init]) => ({
+      url: String(input),
+      method: (init?.method ?? 'GET').toUpperCase(),
+      body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+    }))
+    expect(calls).toEqual([
+      { url: '/api/settings/tokens', method: 'GET', body: undefined },
+      {
+        url: '/api/settings/tokens',
+        method: 'POST',
+        body: { name: 'iPhone Shortcut' },
+      },
+      { url: '/api/settings/tokens/7', method: 'DELETE', body: undefined },
+    ])
   })
 })

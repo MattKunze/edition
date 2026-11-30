@@ -95,6 +95,7 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
   const clusterFeedback = new Map<number, -1 | 0 | 1>()
   const clusterReadOverride = new Map<number, boolean>()
   const topicFeedback = new Map<number, -1 | 0 | 1>()
+  const deletedArticleIDs = new Set<number>()
 
   // Build cluster -> member lookup before replaying cluster_read.
   const clusterMembers = new Map<number, number[]>()
@@ -130,10 +131,15 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
       case 'article_save': {
         const existing = articlesById.get(mutation.articleId)
         if (existing) {
-          articlesById.set(mutation.articleId, {
-            ...existing,
-            is_saved: mutation.isSaved,
-          })
+          if (existing.feed_kind === 'manual' && !mutation.isSaved) {
+            deletedArticleIDs.add(mutation.articleId)
+            articlesById.delete(mutation.articleId)
+          } else {
+            articlesById.set(mutation.articleId, {
+              ...existing,
+              is_saved: mutation.isSaved,
+            })
+          }
         }
         break
       }
@@ -230,10 +236,13 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
     for (const [id, nextArticle] of articlesById) {
       const prevArticle = originalById.get(id)
       if (!prevArticle) continue
-      if (prevArticle.is_saved !== nextArticle.is_saved) {
-        savedDelta += nextArticle.is_saved ? 1 : -1
+      const wasUnreadSaved = prevArticle.is_saved && !prevArticle.is_read
+      const isUnreadSaved = nextArticle.is_saved && !nextArticle.is_read
+      if (wasUnreadSaved !== isUnreadSaved) {
+        savedDelta += isUnreadSaved ? 1 : -1
       }
-      if (prevArticle.is_read !== nextArticle.is_read) {
+      if (nextArticle.feed_kind !== 'manual' &&
+          prevArticle.is_read !== nextArticle.is_read) {
         const d = nextArticle.is_read ? -1 : 1
         feedDeltas.set(
           nextArticle.feed_id,
@@ -245,6 +254,12 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
             topicDeltas.set(badge.id, (topicDeltas.get(badge.id) ?? 0) + d)
           }
         }
+      }
+    }
+    for (const id of deletedArticleIDs) {
+      const prevArticle = originalById.get(id)
+      if (prevArticle?.is_saved && !prevArticle.is_read) {
+        savedDelta -= 1
       }
     }
 
@@ -281,7 +296,7 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
   return { sidebar, articlesById, clusters }
 }
 
-function articleToStreamItem(article: Article, nowMs: number): StreamItem {
+export function articleToStreamItem(article: Article, nowMs: number): StreamItem {
   return {
     kind: 'article',
     id: article.id,
@@ -292,10 +307,14 @@ function articleToStreamItem(article: Article, nowMs: number): StreamItem {
     published_at: article.published_at,
     feed_id: article.feed_id,
     feed_title: article.feed_title,
+    feed_kind: article.feed_kind,
     url: article.url,
     author: article.author,
     is_read: article.is_read,
     is_saved: article.is_saved,
+    saved_at: article.saved_at,
+    note: article.note,
+    extraction_status: article.extraction_status,
     is_dimmed: article.is_dimmed,
     affinity_score: article.affinity_score,
     rank_score: computeRankScore(
@@ -323,7 +342,7 @@ export function queryLocalStream(
 ): { page: StreamPage; sidebar: SidebarData | null; articles: Record<number, Article> } {
   const reconciled = reconcileCorpusWithOutbox(corpus)
   const sort = query.sort ?? 'ranked'
-  const filter = query.scope === 'saved' ? 'all' : (query.filter ?? 'unread')
+  const filter = query.filter ?? 'unread'
   const searchTerms = (query.q ?? '')
     .trim()
     .toLowerCase()
@@ -385,6 +404,7 @@ export function queryLocalStream(
 
     for (const article of reconciled.articlesById.values()) {
       if (clusteredArticleIDs.has(article.id)) continue
+      if (article.feed_kind === 'manual') continue
       if (query.scope === 'topic' && query.id != null) {
         const hasTopic = (article.topics ?? []).some((t) => t.id === query.id)
         if (!hasTopic) continue
@@ -413,6 +433,7 @@ export function queryLocalStream(
   } else if (query.scope === 'saved') {
     for (const article of reconciled.articlesById.values()) {
       if (!article.is_saved) continue
+      if (filter === 'unread' && article.is_read) continue
       if (
         searchTerms.length > 0 &&
         !matchesSearchText(articleSearchText(article), searchTerms)
@@ -428,8 +449,9 @@ export function queryLocalStream(
       if (a.is_dimmed !== b.is_dimmed) return a.is_dimmed ? 1 : -1
       if (a.rank_score !== b.rank_score) return b.rank_score - a.rank_score
     }
-    const aTime = Date.parse(a.published_at) || 0
-    const bTime = Date.parse(b.published_at) || 0
+    const saved = query.scope === 'saved'
+    const aTime = Date.parse(saved ? (a.saved_at ?? a.published_at) : a.published_at) || 0
+    const bTime = Date.parse(saved ? (b.saved_at ?? b.published_at) : b.published_at) || 0
     if (aTime !== bTime) return bTime - aTime
     return b.id - a.id
   })

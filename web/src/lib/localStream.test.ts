@@ -170,13 +170,20 @@ describe('queryLocalStream', () => {
     )
     expect(feedItems.page.items.map((i) => i.id)).toEqual([10, 30])
 
-    // Saved scope ignores unread filter and returns saved item 30.
+    // Saved scope honors unread: article 30 is read, so it is archived.
     const saved = queryLocalStream(
       baseCorpus,
       { scope: 'saved', sort: 'chrono', filter: 'unread' },
       NOW,
     )
-    expect(saved.page.items.map((i) => i.id)).toEqual([30])
+    expect(saved.page.items.map((i) => i.id)).toEqual([])
+
+    const savedAll = queryLocalStream(
+      baseCorpus,
+      { scope: 'saved', sort: 'chrono', filter: 'all' },
+      NOW,
+    )
+    expect(savedAll.page.items.map((i) => i.id)).toEqual([30])
 
     // Offline full-text search matches across headlines and overview text.
     const search = queryLocalStream(
@@ -237,7 +244,169 @@ describe('queryLocalStream', () => {
 
     // Sidebar counts reflect offline mark_all_read and offline save.
     expect(rankedAll.sidebar?.all_unread).toBe(2)
-    expect(rankedAll.sidebar?.saved_count).toBe(2)
+    // Article 20 ends saved but read, so the unread saved count is unchanged.
+    expect(rankedAll.sidebar?.saved_count).toBe(1)
     expect(rankedAll.sidebar?.topics.find((t) => t.id === 8)?.unread_count).toBe(0)
+  })
+
+  it('filters saved scope by unread/all and orders by saved_at descending', () => {
+    const savedCorpus: LocalCorpus = {
+      ...baseCorpus,
+      sidebar: { ...sidebar, saved_count: 2, saved_total: 3 },
+      clusters: [],
+      articles: [
+        makeArticle(41, {
+          is_saved: true,
+          saved_at: '2026-11-20T09:00:00Z',
+          published_at: '2026-11-28T11:00:00Z',
+        }),
+        makeArticle(42, {
+          is_saved: true,
+          is_read: true,
+          saved_at: '2026-11-29T09:00:00Z',
+          published_at: '2026-11-01T09:00:00Z',
+        }),
+        makeArticle(43, {
+          is_saved: true,
+          saved_at: '2026-11-27T09:00:00Z',
+          published_at: '2026-01-01T09:00:00Z',
+          note: 'Weekend read',
+          extraction_status: 'ok',
+          feed_kind: 'rss',
+        }),
+      ],
+    }
+
+    const unread = queryLocalStream(
+      savedCorpus,
+      { scope: 'saved', sort: 'chrono', filter: 'unread' },
+      NOW,
+    )
+    expect(unread.page.items.map((item) => item.id)).toEqual([43, 41])
+    expect(unread.page.items[0]).toMatchObject({
+      feed_kind: 'rss',
+      saved_at: '2026-11-27T09:00:00Z',
+      note: 'Weekend read',
+      extraction_status: 'ok',
+    })
+
+    const all = queryLocalStream(
+      savedCorpus,
+      { scope: 'saved', sort: 'chrono', filter: 'all' },
+      NOW,
+    )
+    expect(all.page.items.map((item) => item.id)).toEqual([42, 43, 41])
+  })
+
+  it('isolates manual feed articles from all/topic streams and unread deltas', () => {
+    const manual = makeArticle(50, {
+      feed_id: 9,
+      feed_title: 'Saved URLs',
+      feed_kind: 'manual',
+      is_saved: true,
+      saved_at: '2026-11-28T09:30:00Z',
+      note: 'Read later',
+      topics: [{ id: 7, slug: 'photo', name: 'Photography', confidence: 0.9 }],
+    })
+    const rss = makeArticle(60, {
+      topics: [{ id: 7, slug: 'photo', name: 'Photography', confidence: 0.9 }],
+    })
+    const manualCorpus: LocalCorpus = {
+      ...baseCorpus,
+      sidebar: { ...sidebar, all_unread: 1, saved_count: 1, saved_total: 1 },
+      clusters: [],
+      articles: [manual, rss],
+      outbox: [
+        {
+          key: 'article_read:50',
+          kind: 'article_read',
+          articleId: 50,
+          isRead: true,
+          updatedAt: NOW,
+        },
+      ],
+    }
+
+    const all = queryLocalStream(
+      manualCorpus,
+      { scope: 'all', sort: 'chrono', filter: 'all' },
+      NOW,
+    )
+    expect(all.page.items.map((item) => item.id)).toEqual([60])
+
+    const topic = queryLocalStream(
+      manualCorpus,
+      { scope: 'topic', id: 7, sort: 'chrono', filter: 'all' },
+      NOW,
+    )
+    expect(topic.page.items.map((item) => item.id)).toEqual([60])
+
+    const saved = queryLocalStream(
+      manualCorpus,
+      { scope: 'saved', sort: 'chrono', filter: 'all' },
+      NOW,
+    )
+    expect(saved.page.items.map((item) => item.id)).toEqual([50])
+    expect(saved.page.items[0].is_read).toBe(true)
+
+    // Reading a manual bookmark changes neither all_unread, topics, nor feeds.
+    expect(saved.sidebar?.all_unread).toBe(1)
+    expect(saved.sidebar?.topics.find((t) => t.id === 7)?.unread_count).toBe(2)
+    expect(saved.sidebar?.feeds.find((f) => f.id === 1)?.unread_count).toBe(2)
+    // It does archive the saved item, so the unread saved count drops.
+    expect(saved.sidebar?.saved_count).toBe(0)
+  })
+
+  it('counts unread saved items and removes unsaved manual rows offline', () => {
+    const unread = makeArticle(70, { saved_at: '2026-11-29T09:00:00Z' })
+    const read = makeArticle(71, {
+      is_read: true,
+      saved_at: '2026-11-28T09:00:00Z',
+    })
+    const manualSaved = makeArticle(72, {
+      feed_id: 9,
+      feed_title: 'Saved URLs',
+      feed_kind: 'manual',
+      is_saved: true,
+      saved_at: '2026-11-28T09:30:00Z',
+    })
+    const saveCorpus: LocalCorpus = {
+      ...baseCorpus,
+      sidebar: { ...sidebar, saved_count: 1, saved_total: 1 },
+      clusters: [],
+      articles: [unread, read, manualSaved],
+      outbox: [
+        {
+          key: 'article_save:70',
+          kind: 'article_save',
+          articleId: 70,
+          isSaved: true,
+          updatedAt: NOW - 2000,
+        },
+        {
+          key: 'article_save:71',
+          kind: 'article_save',
+          articleId: 71,
+          isSaved: true,
+          updatedAt: NOW - 1000,
+        },
+        {
+          key: 'article_save:72',
+          kind: 'article_save',
+          articleId: 72,
+          isSaved: false,
+          updatedAt: NOW,
+        },
+      ],
+    }
+
+    const saved = queryLocalStream(
+      saveCorpus,
+      { scope: 'saved', sort: 'chrono', filter: 'all' },
+      NOW,
+    )
+    expect(saved.page.items.map((item) => item.id)).toEqual([70, 71])
+    expect(saved.sidebar?.saved_count).toBe(1)
+    expect(saved.articles[72]).toBeUndefined()
   })
 })

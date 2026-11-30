@@ -91,6 +91,7 @@ const otherBadge = topicBadge(9, 'other', 'Other')
 const sidebarFixture: SidebarData = {
   all_unread: 2,
   saved_count: 0,
+  saved_total: 0,
   topics: [
     {
       id: 7,
@@ -171,6 +172,41 @@ const articleItem: StreamItem = {
   article_count: 1,
   topics: [otherBadge],
   articles: [articleFixture(20, 2, 'Article Twenty')],
+}
+
+const manualArticleFixture: Article = {
+  ...articleFixture(40, 3, 'Manual bookmark'),
+  feed_kind: 'manual',
+  feed_title: 'Saved URLs',
+  is_saved: true,
+  saved_at: '2026-11-28T09:00:00Z',
+  note: 'Later',
+  extraction_status: 'ok',
+  topics: [nixieBadge],
+}
+
+const manualItemFixture: StreamItem = {
+  kind: 'article',
+  id: 40,
+  headline: 'Manual bookmark',
+  published_at: '2026-11-28T09:00:00Z',
+  feed_id: 3,
+  feed_title: 'Saved URLs',
+  feed_kind: 'manual',
+  url: 'https://example.com/40',
+  is_read: false,
+  is_saved: true,
+  saved_at: '2026-11-28T09:00:00Z',
+  note: 'Later',
+  extraction_status: 'ok',
+  is_dimmed: false,
+  affinity_score: 0,
+  rank_score: 0.2,
+  feedback_value: 0,
+  distinct_feed_count: 1,
+  article_count: 1,
+  topics: [nixieBadge],
+  articles: [manualArticleFixture],
 }
 
 const streamPageFixture: StreamPage = {
@@ -400,18 +436,39 @@ describe('useReaderStore', () => {
     act(() => {
       result.current.selectScope('saved', null)
     })
-    expect(result.current.filter).toBe('all')
+    expect(result.current.filter).toBe('unread')
+    expect(result.current.sort).toBe('chrono')
 
     act(() => {
-      result.current.setFilter('unread')
+      result.current.setFilter('all')
     })
-    expect(result.current.filter).toBe('unread')
+    expect(result.current.filter).toBe('all')
 
     act(() => {
       result.current.selectScope('all', null)
     })
     expect(result.current.scope).toBe('all')
     expect(result.current.filter).toBe('unread')
+    expect(result.current.sort).toBe('ranked')
+
+    act(() => {
+      result.current.selectScope('saved', null)
+    })
+    expect(result.current.sort).toBe('chrono')
+
+    act(() => {
+      result.current.selectScope('feed', 1)
+    })
+    expect(result.current.sort).toBe('chrono')
+
+    act(() => {
+      result.current.selectScope('saved', null)
+    })
+    act(() => {
+      result.current.selectScope('topic', 7)
+    })
+    expect(result.current.filter).toBe('unread')
+    expect(result.current.sort).toBe('ranked')
 
     fetchMock.mockClear()
     act(() => {
@@ -1089,12 +1146,23 @@ describe('useReaderStore', () => {
       readerRoutes({
         'POST /api/articles/20/read': () =>
           jsonResponse({ is_read: true, article_id: 20 }),
-        'POST /api/articles/20/save': () =>
-          jsonResponse({ article_id: 20, is_saved: true }),
+        'POST /api/articles/20/save': ({ init }) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            is_saved?: boolean
+          }
+          return jsonResponse({ article_id: 20, is_saved: body.is_saved === true })
+        },
       }),
     )
 
     const { result } = await renderLoadedStore()
+
+    await act(async () => {
+      await result.current.toggleSave(20, true)
+    })
+    expect(findItem(result.current.items, 'article', 20).is_saved).toBe(true)
+    expect(result.current.sidebar?.saved_count).toBe(1)
+    expect(result.current.sidebar?.saved_total).toBe(1)
 
     let readPromise!: Promise<void>
     act(() => {
@@ -1105,15 +1173,17 @@ describe('useReaderStore', () => {
     expect(result.current.sidebar?.all_unread).toBe(1)
     expect(result.current.sidebar?.feeds.find((feed) => feed.id === 2)?.unread_count).toBe(0)
     expect(result.current.sidebar?.topics.find((topic) => topic.id === 9)?.unread_count).toBe(0)
+    expect(result.current.sidebar?.saved_count).toBe(0)
     await act(async () => {
       await readPromise
     })
 
     await act(async () => {
-      await result.current.toggleSave(20, true)
+      await result.current.toggleSave(20, false)
     })
-    expect(findItem(result.current.items, 'article', 20).is_saved).toBe(true)
-    expect(result.current.sidebar?.saved_count).toBe(1)
+    expect(findItem(result.current.items, 'article', 20).is_saved).toBe(false)
+    expect(result.current.sidebar?.saved_count).toBe(0)
+    expect(result.current.sidebar?.saved_total).toBe(0)
     expect(result.current.error).toBeNull()
   })
 
@@ -1144,6 +1214,7 @@ describe('useReaderStore', () => {
     expect(savedCluster.articles[0]?.is_saved).toBe(true)
     expect(savedCluster.articles[1]?.is_saved).toBe(false)
     expect(result.current.sidebar?.saved_count).toBe(1)
+    expect(result.current.sidebar?.saved_total).toBe(1)
     expect(result.current.error).toBeNull()
 
     await act(async () => {
@@ -1154,6 +1225,250 @@ describe('useReaderStore', () => {
     expect(unsavedCluster.is_saved).toBe(false)
     expect(unsavedCluster.articles[0]?.is_saved).toBe(false)
     expect(result.current.sidebar?.saved_count).toBe(0)
+    expect(result.current.sidebar?.saved_total).toBe(0)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('TestManualSavedArticleReadSkipsUnreadCountsButArchivesSavedItem', async () => {
+    const manualSidebar: SidebarData = {
+      ...clone(sidebarFixture),
+      saved_count: 1,
+      saved_total: 1,
+    }
+    installFetch(
+      readerRoutes({
+        'GET /api/sidebar': () => jsonResponse(clone(manualSidebar)),
+        'GET /api/stream': () =>
+          jsonResponse({
+            items: [clone(manualItemFixture)],
+            next_cursor: null,
+            has_more: false,
+          }),
+        'POST /api/articles/40/read': () =>
+          jsonResponse({ is_read: true, article_id: 40 }),
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+    await act(async () => {
+      await result.current.toggleArticleRead(40, true)
+    })
+
+    expect(result.current.sidebar?.all_unread).toBe(2)
+    expect(
+      result.current.sidebar?.topics.find((topic) => topic.id === 7)?.unread_count,
+    ).toBe(1)
+    expect(
+      result.current.sidebar?.feeds.find((feed) => feed.id === 1)?.unread_count,
+    ).toBe(2)
+    expect(result.current.sidebar?.saved_count).toBe(0)
+    expect(result.current.sidebar?.saved_total).toBe(1)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('TestSavedClusterMemberReadDecrementsSavedCountWithoutReadingCluster', async () => {
+    const savedMemberCluster: StreamItem = {
+      ...clone(clusterItem),
+      is_saved: true,
+      articles: [
+        { ...articleFixture(10, 1, 'Article Ten'), is_saved: true },
+        articleFixture(11, 1, 'Article Eleven'),
+      ],
+    }
+    const savedMemberSidebar: SidebarData = {
+      ...clone(sidebarFixture),
+      saved_count: 1,
+      saved_total: 1,
+    }
+    installFetch(
+      readerRoutes({
+        'GET /api/sidebar': () => jsonResponse(clone(savedMemberSidebar)),
+        'GET /api/stream': () =>
+          jsonResponse({
+            items: [savedMemberCluster],
+            next_cursor: null,
+            has_more: false,
+          }),
+        'POST /api/articles/10/read': () =>
+          jsonResponse({ is_read: true, article_id: 10 }),
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+    await act(async () => {
+      await result.current.toggleArticleRead(10, true)
+    })
+
+    expect(findItem(result.current.items, 'cluster', 100).is_read).toBe(false)
+    expect(result.current.sidebar?.all_unread).toBe(2)
+    expect(result.current.sidebar?.saved_count).toBe(0)
+    expect(result.current.sidebar?.saved_total).toBe(1)
+    expect(result.current.error).toBeNull()
+  })
+
+  it('TestSaveUrlCachesManualItemPrependsInSavedScopeAndUpdatesCounts', async () => {
+    const freshArticle: Article = {
+      ...articleFixture(41, 9, 'Fresh bookmark'),
+      feed_kind: 'manual',
+      feed_title: 'Saved URLs',
+      is_saved: true,
+      saved_at: '2026-11-28T12:00:00Z',
+      note: 'Queued read',
+      extraction_status: 'ok',
+    }
+    let created = true
+    installFetch(
+      readerRoutes({
+        'POST /api/saved': () => {
+          const response = jsonResponse(
+            {
+              article: clone(freshArticle),
+              created,
+              deduplicated: !created,
+            },
+            created ? 201 : 200,
+          )
+          created = false
+          return response
+        },
+      }),
+    )
+    const { result } = renderHook(() => useReaderStore())
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    act(() => {
+      result.current.selectScope('saved', null)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(result.current.items.map((item) => item.id)).toEqual([100, 20])
+
+    let saveResult: Awaited<ReturnType<typeof result.current.saveUrl>> | undefined
+    await act(async () => {
+      saveResult = await result.current.saveUrl({
+        url: 'https://example.com/41',
+        saved_via: 'web',
+      })
+    })
+
+    expect(saveResult).toMatchObject({ created: true, deduplicated: false })
+    expect(result.current.items[0]).toMatchObject({
+      kind: 'article',
+      id: 41,
+      headline: 'Fresh bookmark',
+      note: 'Queued read',
+      feed_kind: 'manual',
+    })
+    expect(result.current.articles[41]?.saved_at).toBe(
+      '2026-11-28T12:00:00Z',
+    )
+    expect(result.current.sidebar?.saved_count).toBe(1)
+    expect(result.current.sidebar?.saved_total).toBe(1)
+
+    // Re-saving the same URL keeps it at the top without double counting.
+    await act(async () => {
+      await result.current.saveUrl({ url: 'https://example.com/41' })
+    })
+    expect(result.current.items.filter((item) => item.id === 41)).toHaveLength(1)
+    expect(result.current.items[0].id).toBe(41)
+    expect(result.current.sidebar?.saved_count).toBe(1)
+    expect(result.current.sidebar?.saved_total).toBe(1)
+  })
+
+  it('TestUpdateSavedMetaAndRefetchSavedUpdateItemsAndCache', async () => {
+    const updatedArticle: Article = {
+      ...articleFixture(20, 2, 'Renamed story'),
+      is_saved: true,
+      note: 'My note',
+    }
+    const refetchedArticle: Article = {
+      ...updatedArticle,
+      snippet: 'Fresh snippet',
+      image_url: 'https://example.com/fresh.png',
+      feed_title: 'Saved URLs',
+      extraction_status: 'ok',
+    }
+    installFetch(
+      readerRoutes({
+        'PATCH /api/saved/20': () =>
+          jsonResponse({ article: clone(updatedArticle) }),
+        'POST /api/saved/20/refetch': () =>
+          jsonResponse({ article: clone(refetchedArticle) }),
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+    await act(async () => {
+      await result.current.updateSavedMeta(20, {
+        title: 'Renamed story',
+        note: 'My note',
+      })
+    })
+    expect(result.current.articles[20]).toMatchObject({
+      title: 'Renamed story',
+      note: 'My note',
+    })
+    expect(findItem(result.current.items, 'article', 20)).toMatchObject({
+      headline: 'Renamed story',
+      note: 'My note',
+    })
+
+    await act(async () => {
+      await result.current.refetchSaved(20)
+    })
+    expect(result.current.articles[20]?.extraction_status).toBe('ok')
+    expect(findItem(result.current.items, 'article', 20)).toMatchObject({
+      headline: 'Renamed story',
+      snippet: 'Fresh snippet',
+      image_url: 'https://example.com/fresh.png',
+      extraction_status: 'ok',
+      feed_title: 'Saved URLs',
+    })
+  })
+
+  it('TestDeleteSavedRemovesManualItemAndUpdatesSavedCounts', async () => {
+    const manualSidebar: SidebarData = {
+      ...clone(sidebarFixture),
+      saved_count: 1,
+      saved_total: 1,
+    }
+    installFetch(
+      readerRoutes({
+        'GET /api/sidebar': () => jsonResponse(clone(manualSidebar)),
+        'GET /api/stream': () =>
+          jsonResponse({
+            items: [clone(manualItemFixture)],
+            next_cursor: null,
+            has_more: false,
+          }),
+        'GET /api/articles/40': () =>
+          jsonResponse(clone(manualArticleFixture)),
+        'DELETE /api/saved/40': () => jsonResponse(null, 204),
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore())
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    act(() => {
+      result.current.selectScope('saved', null)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(result.current.items).toHaveLength(1)
+    await act(async () => {
+      await result.current.loadArticle(40)
+    })
+    expect(result.current.articles[40]?.feed_kind).toBe('manual')
+
+    await act(async () => {
+      await result.current.deleteSaved(40)
+    })
+
+    expect(result.current.items).toHaveLength(0)
+    expect(result.current.articles[40]).toBeUndefined()
+    expect(result.current.sidebar?.saved_count).toBe(0)
+    expect(result.current.sidebar?.saved_total).toBe(0)
     expect(result.current.error).toBeNull()
   })
 

@@ -1,8 +1,10 @@
 import type {
+  APIToken,
   Article,
   AuthStatus,
   BulkReadResult,
   Category,
+  CreateTokenResult,
   DiscoveredFeed,
   Edition,
   EditionSummary,
@@ -15,6 +17,8 @@ import type {
   PromptSetting,
   PromptSettingsResponse,
   ReadStateResult,
+  SaveUrlInput,
+  SaveUrlResult,
   SaveResult,
   SidebarData,
   SidebarFeed,
@@ -26,6 +30,7 @@ import type {
   SyncSnapshot,
   TopicPreview,
   TopicRecord,
+  UpdateSavedInput,
 } from './types'
 
 export class ApiError extends Error {
@@ -410,4 +415,25 @@ export const apiClient = {
       { method: 'DELETE' },
     )
   },
+
+  saveUrl: (input: SaveUrlInput) =>
+    jsonRequest<SaveUrlResult>('/api/saved', 'POST', input),
+  updateSaved: async (id: number, patch: UpdateSavedInput) =>
+    (await jsonRequest<{ article: Article }>(`/api/saved/${id}`, 'PATCH', patch))
+      .article,
+  refetchSaved: async (id: number) =>
+    (await request<{ article: Article }>(`/api/saved/${id}/refetch`, {
+      method: 'POST',
+    })).article,
+  deleteSaved: (id: number) =>
+    request<void>(`/api/saved/${id}`, { method: 'DELETE' }),
+  listTokens: async () =>
+    arrayOrEmpty(
+      (await request<{ tokens?: APIToken[] | null }>('/api/settings/tokens'))
+        .tokens,
+    ),
+  createToken: (name: string) =>
+    jsonRequest<CreateTokenResult>('/api/settings/tokens', 'POST', { name }),
+  deleteToken: (id: number) =>
+    request<void>(`/api/settings/tokens/${id}`, { method: 'DELETE' }),
 }

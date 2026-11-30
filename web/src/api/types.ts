@@ -14,6 +14,7 @@ export interface Article {
   id: number
   feed_id: number
   feed_title: string
+  feed_kind?: string
   guid: string
   url: string
   canonical_url?: string
@@ -32,6 +33,9 @@ export interface Article {
   fetched_at: string
   is_read: boolean
   is_saved: boolean
+  saved_at?: string | null
+  note?: string
+  extraction_error?: string
   is_dimmed: boolean
   affinity_score: number
   feedback_value: -1 | 0 | 1
@@ -49,10 +53,14 @@ export interface StreamItem {
   published_at: string
   feed_id?: number
   feed_title?: string
+  feed_kind?: string
   url?: string
   author?: string
   is_read: boolean
   is_saved: boolean
+  saved_at?: string | null
+  note?: string
+  extraction_status?: string
   is_dimmed: boolean
   affinity_score: number
   rank_score: number
@@ -131,6 +139,7 @@ export interface SidebarFeed {
 export interface SidebarData {
   all_unread: number
   saved_count: number
+  saved_total?: number
   topics: SidebarTopic[]
   feeds: SidebarFeed[]
   categories: Category[]
@@ -251,6 +260,39 @@ export interface BulkReadResult {
 export interface SaveResult {
   article_id?: number
   is_saved: boolean
+}
+
+export interface APIToken {
+  id: number
+  name: string
+  token_prefix: string
+  created_at: string
+  last_used_at?: string | null
+}
+
+export interface SaveUrlInput {
+  url: string
+  title?: string
+  note?: string
+  content_html?: string
+  saved_via?: 'web' | 'shortcut' | 'share' | 'bookmarklet' | 'api'
+  wait?: boolean
+}
+
+export interface SaveUrlResult {
+  article: Article
+  created: boolean
+  deduplicated: boolean
+}
+
+export interface UpdateSavedInput {
+  title?: string
+  note?: string
+}
+
+export interface CreateTokenResult {
+  token: APIToken
+  plaintext: string
 }
 
 export interface SyncCluster {
