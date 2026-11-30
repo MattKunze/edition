@@ -13,6 +13,7 @@ var allEnvVars = []string{
 	"EDITION_PASSWORD",
 	"EDITION_PASSWORD_HASH",
 	"EDITION_SESSION_SECRET",
+	"EDITION_API_TOKEN",
 	"LUNAROUTE_BASE_URL",
 	"LUNAROUTE_API_KEY",
 	"EDITION_EMBED_MODEL",
@@ -87,6 +88,7 @@ func TestLoadDefaults(t *testing.T) {
 		"Password":        cfg.Password,
 		"PasswordHash":    cfg.PasswordHash,
 		"SessionSecret":   cfg.SessionSecret,
+		"APIToken":        cfg.APIToken,
 		"LunaRouteAPIKey": cfg.LunaRouteAPIKey,
 	} {
 		if got != "" {
@@ -104,6 +106,7 @@ func TestLoadOverrides(t *testing.T) {
 		"EDITION_PASSWORD":               "hunter2",
 		"EDITION_PASSWORD_HASH":          "$2a$10$abcdefghijklmnopqrstuv",
 		"EDITION_SESSION_SECRET":         "session-secret",
+		"EDITION_API_TOKEN":              "ed_shortcut_token",
 		"LUNAROUTE_BASE_URL":             "https://lunaroute.example/v1",
 		"LUNAROUTE_API_KEY":              "api-key",
 		"EDITION_EMBED_MODEL":            "emb-granite",
@@ -140,6 +143,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if got, want := cfg.SessionSecret, overrides["EDITION_SESSION_SECRET"]; got != want {
 		t.Errorf("SessionSecret = %q, want %q", got, want)
+	}
+	if got, want := cfg.APIToken, overrides["EDITION_API_TOKEN"]; got != want {
+		t.Errorf("APIToken = %q, want %q", got, want)
 	}
 	if got, want := cfg.LunaRouteBaseURL, overrides["LUNAROUTE_BASE_URL"]; got != want {
 		t.Errorf("LunaRouteBaseURL = %q, want %q", got, want)

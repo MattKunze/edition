@@ -220,7 +220,7 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 	}
 	wantVersions := []string{
 		"001_init.sql", "002_custom_topics.sql", "003_editions_and_coverage.sql",
-		"004_prompt_settings.sql",
+		"004_prompt_settings.sql", "005_read_it_later.sql",
 	}
 	if len(versions) != len(wantVersions) {
 		t.Fatalf("applied migrations = %v, want %v", versions, wantVersions)
@@ -237,7 +237,7 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 		"story_clusters", "story_cluster_articles",
 		"topics", "article_topics", "feedback", "article_scores", "jobs",
 		"editions", "edition_topic_briefs", "previous_coverage_cache",
-		"prompt_overrides",
+		"prompt_overrides", "api_tokens",
 		"schema_migrations",
 	}
 	for _, table := range tables {
@@ -266,6 +266,7 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 		"idx_jobs_pending",
 		"idx_editions_cadence_period",
 		"idx_edition_topic_briefs_edition",
+		"idx_articles_saved_queue",
 	}
 	for _, index := range indexes {
 		if got := queryInt64(t, ctx, d,
@@ -344,6 +345,51 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 	}
 	if topicSource != "auto" || prompt != "" {
 		t.Errorf("topic defaults source/prompt = %q/%q, want auto/empty", topicSource, prompt)
+	}
+}
+
+func TestMigrationSeedsManualFeedIdempotently(t *testing.T) {
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+
+	var kind, url, title string
+	var paused, pollInterval int
+	if err := d.QueryRow(ctx, `
+		SELECT kind, url, title, paused, poll_interval_sec
+		FROM feeds WHERE url = 'edition://saved-urls'`).
+		Scan(&kind, &url, &title, &paused, &pollInterval); err != nil {
+		t.Fatalf("read seeded manual feed: %v", err)
+	}
+	if kind != "manual" {
+		t.Errorf("manual feed kind = %q, want %q", kind, "manual")
+	}
+	if title != "Saved URLs" {
+		t.Errorf("manual feed title = %q, want %q", title, "Saved URLs")
+	}
+	if paused != 1 {
+		t.Errorf("manual feed paused = %d, want 1", paused)
+	}
+	if pollInterval != 86400 {
+		t.Errorf("manual feed poll_interval_sec = %d, want 86400", pollInterval)
+	}
+
+	// Re-running the migration must not duplicate the system feed.
+	if err := db.Migrate(ctx, d); err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+	if got := queryInt64(t, ctx, d,
+		`SELECT count(*) FROM feeds WHERE kind = 'manual' OR url = 'edition://saved-urls'`); got != 1 {
+		t.Errorf("manual feed rows after re-migrate = %d, want 1", got)
+	}
+
+	indexSQL := queryString(t, ctx, d,
+		`SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_articles_saved_queue'`)
+	for _, want := range []string{"is_saved", "is_read", "saved_at DESC", "id DESC", "WHERE is_saved = 1"} {
+		if !strings.Contains(indexSQL, want) {
+			t.Errorf("idx_articles_saved_queue = %q, want it to contain %q", indexSQL, want)
+		}
 	}
 }
 
@@ -529,6 +575,7 @@ func TestSchemaColumnInventory(t *testing.T) {
 		},
 		"previous_coverage_cache": {"target_type", "target_id", "embedding_model", "items_json", "generated_at"},
 		"prompt_overrides":        {"key", "prompt", "updated_at"},
+		"api_tokens":              {"id", "name", "token_prefix", "token_hash", "created_at", "last_used_at"},
 	}
 
 	for table, wantColumns := range want {

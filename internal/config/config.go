@@ -15,6 +15,7 @@ type Config struct {
 	Password             string
 	PasswordHash         string
 	SessionSecret        string
+	APIToken             string
 	LunaRouteBaseURL     string
 	LunaRouteAPIKey      string
 	EmbedModel           string
@@ -49,6 +50,7 @@ func Load() (Config, error) {
 		Password:         os.Getenv("EDITION_PASSWORD"),
 		PasswordHash:     os.Getenv("EDITION_PASSWORD_HASH"),
 		SessionSecret:    os.Getenv("EDITION_SESSION_SECRET"),
+		APIToken:         os.Getenv("EDITION_API_TOKEN"),
 		LunaRouteBaseURL: stringEnv("LUNAROUTE_BASE_URL", defaultLunaRouteBaseURL),
 		LunaRouteAPIKey:  os.Getenv("LUNAROUTE_API_KEY"),
 		EmbedModel:       stringEnv("EDITION_EMBED_MODEL", defaultEmbedModel),

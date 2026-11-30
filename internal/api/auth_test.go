@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/obra/edition/internal/api"
+	"github.com/obra/edition/internal/db"
+	"github.com/obra/edition/internal/service"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -297,6 +299,170 @@ func TestAuthPasswordModeEnforcesCookieAndBcrypt(t *testing.T) {
 	})
 }
 
+func TestAuthBearerTokens(t *testing.T) {
+	ctx := t.Context()
+	d := db.NewTestDB(t)
+	tokens := service.NewTokenService(d)
+
+	dbToken, dbPlaintext, err := tokens.CreateToken(ctx, "iPhone Shortcut")
+	if err != nil {
+		t.Fatalf("CreateToken: %v", err)
+	}
+
+	auth, err := api.NewAuthManager(testPassword, "", "")
+	if err != nil {
+		t.Fatalf("NewAuthManager: %v", err)
+	}
+	auth = auth.WithTokenVerifier(tokens)
+
+	cookie := loginCookie(t, auth)
+
+	t.Run("valid database token passes RequireAuth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
+		req.Header.Set("Authorization", "Bearer "+dbPlaintext)
+		called, status := requireAuthStatus(t, auth, req)
+		if !called {
+			t.Fatal("wrapped handler was not called with a valid database Bearer token")
+		}
+		if status != http.StatusNoContent {
+			t.Fatalf("status = %d, want %d", status, http.StatusNoContent)
+		}
+		listed, err := tokens.ListTokens(ctx)
+		if err != nil {
+			t.Fatalf("ListTokens: %v", err)
+		}
+		found := false
+		for _, token := range listed {
+			if token.ID == dbToken.ID {
+				found = true
+				if token.LastUsedAt == nil {
+					t.Error("last_used_at was not recorded after Bearer authentication")
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("token %d missing from ListTokens", dbToken.ID)
+		}
+	})
+
+	t.Run("bearer scheme is case-insensitive", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
+		req.Header.Set("Authorization", "bearer "+dbPlaintext)
+		called, status := requireAuthStatus(t, auth, req)
+		if !called || status != http.StatusNoContent {
+			t.Fatalf("called/status = %v/%d, want true/%d", called, status, http.StatusNoContent)
+		}
+	})
+
+	t.Run("revoked database token is rejected", func(t *testing.T) {
+		revoked, revokedPlaintext, err := tokens.CreateToken(ctx, "Revoked")
+		if err != nil {
+			t.Fatalf("CreateToken: %v", err)
+		}
+		if err := tokens.DeleteToken(ctx, revoked.ID); err != nil {
+			t.Fatalf("DeleteToken: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
+		req.Header.Set("Authorization", "Bearer "+revokedPlaintext)
+		called, status := requireAuthStatus(t, auth, req)
+		if called {
+			t.Error("wrapped handler was called with a revoked token")
+		}
+		if status != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want %d", status, http.StatusUnauthorized)
+		}
+	})
+
+	t.Run("invalid bearer token with a valid session cookie is rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
+		req.AddCookie(cookie)
+		req.Header.Set("Authorization", "Bearer ed_not_a_real_token")
+		called, status := requireAuthStatus(t, auth, req)
+		if called {
+			t.Error("wrapped handler was called with an invalid Bearer token and a valid cookie")
+		}
+		if status != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want %d", status, http.StatusUnauthorized)
+		}
+	})
+
+	t.Run("empty bearer token does not fall through to the cookie", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
+		req.AddCookie(cookie)
+		req.Header.Set("Authorization", "Bearer ")
+		called, status := requireAuthStatus(t, auth, req)
+		if called || status != http.StatusUnauthorized {
+			t.Fatalf("called/status = %v/%d, want false/%d", called, status, http.StatusUnauthorized)
+		}
+	})
+
+	t.Run("session cookie alone still passes", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
+		req.AddCookie(cookie)
+		called, status := requireAuthStatus(t, auth, req)
+		if !called || status != http.StatusNoContent {
+			t.Fatalf("called/status = %v/%d, want true/%d", called, status, http.StatusNoContent)
+		}
+	})
+
+	t.Run("non-bearer authorization falls through to the cookie", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
+		req.AddCookie(cookie)
+		req.Header.Set("Authorization", "Basic dXNlcjpwYXNz")
+		called, status := requireAuthStatus(t, auth, req)
+		if !called || status != http.StatusNoContent {
+			t.Fatalf("called/status = %v/%d, want true/%d", called, status, http.StatusNoContent)
+		}
+	})
+
+	t.Run("non-bearer authorization without a cookie is rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
+		req.Header.Set("Authorization", "Basic dXNlcjpwYXNz")
+		called, status := requireAuthStatus(t, auth, req)
+		if called || status != http.StatusUnauthorized {
+			t.Fatalf("called/status = %v/%d, want false/%d", called, status, http.StatusUnauthorized)
+		}
+	})
+
+	t.Run("static EDITION_API_TOKEN authenticates", func(t *testing.T) {
+		staticAuth, err := api.NewAuthManager(testPassword, "", "")
+		if err != nil {
+			t.Fatalf("NewAuthManager: %v", err)
+		}
+		staticAuth = staticAuth.WithAPIToken("static-configured-token")
+
+		req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
+		req.Header.Set("Authorization", "Bearer static-configured-token")
+		called, status := requireAuthStatus(t, staticAuth, req)
+		if !called || status != http.StatusNoContent {
+			t.Fatalf("called/status = %v/%d, want true/%d", called, status, http.StatusNoContent)
+		}
+
+		req = httptest.NewRequest(http.MethodGet, "/api/saved", nil)
+		req.AddCookie(loginCookie(t, staticAuth))
+		req.Header.Set("Authorization", "Bearer wrong-static-token")
+		called, status = requireAuthStatus(t, staticAuth, req)
+		if called || status != http.StatusUnauthorized {
+			t.Fatalf("wrong static token with cookie: called/status = %v/%d, want false/%d",
+				called, status, http.StatusUnauthorized)
+		}
+	})
+
+	t.Run("auth disabled allows any request", func(t *testing.T) {
+		disabled, err := api.NewAuthManager("", "", "")
+		if err != nil {
+			t.Fatalf("NewAuthManager: %v", err)
+		}
+		disabled = disabled.WithTokenVerifier(tokens)
+		req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
+		req.Header.Set("Authorization", "Bearer ed_invalid")
+		called, status := requireAuthStatus(t, disabled, req)
+		if !called || status != http.StatusNoContent {
+			t.Fatalf("called/status = %v/%d, want true/%d", called, status, http.StatusNoContent)
+		}
+	})
+}
+
 func TestSPAHandlerFallbackAndAPIPaths(t *testing.T) {
 	const indexMarker = "edition-index"
 	spaFS := fstest.MapFS{
@@ -408,6 +574,25 @@ func sessionCookie(t *testing.T, rr *httptest.ResponseRecorder) *http.Cookie {
 	}
 	t.Fatalf("no %q cookie in Set-Cookie %v", api.SessionCookieName, rr.Header().Values("Set-Cookie"))
 	return nil
+}
+
+func loginCookie(t *testing.T, auth *api.AuthManager) *http.Cookie {
+	t.Helper()
+	rr := postLogin(t, auth, passwordBody(t, testPassword))
+	assertStatus(t, rr, http.StatusOK)
+	return sessionCookie(t, rr)
+}
+
+func requireAuthStatus(t *testing.T, auth *api.AuthManager, req *http.Request) (bool, int) {
+	t.Helper()
+	called := false
+	protected := auth.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	rr := httptest.NewRecorder()
+	protected.ServeHTTP(rr, req)
+	return called, rr.Code
 }
 
 func assertStatus(t *testing.T, rr *httptest.ResponseRecorder, want int) {

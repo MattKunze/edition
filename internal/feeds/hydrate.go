@@ -1,17 +1,13 @@
 package feeds
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
-
-	"codeberg.org/readeck/go-readability/v2"
 
 	"github.com/obra/edition/internal/db"
 )
@@ -63,17 +59,23 @@ func (h *Hydrator) TargetURL(articleURL string, linkedURLs []string) string {
 	return articleURL
 }
 
-// HydrateArticle fetches and extracts readable content for one article. Fetch,
-// HTTP status, content type, and extraction problems mark the article failed
-// without returning an error; only storage errors are reported.
+// HydrateArticle fetches and extracts readable content for one article.
+// Fetch, HTTP status, content type, and extraction problems mark the article
+// failed or skipped without returning an error; only storage errors are
+// reported. Every attempt updates state_updated_at and records or clears
+// source_meta.extraction_error. Manual-feed bookmarks also gain their
+// extracted site metadata and, when the stored title was a fallback, a real
+// title and byline.
 func (h *Hydrator) HydrateArticle(ctx context.Context, articleID int64) error {
-	var articleURL string
+	var feedKind, articleURL, sourceMeta string
 	var linkedURLs []string
-	var contentText string
-	err := h.db.QueryRow(ctx,
-		`SELECT url, linked_urls, COALESCE(content_text, '') FROM articles WHERE id = ?`,
+	err := h.db.QueryRow(ctx, `
+		SELECT f.kind, a.url, a.linked_urls, COALESCE(a.source_meta, 'null')
+		FROM articles a
+		JOIN feeds f ON f.id = a.feed_id
+		WHERE a.id = ?`,
 		articleID,
-	).Scan(&articleURL, db.ScanStringSlice(&linkedURLs), &contentText)
+	).Scan(&feedKind, &articleURL, db.ScanStringSlice(&linkedURLs), &sourceMeta)
 	if err != nil {
 		if errors.Is(err, db.ErrNoRows) {
 			return fmt.Errorf("article %d not found: %w", articleID, err)
@@ -81,66 +83,66 @@ func (h *Hydrator) HydrateArticle(ctx context.Context, articleID int64) error {
 		return err
 	}
 
-	target := h.TargetURL(articleURL, linkedURLs)
-	cleanHTML, plainText, ok := h.fetchReadable(ctx, target)
-	if !ok {
-		_, err = h.db.Exec(ctx,
-			`UPDATE articles SET extraction_status = 'failed' WHERE id = ?`,
-			articleID)
+	extractCtx, cancel := context.WithTimeout(ctx, hydrateTimeout)
+	defer cancel()
+	extracted := ExtractFromURL(extractCtx, h.client, h.TargetURL(articleURL, linkedURLs))
+
+	meta := map[string]any{}
+	if trimmed := strings.TrimSpace(sourceMeta); trimmed != "" && trimmed != "null" {
+		if err := json.Unmarshal([]byte(trimmed), &meta); err != nil || meta == nil {
+			meta = map[string]any{}
+		}
+	}
+
+	title, author := "", ""
+	if extracted.Status == "ok" {
+		delete(meta, "extraction_error")
+		if feedKind == "manual" {
+			if extracted.SiteName != "" {
+				meta["site_name"] = extracted.SiteName
+			}
+			if extracted.Domain != "" {
+				meta["domain"] = extracted.Domain
+			}
+			if extracted.ImageURL != "" {
+				meta["image_url"] = extracted.ImageURL
+			}
+			titleSource, _ := meta["title_source"].(string)
+			if titleSource == "fallback" && extracted.Title != "" {
+				meta["title_source"] = "extracted"
+				title, author = extracted.Title, extracted.Author
+			}
+		}
+	} else {
+		meta["extraction_error"] = extracted.ErrorMessage
+	}
+
+	var sourceMetaJSON any
+	if len(meta) > 0 {
+		encoded, err := json.Marshal(meta)
+		if err != nil {
+			return err
+		}
+		sourceMetaJSON = string(encoded)
+	}
+	updatedAt := db.Now()
+
+	if extracted.Status == "ok" {
+		_, err = h.db.Exec(ctx, `
+			UPDATE articles
+			SET extracted_html = ?, extracted_text = ?, extraction_status = 'ok',
+				source_meta = ?, title = COALESCE(NULLIF(?, ''), title),
+				author = COALESCE(NULLIF(?, ''), author), state_updated_at = ?
+			WHERE id = ?`,
+			extracted.ExtractedHTML, extracted.ExtractedText, sourceMetaJSON,
+			title, author, updatedAt, articleID)
 		return err
 	}
 
 	_, err = h.db.Exec(ctx, `
 		UPDATE articles
-		SET extracted_html = ?, extracted_text = ?, extraction_status = 'ok'
+		SET extraction_status = ?, source_meta = ?, state_updated_at = ?
 		WHERE id = ?`,
-		cleanHTML, plainText, articleID)
+		extracted.Status, sourceMetaJSON, updatedAt, articleID)
 	return err
-}
-
-// fetchReadable returns sanitized HTML and plain text, or ok=false when the
-// page cannot be fetched or has no readable content.
-func (h *Hydrator) fetchReadable(ctx context.Context, target string) (cleanHTML string, plainText string, ok bool) {
-	requestCtx, cancel := context.WithTimeout(ctx, hydrateTimeout)
-	defer cancel()
-
-	parsedTarget, err := url.Parse(target)
-	if err != nil || parsedTarget.Scheme == "" || parsedTarget.Host == "" {
-		return "", "", false
-	}
-
-	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, target, nil)
-	if err != nil {
-		return "", "", false
-	}
-	request.Header.Set("User-Agent", hydrateUserAgent)
-
-	response, err := h.client.Do(request)
-	if err != nil {
-		return "", "", false
-	}
-	defer response.Body.Close()
-
-	if response.StatusCode != http.StatusOK {
-		return "", "", false
-	}
-	if !strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "html") {
-		return "", "", false
-	}
-
-	article, err := readability.FromReader(io.LimitReader(response.Body, hydrateMaxBodyBytes), parsedTarget)
-	if err != nil {
-		return "", "", false
-	}
-
-	var rendered bytes.Buffer
-	if err := article.RenderHTML(&rendered); err != nil {
-		return "", "", false
-	}
-
-	cleanHTML, plainText = SanitizeHTML(rendered.String())
-	if strings.TrimSpace(plainText) == "" {
-		return "", "", false
-	}
-	return cleanHTML, plainText, true
 }

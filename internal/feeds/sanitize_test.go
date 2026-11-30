@@ -169,3 +169,45 @@ func TestSanitizeHTMLEmptyInput(t *testing.T) {
 		t.Errorf("plain text = %q, want empty", plain)
 	}
 }
+
+func TestSanitizeHTMLPreservesFigureAndFigcaption(t *testing.T) {
+	raw := `<figure><img src="https://example.com/chart.png" alt="chart"><figcaption>Monthly output of <em>Nixie tubes</em></figcaption></figure>`
+
+	clean, plain := SanitizeHTML(raw)
+
+	for _, wanted := range []string{"<figure>", "<figcaption>", `src="https://example.com/chart.png"`, "Monthly output of"} {
+		if !strings.Contains(clean, wanted) {
+			t.Errorf("clean HTML is missing figure markup %q: %s", wanted, clean)
+		}
+	}
+	if !strings.Contains(plain, "Monthly output of Nixie tubes") {
+		t.Errorf("plain text lost figure caption: %q", plain)
+	}
+}
+
+func TestSanitizeHTMLStripsDangerousElementsAndSchemes(t *testing.T) {
+	raw := `<style>body { background: red }</style>
+<object data="https://example.com/plugin"></object>
+<embed src="https://example.com/plugin">
+<form action="https://example.com/post"><input name="q"><button>Send</button></form>
+<div onclick="alert(1)">clickable</div>
+<a href="vbscript:msgbox(1)">vbscript link</a>
+<a href="data:text/html,<script>alert(1)</script>">data link</a>
+<a href="https://example.com/allowed">allowed link</a>`
+
+	clean, plain := SanitizeHTML(raw)
+
+	for _, unwanted := range []string{"<style", "<object", "<embed", "<form", "<input", "<button", "onclick", "vbscript:", "data:text/html", "javascript:"} {
+		if strings.Contains(strings.ToLower(clean), strings.ToLower(unwanted)) {
+			t.Errorf("clean HTML still contains %q: %s", unwanted, clean)
+		}
+	}
+	for _, wanted := range []string{"clickable", "vbscript link", "data link", "allowed link"} {
+		if !strings.Contains(plain, wanted) {
+			t.Errorf("plain text lost %q: %q", wanted, plain)
+		}
+	}
+	if !strings.Contains(clean, `href="https://example.com/allowed"`) {
+		t.Errorf("safe link was dropped: %s", clean)
+	}
+}

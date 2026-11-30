@@ -13,6 +13,10 @@ var sanitizePolicy = newSanitizePolicy()
 
 func newSanitizePolicy() *bluemonday.Policy {
 	policy := bluemonday.UGCPolicy()
+	// Figure and figcaption are the standard captioned-image and code-figure
+	// output of readability. Allow them explicitly so the reading markup
+	// survives even if the upstream policy stops covering them.
+	policy.AllowElements("figure", "figcaption")
 	policy.AddTargetBlankToFullyQualifiedLinks(true)
 	policy.RequireNoReferrerOnFullyQualifiedLinks(true)
 	policy.RequireNoFollowOnFullyQualifiedLinks(true)

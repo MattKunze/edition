@@ -45,6 +45,7 @@ type Article struct {
 	ID               int64           `json:"id"`
 	FeedID           int64           `json:"feed_id"`
 	FeedTitle        string          `json:"feed_title,omitempty"`
+	FeedKind         string          `json:"feed_kind,omitempty"`
 	GUID             string          `json:"guid"`
 	URL              string          `json:"url"`
 	CanonicalURL     string          `json:"canonical_url,omitempty"`
@@ -63,6 +64,8 @@ type Article struct {
 	ReadAt           *time.Time      `json:"read_at,omitempty"`
 	IsSaved          bool            `json:"is_saved"`
 	SavedAt          *time.Time      `json:"saved_at,omitempty"`
+	Note             string          `json:"note,omitempty"`
+	ExtractionError  string          `json:"extraction_error,omitempty"`
 	StateUpdatedAt   time.Time       `json:"state_updated_at"`
 	FreshRSSID       *int64          `json:"freshrss_id,omitempty"`
 	Snippet          string          `json:"snippet,omitempty"`
@@ -72,6 +75,17 @@ type Article struct {
 	AffinityScore    float32         `json:"affinity_score"`
 	IsDimmed         bool            `json:"is_dimmed"`
 	FeedbackValue    int16           `json:"feedback_value"`
+}
+
+// SavedMeta holds optional read-it-later metadata inside articles.source_meta.
+type SavedMeta struct {
+	SiteName        string `json:"site_name,omitempty"`
+	Domain          string `json:"domain,omitempty"`
+	ImageURL        string `json:"image_url,omitempty"`
+	Note            string `json:"note,omitempty"`
+	SavedVia        string `json:"saved_via,omitempty"`        // "web", "shortcut", "share", "bookmarklet", "api"
+	TitleSource     string `json:"title_source,omitempty"`     // "user", "extracted", "fallback"
+	ExtractionError string `json:"extraction_error,omitempty"` // omitted/deleted when extraction succeeds
 }
 
 // TopicBadge is a compact topic label attached to an article or stream item.
@@ -134,10 +148,14 @@ type StreamItem struct {
 	PublishedAt       time.Time    `json:"published_at"`
 	FeedID            int64        `json:"feed_id,omitempty"`
 	FeedTitle         string       `json:"feed_title,omitempty"`
+	FeedKind          string       `json:"feed_kind,omitempty"`
 	URL               string       `json:"url,omitempty"`
 	Author            string       `json:"author,omitempty"`
 	IsRead            bool         `json:"is_read"`
 	IsSaved           bool         `json:"is_saved"`
+	SavedAt           *time.Time   `json:"saved_at,omitempty"`
+	Note              string       `json:"note,omitempty"`
+	ExtractionStatus  string       `json:"extraction_status,omitempty"`
 	IsDimmed          bool         `json:"is_dimmed"`
 	AffinityScore     float32      `json:"affinity_score"`
 	RankScore         float64      `json:"rank_score"`
@@ -274,9 +292,20 @@ type SidebarFeed struct {
 type SidebarData struct {
 	AllUnread  int            `json:"all_unread"`
 	SavedCount int            `json:"saved_count"`
+	SavedTotal int            `json:"saved_total,omitempty"`
 	Topics     []SidebarTopic `json:"topics"`
 	Feeds      []SidebarFeed  `json:"feeds"`
 	Categories []Category     `json:"categories"`
+}
+
+// APIToken is hashed Bearer token metadata. The plaintext value is shown only
+// once, when the token is created.
+type APIToken struct {
+	ID          int64      `json:"id"`
+	Name        string     `json:"name"`
+	TokenPrefix string     `json:"token_prefix"`
+	CreatedAt   time.Time  `json:"created_at"`
+	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
 }
 
 // SyncCluster is the compact cluster record synced into the browser's local

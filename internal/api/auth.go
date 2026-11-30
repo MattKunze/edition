@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -34,9 +35,16 @@ const (
 // password or password hash is configured, every request counts as
 // authenticated.
 type AuthManager struct {
-	password     string
-	passwordHash string
-	secret       []byte
+	password      string
+	passwordHash  string
+	secret        []byte
+	apiToken      string
+	tokenVerifier TokenVerifier
+}
+
+// TokenVerifier checks a plaintext Bearer token against stored credentials.
+type TokenVerifier interface {
+	VerifyToken(ctx context.Context, plaintext string) (bool, error)
 }
 
 // NewAuthManager builds an AuthManager from the configured credentials.
@@ -72,11 +80,39 @@ func (a *AuthManager) Enabled() bool {
 	return a.password != "" || a.passwordHash != ""
 }
 
-// Authenticated reports whether the request carries a valid session cookie.
-// It always returns true when authentication is disabled.
+// WithAPIToken configures a static Bearer token accepted on every request.
+func (a *AuthManager) WithAPIToken(token string) *AuthManager {
+	a.apiToken = token
+	return a
+}
+
+// WithTokenVerifier configures a verifier for hashed Bearer tokens stored in
+// the database.
+func (a *AuthManager) WithTokenVerifier(verifier TokenVerifier) *AuthManager {
+	a.tokenVerifier = verifier
+	return a
+}
+
+// Authenticated reports whether the request carries a valid Bearer token or
+// session cookie. It always returns true when authentication is disabled.
 func (a *AuthManager) Authenticated(r *http.Request) bool {
 	if !a.Enabled() {
 		return true
+	}
+
+	if token, present := bearerToken(r.Header.Get("Authorization")); present {
+		if a.apiToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.apiToken)) == 1 {
+			return true
+		}
+		if a.tokenVerifier != nil {
+			ok, err := a.tokenVerifier.VerifyToken(r.Context(), token)
+			if err == nil && ok {
+				return true
+			}
+		}
+		// A Bearer header is an explicit credential; never fall back to the
+		// session cookie when it fails.
+		return false
 	}
 
 	cookie, err := r.Cookie(SessionCookieName)
@@ -84,6 +120,17 @@ func (a *AuthManager) Authenticated(r *http.Request) bool {
 		return false
 	}
 	return a.validSessionToken(cookie.Value, time.Now())
+}
+
+// bearerToken extracts the token from an Authorization header with a
+// case-insensitive "Bearer " prefix. The second result reports whether the
+// header used the Bearer scheme at all, even when the token is empty.
+func bearerToken(header string) (string, bool) {
+	const prefix = "Bearer "
+	if len(header) < len(prefix) || !strings.EqualFold(header[:len(prefix)], prefix) {
+		return "", false
+	}
+	return strings.TrimSpace(header[len(prefix):]), true
 }
 
 // RequireAuth wraps next, rejecting unauthenticated requests with a JSON 401.
