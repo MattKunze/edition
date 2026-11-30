@@ -62,6 +62,9 @@ export interface StoryCardProps {
   onArticleRead: (articleId: number, isRead: boolean) => void
   onClusterRead: (item: StreamItem, isRead: boolean) => void
   onSave: (articleId: number, isSaved: boolean) => void
+  onRefetchSaved?: (articleId: number) => Promise<void> | void
+  onUpdateSavedNote?: (articleId: number, note: string) => Promise<void> | void
+  onDeleteSaved?: (articleId: number) => Promise<void> | void
   onFeedback: (
     targetType: 'article' | 'cluster',
     targetId: number,
@@ -370,6 +373,9 @@ export function StoryCard({
   onArticleRead,
   onClusterRead,
   onSave,
+  onRefetchSaved,
+  onUpdateSavedNote,
+  onDeleteSaved,
   onFeedback,
   defaultSourcesCollapsed = false,
   expandedClusters,
@@ -434,6 +440,7 @@ export function StoryCard({
   const sourceCount = item.articles.length
   const standaloneOpen = openArticles.has(item.id)
   const standaloneArticle = articlesById[item.id] ?? item.articles[0]
+  const showRankFeedback = item.feed_kind !== 'manual'
   const standaloneBrief =
     cleanExcerptText(item.snippet ?? '') ||
     articleExcerpt(standaloneArticle ?? item)
@@ -554,6 +561,10 @@ export function StoryCard({
           </button>
         </h2>
 
+        {item.note?.trim() && !standaloneOpen ? (
+          <p data-card-note="true" title={item.note} className="mt-1 line-clamp-1 text-[13px] italic text-subtle">{item.note}</p>
+        ) : null}
+
         {standaloneOpen && item.kind === 'article' ? (
           <button
             type="button"
@@ -608,6 +619,9 @@ export function StoryCard({
               onFeedback={(value) =>
                 onFeedback('article', standaloneArticle.id, value)
               }
+              onRefetch={onRefetchSaved}
+              onUpdateNote={onUpdateSavedNote}
+              onDeleteSaved={onDeleteSaved}
               showFeedback={false}
               embedded
             />
@@ -795,18 +809,21 @@ export function StoryCard({
             <span className="hidden sm:inline">Previous coverage</span>
           </button>
 
-          <button
-            type="button"
-            aria-label="Tune relevance"
-            aria-expanded={tuneOpen}
-            onClick={() => setTuneOpen((open) => !open)}
-            className={`${actionButtonClass} sm:hidden`}
-          >
-            <IconSliders className="h-3.5 w-3.5 shrink-0" />
-            <span>Tune</span>
-          </button>
+          {showRankFeedback ? (
+            <button
+              type="button"
+              aria-label="Tune relevance"
+              aria-expanded={tuneOpen}
+              onClick={() => setTuneOpen((open) => !open)}
+              className={`${actionButtonClass} sm:hidden`}
+            >
+              <IconSliders className="h-3.5 w-3.5 shrink-0" />
+              <span>Tune</span>
+            </button>
+          ) : null}
 
-          <div className="ml-auto hidden items-center gap-1.5 sm:flex">
+          {showRankFeedback ? (
+            <div className="ml-auto hidden items-center gap-1.5 sm:flex">
             <button
               type="button"
               aria-label="More like this"
@@ -849,10 +866,11 @@ export function StoryCard({
               <IconThumbDown />
               <span>Less</span>
             </button>
-          </div>
+            </div>
+          ) : null}
         </footer>
 
-        {tuneOpen ? (
+        {showRankFeedback && tuneOpen ? (
           <div className="mt-2 flex items-center gap-2 sm:hidden">
             <button
               type="button"

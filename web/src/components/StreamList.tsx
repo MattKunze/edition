@@ -54,6 +54,9 @@ export interface StreamListProps {
   onArticleRead: (articleId: number, isRead: boolean) => void
   onClusterRead: (item: StreamItem, isRead: boolean) => void
   onSave: (articleId: number, isSaved: boolean) => void
+  onRefetchSaved?: (articleId: number) => Promise<void> | void
+  onUpdateSavedNote?: (articleId: number, note: string) => Promise<void> | void
+  onDeleteSaved?: (articleId: number) => Promise<void> | void
   onFeedback: (
     targetType: 'article' | 'cluster',
     targetId: number,
@@ -121,6 +124,9 @@ export function StreamList({
   onArticleRead,
   onClusterRead,
   onSave,
+  onRefetchSaved,
+  onUpdateSavedNote,
+  onDeleteSaved,
   onFeedback,
   compactCards,
   defaultSourcesCollapsed = false,
@@ -196,6 +202,9 @@ export function StreamList({
             onArticleRead={onArticleRead}
             onClusterRead={onClusterRead}
             onSave={onSave}
+            onRefetchSaved={onRefetchSaved}
+            onUpdateSavedNote={onUpdateSavedNote}
+            onDeleteSaved={onDeleteSaved}
             onFeedback={onFeedback}
             defaultSourcesCollapsed={defaultSourcesCollapsed}
             expandedClusters={expandedClusters}

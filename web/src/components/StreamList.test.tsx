@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Article, PreviousCoverage, StreamItem } from '../api/types'
 import type { FocusTarget } from '../hooks/useKeyboardNav'
@@ -1393,6 +1399,345 @@ describe('StreamList', () => {
     expect(
       screen.getByText('Archive index 88% complete'),
     ).toBeInTheDocument()
+  })
+
+  it('TestManualSavedArticleRendersExtractedHtmlWithoutFeedToggleOrRankFeedback', async () => {
+    vi.useRealTimers()
+    const article = makeArticle({
+      id: 301,
+      feed_id: 900,
+      feed_kind: 'manual',
+      feed_title: 'example.com',
+      title: 'Saved manual read',
+      url: 'https://example.com/saved-301',
+      content_html: '',
+      content_text: '',
+      extracted_html:
+        '<p>Extracted readable body</p>' +
+        '<figure><img src="https://example.com/figure.jpg" alt="Diagram" />' +
+        '<figcaption>Figure caption text</figcaption></figure>',
+      extracted_text: 'Extracted readable body Figure caption text',
+      extraction_status: 'ok',
+      is_saved: true,
+    })
+    const item = makeItem({
+      id: 301,
+      headline: 'Saved manual read',
+      feed_kind: 'manual',
+      is_saved: true,
+      articles: [article],
+    })
+    const onRefetchSaved = vi.fn().mockResolvedValue(undefined)
+    const { container } = render(
+      <StreamList
+        {...baseProps([item], {
+          openArticles: new Set([301]),
+          articlesById: { 301: article },
+          onRefetchSaved,
+        })}
+      />,
+    )
+
+    expect(screen.getByText('Extracted readable body')).toBeInTheDocument()
+    expect(container.querySelector('figure')).not.toBeNull()
+    expect(
+      container.querySelector('figcaption'),
+    ).toHaveTextContent('Figure caption text')
+    expect(
+      screen.queryByRole('button', { name: 'Feed view' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Reader view' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'More like this' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Less like this' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Tune relevance' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getAllByRole('button', { name: 'Mark read' }).length,
+    ).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refetch' }))
+    await waitFor(() => expect(onRefetchSaved).toHaveBeenCalledWith(301))
+  })
+
+  it('TestRssArticleWithBothBodiesKeepsFeedViewToggle', () => {
+    const article = makeArticle({ id: 302, is_saved: true })
+    const item = makeItem({
+      id: 302,
+      is_saved: true,
+      articles: [article],
+    })
+    render(
+      <StreamList
+        {...baseProps([item], {
+          openArticles: new Set([302]),
+          articlesById: { 302: article },
+        })}
+      />,
+    )
+
+    expect(screen.getByText('Readable body text')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Feed view' }))
+    expect(screen.getByText('Feed body text')).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Reader view' }),
+    ).toBeInTheDocument()
+  })
+
+  it('TestSavedExtractionFailureAndSkippedBannersOfferRefetch', async () => {
+    vi.useRealTimers()
+    const failed = makeArticle({
+      id: 303,
+      title: 'Failed extraction',
+      is_saved: true,
+      content_html: '',
+      content_text: '',
+      extracted_html: '',
+      extracted_text: '',
+      extraction_status: 'failed',
+      extraction_error: 'The page returned HTTP 403.',
+    })
+    const item = makeItem({
+      id: 303,
+      headline: 'Failed extraction',
+      is_saved: true,
+      articles: [failed],
+    })
+    const onRefetchSaved = vi.fn().mockResolvedValue(undefined)
+    const props = {
+      openArticles: new Set([303]),
+      articlesById: { 303: failed },
+      onRefetchSaved,
+    }
+    const { rerender } = render(
+      <StreamList {...baseProps([item], props)} />,
+    )
+
+    const banner = screen.getByTestId('extraction-status-banner')
+    expect(banner).toHaveTextContent('The page returned HTTP 403.')
+    expect(
+      within(banner).getByRole('link', { name: 'Open original' }),
+    ).toHaveAttribute('href', failed.url)
+    fireEvent.click(
+      within(banner).getByRole('button', { name: 'Refetch readable copy' }),
+    )
+    await waitFor(() => expect(onRefetchSaved).toHaveBeenCalledWith(303))
+
+    const skipped = makeArticle({
+      id: 303,
+      title: 'Failed extraction',
+      is_saved: true,
+      content_html: '',
+      content_text: '',
+      extracted_html: '',
+      extracted_text: '',
+      extraction_status: 'skipped',
+    })
+    rerender(
+      <StreamList
+        {...baseProps([item], {
+          ...props,
+          articlesById: { 303: skipped },
+        })}
+      />,
+    )
+    expect(screen.getByTestId('extraction-status-banner')).toHaveTextContent(
+      'This page could not be extracted into Reader view.',
+    )
+
+    const failedWithoutError = makeArticle({
+      id: 303,
+      title: 'Failed extraction',
+      is_saved: true,
+      content_html: '',
+      content_text: '',
+      extracted_html: '',
+      extracted_text: '',
+      extraction_status: 'failed',
+    })
+    rerender(
+      <StreamList
+        {...baseProps([item], {
+          ...props,
+          articlesById: { 303: failedWithoutError },
+        })}
+      />,
+    )
+    expect(screen.getByTestId('extraction-status-banner')).toHaveTextContent(
+      'Could not fetch a readable copy of this page.',
+    )
+
+    onRefetchSaved.mockRejectedValueOnce(
+      new Error('Extraction service unreachable'),
+    )
+    fireEvent.click(
+      within(
+        screen.getByTestId('extraction-status-banner'),
+      ).getByRole('button', { name: 'Refetch readable copy' }),
+    )
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Extraction service unreachable',
+    )
+  })
+
+  it('TestSavedNotePreviewAndInlineEditor', async () => {
+    vi.useRealTimers()
+    const savedArticle = makeArticle({
+      id: 304,
+      title: 'Noted read',
+      is_saved: true,
+      note: 'Remember this',
+    })
+    const item = makeItem({
+      id: 304,
+      headline: 'Noted read',
+      is_saved: true,
+      note: 'Remember this',
+      articles: [savedArticle],
+    })
+    const onUpdateSavedNote = vi.fn().mockResolvedValue(undefined)
+    const { container, rerender } = render(
+      <StreamList {...baseProps([item], { onUpdateSavedNote })} />,
+    )
+
+    expect(
+      container.querySelector<HTMLElement>('[data-card-note="true"]'),
+    ).toHaveTextContent('Remember this')
+
+    rerender(
+      <StreamList
+        {...baseProps([item], {
+          openArticles: new Set([304]),
+          articlesById: { 304: savedArticle },
+          onUpdateSavedNote,
+        })}
+      />,
+    )
+
+    expect(screen.getByTestId('saved-note-display')).toHaveTextContent(
+      'Remember this',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Edit note' }))
+    const editor = screen.getByRole('textbox', { name: 'Personal note' })
+    expect(editor).toHaveValue('Remember this')
+    fireEvent.change(editor, { target: { value: 'Updated note' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save note' }))
+    await waitFor(() =>
+      expect(onUpdateSavedNote).toHaveBeenCalledWith(304, 'Updated note'),
+    )
+
+    const blankArticle = makeArticle({
+      id: 305,
+      title: 'No note yet',
+      is_saved: true,
+    })
+    const blankItem = makeItem({
+      id: 305,
+      headline: 'No note yet',
+      is_saved: true,
+      articles: [blankArticle],
+    })
+    rerender(
+      <StreamList
+        {...baseProps([blankItem], {
+          openArticles: new Set([305]),
+          articlesById: { 305: blankArticle },
+          onUpdateSavedNote,
+        })}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Add note' }))
+    const blankEditor = screen.getByRole('textbox', { name: 'Personal note' })
+    expect(blankEditor).toHaveValue('')
+    fireEvent.change(blankEditor, { target: { value: 'New note' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save note' }))
+    await waitFor(() =>
+      expect(onUpdateSavedNote).toHaveBeenCalledWith(305, 'New note'),
+    )
+  })
+
+  it('TestSavedNoteEditorShowsInlineErrorWhenSaveFails', async () => {
+    vi.useRealTimers()
+    const article = makeArticle({
+      id: 306,
+      is_saved: true,
+      note: 'Existing note',
+    })
+    const item = makeItem({
+      id: 306,
+      is_saved: true,
+      note: 'Existing note',
+      articles: [article],
+    })
+    const onUpdateSavedNote = vi
+      .fn()
+      .mockRejectedValue(new Error('Note service unavailable'))
+    render(
+      <StreamList
+        {...baseProps([item], {
+          openArticles: new Set([306]),
+          articlesById: { 306: article },
+          onUpdateSavedNote,
+        })}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit note' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Save note' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Note service unavailable',
+    )
+  })
+
+  it('TestManualBookmarkDeleteUsesInlineConfirmation', async () => {
+    vi.useRealTimers()
+    const article = makeArticle({
+      id: 307,
+      feed_kind: 'manual',
+      is_saved: true,
+      content_html: '<p>Bookmark body</p>',
+      content_text: 'Bookmark body',
+      extracted_html: '<p>Bookmark body</p>',
+      extracted_text: 'Bookmark body',
+      extraction_status: 'ok',
+    })
+    const item = makeItem({
+      id: 307,
+      feed_kind: 'manual',
+      is_saved: true,
+      articles: [article],
+    })
+    const onDeleteSaved = vi.fn().mockResolvedValue(undefined)
+    render(
+      <StreamList
+        {...baseProps([item], {
+          openArticles: new Set([307]),
+          articlesById: { 307: article },
+          onDeleteSaved,
+        })}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(
+      screen.getByRole('button', { name: 'Confirm delete' }),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(
+      screen.queryByRole('button', { name: 'Confirm delete' }),
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm delete' }))
+    await waitFor(() => expect(onDeleteSaved).toHaveBeenCalledWith(307))
+    expect(onDeleteSaved).toHaveBeenCalledTimes(1)
   })
 })
 

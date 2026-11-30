@@ -9,9 +9,11 @@ export interface QuickSwitcherProps {
   onClose: () => void
   onSelectTopic: (topic: SidebarTopic) => void
   onSelectFeed: (feed: SidebarFeed) => void
+  onSaveUrl?: (url: string) => void
 }
 
 type SwitcherEntry =
+  | { kind: 'save_url'; url: string }
   | { kind: 'topic'; topic: SidebarTopic }
   | { kind: 'feed'; feed: SidebarFeed }
 
@@ -70,6 +72,7 @@ export function QuickSwitcher({
   onClose,
   onSelectTopic,
   onSelectFeed,
+  onSaveUrl,
 }: QuickSwitcherProps) {
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -87,19 +90,27 @@ export function QuickSwitcher({
   const rankedTopics = useMemo(() => rankBy(topics, query, (topic) => topic.name), [topics, query])
   const rankedFeeds = useMemo(() => rankBy(feeds, query, (feed) => feed.title), [feeds, query])
 
+  const trimmedQuery = query.trim()
+  const saveUrl =
+    onSaveUrl !== undefined && /^https?:\/\/\S+$/i.test(trimmedQuery) ? trimmedQuery : null
+
   const entries = useMemo<SwitcherEntry[]>(
     () => [
+      ...(saveUrl === null ? [] : [{ kind: 'save_url' as const, url: saveUrl }]),
       ...rankedTopics.map(({ value }): SwitcherEntry => ({ kind: 'topic', topic: value })),
       ...rankedFeeds.map(({ value }): SwitcherEntry => ({ kind: 'feed', feed: value })),
     ],
-    [rankedTopics, rankedFeeds],
+    [saveUrl, rankedTopics, rankedFeeds],
   )
 
   const clampedActiveIndex = entries.length === 0 ? -1 : Math.min(activeIndex, entries.length - 1)
   const activeEntry = clampedActiveIndex === -1 ? undefined : entries[clampedActiveIndex]
 
   const selectEntry = (entry: SwitcherEntry) => {
-    if (entry.kind === 'topic') {
+    if (entry.kind === 'save_url') {
+      onSaveUrl?.(entry.url)
+      onClose()
+    } else if (entry.kind === 'topic') {
       onSelectTopic(entry.topic)
     } else {
       onSelectFeed(entry.feed)
@@ -169,7 +180,7 @@ export function QuickSwitcher({
           ref={inputRef}
           type="search"
           aria-label="Search topics and feeds"
-          placeholder="Jump to a topic or feed..."
+          placeholder={onSaveUrl ? 'Jump to a topic or feed, or paste a URL...' : 'Jump to a topic or feed...'}
           value={query}
           onChange={handleQueryChange}
           onKeyDown={handleKeyDown}
@@ -180,6 +191,14 @@ export function QuickSwitcher({
             <p className="px-3 py-3 text-[13px] text-muted">No matches</p>
           ) : (
             <>
+              {saveUrl !== null ? (
+                <button type="button" role="option" aria-selected={clampedActiveIndex === 0}
+                  data-active={clampedActiveIndex === 0 ? 'true' : 'false'}
+                  onClick={() => selectEntry({ kind: 'save_url', url: saveUrl })} className={optionClasses(clampedActiveIndex === 0)}>
+                  <span className="block text-sm font-medium">Save URL to Edition</span>
+                  <span className="mt-0.5 block truncate text-[12px] leading-[1.4] opacity-80">{saveUrl}</span>
+                </button>
+              ) : null}
               {rankedTopics.length > 0 ? (
                 <div className="px-3 pb-1 pt-2 text-[13px] font-medium text-subtle">
                   Topics

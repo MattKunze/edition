@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import type { PromptSetting } from '../api/types'
+import type { APIToken, PromptSetting } from '../api/types'
 import { DEFAULT_UX_SETTINGS, type UxSettings } from '../lib/uxSettings'
 import { SettingsModal, type SettingsModalProps } from './SettingsModal'
 
@@ -380,7 +380,7 @@ describe('SettingsModal', () => {
 
     const tablist = screen.getByRole('tablist', { name: 'Settings sections' })
     expect(
-      within(tablist).getByRole('tab', { name: 'Reading & UX' }),
+      within(tablist).getByRole('tab', { name: 'Reading' }),
     ).toHaveAttribute('aria-selected', 'true')
     expect(
       within(tablist).getByRole('tab', { name: 'Prompts' }),
@@ -719,7 +719,7 @@ describe('SettingsModal', () => {
 
   it('uses a roving tabindex and only the active tab controls its panel', () => {
     renderPromptModal()
-    const uxTab = screen.getByRole('tab', { name: 'Reading & UX' })
+    const uxTab = screen.getByRole('tab', { name: 'Reading' })
     const promptsTab = screen.getByRole('tab', { name: 'Prompts' })
 
     expect(uxTab).toHaveAttribute('tabindex', '0')
@@ -731,7 +731,7 @@ describe('SettingsModal', () => {
   it('switches tabs with arrow keys and moves focus', async () => {
     const user = userEvent.setup()
     renderPromptModal()
-    const uxTab = screen.getByRole('tab', { name: 'Reading & UX' })
+    const uxTab = screen.getByRole('tab', { name: 'Reading' })
     const promptsTab = screen.getByRole('tab', { name: 'Prompts' })
 
     uxTab.focus()
@@ -789,7 +789,7 @@ describe('SettingsModal', () => {
     await user.click(within(region).getByRole('button', { name: 'Save prompt' }))
     expect(await within(region).findByText('Saved')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('tab', { name: 'Reading & UX' }))
+    await user.click(screen.getByRole('tab', { name: 'Reading' }))
     await user.click(screen.getByRole('tab', { name: 'Prompts' }))
     expect(screen.queryByText('Saved')).not.toBeInTheDocument()
   })
@@ -908,11 +908,349 @@ describe('SettingsModal', () => {
 
     rerender(<SettingsModal {...props} open />)
     expect(
-      screen.getByRole('tab', { name: 'Reading & UX' }),
+      screen.getByRole('tab', { name: 'Reading' }),
     ).toHaveAttribute('aria-selected', 'true')
     expect(
       screen.getByRole('switch', { name: 'Mark read on scroll' }),
     ).toBeInTheDocument()
     expect(props.onLoadPrompts).toHaveBeenCalledTimes(1)
+  })
+})
+
+const baseToken: APIToken = {
+  id: 7,
+  name: 'iPhone Shortcut',
+  token_prefix: 'ed_abc123',
+  created_at: '2026-11-20T10:00:00Z',
+  last_used_at: null,
+}
+
+function tokenCallbacks() {
+  return {
+    onLoadTokens: vi.fn().mockResolvedValue([{ ...baseToken }]),
+    onCreateToken: vi.fn().mockResolvedValue({
+      token: {
+        ...baseToken,
+        id: 8,
+        name: 'New token',
+        token_prefix: 'ed_new123',
+      },
+      plaintext: 'ed_new123_secret_value',
+    }),
+    onDeleteToken: vi.fn().mockResolvedValue(undefined),
+  }
+}
+
+function renderCaptureModal(overrides: Partial<SettingsModalProps> = {}) {
+  const props: SettingsModalProps = {
+    open: true,
+    settings: { ...DEFAULT_UX_SETTINGS },
+    onChange: vi.fn(),
+    onReset: vi.fn(),
+    onClose: vi.fn(),
+    ...tokenCallbacks(),
+    ...overrides,
+  }
+  render(<SettingsModal {...props} />)
+  return props
+}
+
+function stubClipboard() {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  })
+  return writeText
+}
+
+async function openCaptureTab(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('tab', { name: 'Capture' }))
+  return screen.findByText('iPhone Shortcut')
+}
+
+describe('SettingsModal Capture tab', () => {
+  it('shows Reading, Prompts, and Capture tabs and cycles with wrapping arrow keys', async () => {
+    const user = userEvent.setup()
+    renderPromptModal({ ...tokenCallbacks() })
+    const tablist = screen.getByRole('tablist', { name: 'Settings sections' })
+    const tabs = within(tablist).getAllByRole('tab')
+
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'Reading',
+      'Prompts',
+      'Capture',
+    ])
+
+    const reading = screen.getByRole('tab', { name: 'Reading' })
+    const prompts = screen.getByRole('tab', { name: 'Prompts' })
+    const capture = screen.getByRole('tab', { name: 'Capture' })
+    expect(reading).toHaveAttribute('aria-selected', 'true')
+    expect(tabs.every((tab) => tab.className.includes('whitespace-nowrap'))).toBe(true)
+
+    reading.focus()
+    await user.keyboard('{ArrowRight}')
+    expect(prompts).toHaveFocus()
+    expect(prompts).toHaveAttribute('aria-selected', 'true')
+
+    await user.keyboard('{ArrowRight}')
+    expect(capture).toHaveFocus()
+    expect(capture).toHaveAttribute('aria-selected', 'true')
+    expect(capture).toHaveAttribute('aria-controls', 'settings-panel-capture')
+    expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Capture')
+
+    await user.keyboard('{ArrowRight}')
+    expect(reading).toHaveFocus()
+    expect(reading).toHaveAttribute('aria-selected', 'true')
+
+    await user.keyboard('{ArrowLeft}')
+    expect(capture).toHaveFocus()
+    expect(capture).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('shows only Reading and Capture tabs when only token callbacks are provided', () => {
+    renderCaptureModal()
+    const tablist = screen.getByRole('tablist', { name: 'Settings sections' })
+
+    expect(
+      within(tablist)
+        .getAllByRole('tab')
+        .map((tab) => tab.textContent),
+    ).toEqual(['Reading', 'Capture'])
+  })
+
+  it('lazily loads and lists existing tokens with metadata', async () => {
+    const user = userEvent.setup()
+    const props = renderCaptureModal()
+
+    expect(props.onLoadTokens).not.toHaveBeenCalled()
+    await openCaptureTab(user)
+
+    expect(props.onLoadTokens).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('iPhone Shortcut')).toBeInTheDocument()
+    expect(
+      screen.getByText(/ed_abc123\.\.\. · Created 2026-11-20 · Last used Never/),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Revoke' })).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Reset to defaults' }),
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument()
+  })
+
+  it('creates a token and copies the one-time plaintext secret', async () => {
+    const user = userEvent.setup()
+    const writeText = stubClipboard()
+    const props = renderCaptureModal()
+    await openCaptureTab(user)
+    const nameInput = screen.getByRole('textbox', { name: 'Token name' })
+
+    expect(nameInput).toHaveAttribute('placeholder', 'e.g. iPhone Shortcut')
+    expect(screen.getByRole('button', { name: 'Create token' })).toBeDisabled()
+
+    await user.type(nameInput, 'Laptop CLI')
+    await user.click(screen.getByRole('button', { name: 'Create token' }))
+
+    expect(props.onCreateToken).toHaveBeenCalledWith('Laptop CLI')
+    const secret = await screen.findByTestId('created-token-plaintext')
+    expect(secret).toHaveTextContent('ed_new123_secret_value')
+    expect(
+      screen.getByText('Copy this token now. It will not be shown again.'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('New token')).toBeInTheDocument()
+    expect(nameInput).toHaveValue('')
+
+    await user.click(screen.getByRole('button', { name: 'Copy token' }))
+    expect(writeText).toHaveBeenCalledWith('ed_new123_secret_value')
+    expect(await screen.findByText('Copied')).toBeInTheDocument()
+  })
+
+  it('shows an inline error and keeps the name when token creation fails', async () => {
+    const user = userEvent.setup()
+    renderCaptureModal({
+      onCreateToken: vi.fn().mockRejectedValueOnce(new Error('Token limit reached')),
+    })
+    await openCaptureTab(user)
+    const nameInput = screen.getByRole('textbox', { name: 'Token name' })
+
+    await user.type(nameInput, 'Phone')
+    await user.click(screen.getByRole('button', { name: 'Create token' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Token limit reached')
+    expect(nameInput).toHaveValue('Phone')
+  })
+
+  it('revokes a token and shows the empty state', async () => {
+    const user = userEvent.setup()
+    const props = renderCaptureModal()
+    await openCaptureTab(user)
+
+    await user.click(screen.getByRole('button', { name: 'Revoke' }))
+
+    expect(props.onDeleteToken).toHaveBeenCalledWith(7)
+    await waitFor(() =>
+      expect(screen.queryByText('iPhone Shortcut')).not.toBeInTheDocument(),
+    )
+    expect(screen.getByText('No API tokens yet.')).toBeInTheDocument()
+  })
+
+  it('disables token management and explains the offline state', async () => {
+    const user = userEvent.setup()
+    const props = renderCaptureModal({ isOffline: true })
+
+    await user.click(screen.getByRole('tab', { name: 'Capture' }))
+
+    expect(
+      screen.getByText('Connect to the server to manage API tokens.'),
+    ).toBeInTheDocument()
+    expect(props.onLoadTokens).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+
+    await user.type(
+      screen.getByRole('textbox', { name: 'Token name' }),
+      'Phone',
+    )
+    expect(screen.getByRole('button', { name: 'Create token' })).toBeDisabled()
+  })
+
+  it('reloads tokens when the connection returns while on the Capture tab', async () => {
+    const user = userEvent.setup()
+    const onLoadTokens = vi.fn().mockResolvedValue([{ ...baseToken }])
+    const props: SettingsModalProps = {
+      open: true,
+      settings: { ...DEFAULT_UX_SETTINGS },
+      onChange: vi.fn(),
+      onReset: vi.fn(),
+      onClose: vi.fn(),
+      isOffline: true,
+      onLoadTokens,
+    }
+    const { rerender } = render(<SettingsModal {...props} />)
+
+    await user.click(screen.getByRole('tab', { name: 'Capture' }))
+    expect(onLoadTokens).not.toHaveBeenCalled()
+
+    rerender(<SettingsModal {...props} isOffline={false} />)
+
+    expect(await screen.findByText('iPhone Shortcut')).toBeInTheDocument()
+    expect(onLoadTokens).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a stale token load that resolves after closing and reopening', async () => {
+    const user = userEvent.setup()
+    const stale = deferred<APIToken[]>()
+    const fresh = deferred<APIToken[]>()
+    const onLoadTokens = vi
+      .fn()
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(fresh.promise)
+    const props: SettingsModalProps = {
+      open: true,
+      settings: { ...DEFAULT_UX_SETTINGS },
+      onChange: vi.fn(),
+      onReset: vi.fn(),
+      onClose: vi.fn(),
+      onLoadTokens,
+    }
+    const { rerender } = render(<SettingsModal {...props} />)
+
+    await user.click(screen.getByRole('tab', { name: 'Capture' }))
+    expect(onLoadTokens).toHaveBeenCalledTimes(1)
+
+    rerender(<SettingsModal {...props} open={false} />)
+    rerender(<SettingsModal {...props} open />)
+    await user.click(screen.getByRole('tab', { name: 'Capture' }))
+    expect(onLoadTokens).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      stale.resolve([{ ...baseToken, name: 'Stale token' }])
+      await stale.promise
+    })
+    expect(screen.queryByText('Stale token')).not.toBeInTheDocument()
+    expect(screen.queryByText('iPhone Shortcut')).not.toBeInTheDocument()
+
+    await act(async () => {
+      fresh.resolve([{ ...baseToken }])
+      await fresh.promise
+    })
+    expect(await screen.findByText('iPhone Shortcut')).toBeInTheDocument()
+  })
+
+  it('clears the one-time token secret after closing and reopening', async () => {
+    const user = userEvent.setup()
+    const props: SettingsModalProps = {
+      open: true,
+      settings: { ...DEFAULT_UX_SETTINGS },
+      onChange: vi.fn(),
+      onReset: vi.fn(),
+      onClose: vi.fn(),
+      ...tokenCallbacks(),
+    }
+    const { rerender } = render(<SettingsModal {...props} />)
+    await openCaptureTab(user)
+    await user.type(
+      screen.getByRole('textbox', { name: 'Token name' }),
+      'Phone',
+    )
+    await user.click(screen.getByRole('button', { name: 'Create token' }))
+    expect(await screen.findByTestId('created-token-plaintext')).toBeInTheDocument()
+
+    rerender(<SettingsModal {...props} open={false} />)
+    rerender(<SettingsModal {...props} open />)
+    await openCaptureTab(user)
+
+    expect(screen.queryByTestId('created-token-plaintext')).not.toBeInTheDocument()
+  })
+
+  it('shows a Retry button when tokens fail to load', async () => {
+    const user = userEvent.setup()
+    const onLoadTokens = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Network down'))
+      .mockResolvedValueOnce([{ ...baseToken }])
+    renderCaptureModal({ onLoadTokens })
+
+    await user.click(screen.getByRole('tab', { name: 'Capture' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Network down')
+    await user.click(screen.getByRole('button', { name: 'Retry' }))
+
+    expect(await screen.findByText('iPhone Shortcut')).toBeInTheDocument()
+    expect(onLoadTokens).toHaveBeenCalledTimes(2)
+  })
+
+  it('renders and copies the Shortcut endpoint, JSON body, and bookmarklet', async () => {
+    const user = userEvent.setup()
+    const writeText = stubClipboard()
+    renderCaptureModal()
+    await openCaptureTab(user)
+    const origin = window.location.origin
+
+    expect(screen.getByText(`POST ${origin}/api/saved`)).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        '{"url":"<Shortcut Input>","saved_via":"shortcut","wait":false}',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Receive URLs from Share Sheet')).toBeInTheDocument()
+    expect(screen.getByText(/Get Contents of URL/)).toBeInTheDocument()
+    expect(screen.getByText('Show Result')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Copy endpoint' }))
+    expect(writeText).toHaveBeenCalledWith(`POST ${origin}/api/saved`)
+
+    const body = '{"url":"<Shortcut Input>","saved_via":"shortcut","wait":false}'
+    await user.click(screen.getByRole('button', { name: 'Copy body' }))
+    expect(writeText).toHaveBeenCalledWith(body)
+
+    const bookmarklet = screen.getByTestId('bookmarklet-snippet')
+    expect(bookmarklet).toHaveTextContent(
+      `javascript:void(window.open('${origin}/?share=1&url='`,
+    )
+    expect(bookmarklet).toHaveTextContent('encodeURIComponent(location.href)')
+    expect(bookmarklet).toHaveTextContent('encodeURIComponent(document.title)')
+
+    await user.click(screen.getByRole('button', { name: 'Copy bookmarklet' }))
+    expect(writeText).toHaveBeenCalledWith(bookmarklet.textContent)
   })
 })

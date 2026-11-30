@@ -173,3 +173,111 @@ describe('QuickSwitcher', () => {
     expect(screen.queryAllByRole('option')).toHaveLength(0)
   })
 })
+
+describe('QuickSwitcher URL capture', () => {
+  function renderSaveSwitcher(overrides: Partial<QuickSwitcherProps> = {}) {
+    const onSaveUrl = vi.fn()
+    const props = renderSwitcher({ onSaveUrl, ...overrides })
+    return { props, onSaveUrl }
+  }
+
+  function saveOption(): HTMLElement {
+    return screen.getByRole('option', { name: /Save URL to Edition/ })
+  }
+
+  it('prepends a trimmed Save URL entry for a pasted https URL', () => {
+    renderSaveSwitcher()
+
+    fireEvent.change(searchInput(), {
+      target: { value: '  https://example.com/story?id=1  ' },
+    })
+
+    const option = saveOption()
+    expect(option).toHaveAttribute('aria-selected', 'true')
+    expect(option).toHaveTextContent('Save URL to Edition')
+    expect(option).toHaveTextContent('https://example.com/story?id=1')
+    expect(screen.getAllByRole('option')[0]).toBe(option)
+  })
+
+  it('saves on Enter and closes the switcher', () => {
+    const { props, onSaveUrl } = renderSaveSwitcher()
+
+    fireEvent.change(searchInput(), {
+      target: { value: 'https://example.com/story' },
+    })
+    fireEvent.keyDown(searchInput(), { key: 'Enter' })
+
+    expect(onSaveUrl).toHaveBeenCalledTimes(1)
+    expect(onSaveUrl).toHaveBeenCalledWith('https://example.com/story')
+    expect(props.onClose).toHaveBeenCalledTimes(1)
+    expect(props.onSelectTopic).not.toHaveBeenCalled()
+    expect(props.onSelectFeed).not.toHaveBeenCalled()
+  })
+
+  it('recognizes an http URL and saves it on click', () => {
+    const { props, onSaveUrl } = renderSaveSwitcher()
+
+    fireEvent.change(searchInput(), {
+      target: { value: 'http://localhost:8080/items/42' },
+    })
+    fireEvent.click(saveOption())
+
+    expect(onSaveUrl).toHaveBeenCalledWith('http://localhost:8080/items/42')
+    expect(props.onClose).toHaveBeenCalledTimes(1)
+    expect(props.onSelectTopic).not.toHaveBeenCalled()
+    expect(props.onSelectFeed).not.toHaveBeenCalled()
+  })
+
+  it('keeps a fetched save URL active after the entries list changes', () => {
+    const { onSaveUrl } = renderSaveSwitcher()
+
+    fireEvent.change(searchInput(), {
+      target: { value: 'https://example.com/story' },
+    })
+    fireEvent.keyDown(searchInput(), { key: 'ArrowDown' })
+    fireEvent.keyDown(searchInput(), { key: 'ArrowUp' })
+
+    expect(saveOption()).toHaveAttribute('aria-selected', 'true')
+    fireEvent.keyDown(searchInput(), { key: 'Enter' })
+    expect(onSaveUrl).toHaveBeenCalledWith('https://example.com/story')
+  })
+
+  it('does not offer the save entry without an onSaveUrl callback', () => {
+    renderSwitcher()
+
+    fireEvent.change(searchInput(), {
+      target: { value: 'https://example.com/story' },
+    })
+
+    expect(screen.queryByText('Save URL to Edition')).not.toBeInTheDocument()
+  })
+
+  it('still filters topics and feeds for a non-URL query', () => {
+    renderSaveSwitcher()
+
+    fireEvent.change(searchInput(), { target: { value: 'phtg' } })
+
+    expect(screen.getByRole('option', { name: 'Photography' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'Photography Weekly' })).toBeInTheDocument()
+    expect(screen.queryByText('Save URL to Edition')).not.toBeInTheDocument()
+  })
+
+  it('does not treat a URL containing whitespace as a save entry', () => {
+    renderSaveSwitcher()
+
+    fireEvent.change(searchInput(), {
+      target: { value: 'https://example.com/two words' },
+    })
+
+    expect(screen.queryByText('Save URL to Edition')).not.toBeInTheDocument()
+  })
+
+  it('hints that a URL can be pasted when capture is available', () => {
+    renderSaveSwitcher()
+
+    expect(searchInput()).toHaveAttribute(
+      'placeholder',
+      'Jump to a topic or feed, or paste a URL...',
+    )
+  })
+})
