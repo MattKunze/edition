@@ -7,8 +7,9 @@ import (
 	"github.com/obra/edition/internal/service"
 )
 
-// allowDeviceAction applies one per-IP device rate limiter.
-func allowDeviceAction(w http.ResponseWriter, r *http.Request, limiter *RateLimiter) bool {
+// allowRateLimited applies one per-IP rate limiter, answering 429 when the
+// client is over its budget.
+func allowRateLimited(w http.ResponseWriter, r *http.Request, limiter *RateLimiter) bool {
 	if limiter == nil {
 		return true
 	}
@@ -27,7 +28,7 @@ func (h *handlers) deviceAuthStart(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusServiceUnavailable, "device authorization is not configured")
 		return
 	}
-	if !allowDeviceAction(w, r, h.deviceStartLimiter) {
+	if !allowRateLimited(w, r, h.deviceStartLimiter) {
 		return
 	}
 	var request struct {
@@ -88,7 +89,7 @@ func (h *handlers) deviceAuthLookup(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusServiceUnavailable, "device authorization is not configured")
 		return
 	}
-	if !allowDeviceAction(w, r, h.deviceApproveLimiter) {
+	if !allowRateLimited(w, r, h.deviceApproveLimiter) {
 		return
 	}
 	lookup, err := h.deviceAuth.Lookup(r.Context(), r.URL.Query().Get("code"))
@@ -106,7 +107,7 @@ func (h *handlers) deviceAuthApprove(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusServiceUnavailable, "device authorization is not configured")
 		return
 	}
-	if !allowDeviceAction(w, r, h.deviceApproveLimiter) {
+	if !allowRateLimited(w, r, h.deviceApproveLimiter) {
 		return
 	}
 	var request struct {

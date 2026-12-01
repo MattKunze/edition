@@ -404,6 +404,41 @@ func TestPasskeyCloneRejected(t *testing.T) {
 	}
 }
 
+func TestPasskeyFinishLoginRejectsMissingCredentialUpdate(t *testing.T) {
+	ctx := context.Background()
+	d, _, pks, userID := newPasskeyTest(t)
+	authenticator := newSoftwareAuthenticator(t)
+	registerPasskey(t, pks, userID, authenticator)
+
+	challengeID, assertion, err := pks.BeginLogin(ctx, "", passkeyTestOrigin)
+	if err != nil {
+		t.Fatalf("BeginLogin: %v", err)
+	}
+	// Simulate the credential disappearing between assertion validation and
+	// the sign-count update: RAISE(IGNORE) skips the row write.
+	if _, err := d.Exec(ctx, `
+		CREATE TRIGGER ignore_passkey_update BEFORE UPDATE OF sign_count ON passkeys
+		BEGIN
+			SELECT RAISE(IGNORE);
+		END`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	body := authenticator.assertionBody(t, passkeyTestOrigin, passkeyTestRPID, assertion, userIDBytes(userID), 11)
+	if _, err := pks.FinishLogin(ctx, challengeID, passkeyTestOrigin, body); !errors.Is(err, service.ErrUnauthorized) {
+		t.Fatalf("FinishLogin without a sign-count update error = %v, want ErrUnauthorized", err)
+	}
+	if _, err := d.Exec(ctx, `DROP TRIGGER ignore_passkey_update`); err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+	var signCount int64
+	if err := d.QueryRow(ctx, `SELECT sign_count FROM passkeys WHERE credential_id = ?`, authenticator.credentialID).Scan(&signCount); err != nil {
+		t.Fatalf("read passkey counter: %v", err)
+	}
+	if signCount != 0 {
+		t.Errorf("stored sign_count = %d, want unchanged 0", signCount)
+	}
+}
+
 func TestPasskeyUsernameLogin(t *testing.T) {
 	ctx := context.Background()
 	_, _, pks, userID := newPasskeyTest(t)
@@ -499,5 +534,48 @@ func TestPasskeyOriginRules(t *testing.T) {
 	}
 	if _, _, err := bad.BeginRegistration(ctx, userID, httpsOrigin); !errors.Is(err, service.ErrInvalidInput) {
 		t.Fatalf("BeginRegistration with invalid configured origin error = %v, want ErrInvalidInput", err)
+	}
+}
+
+func TestPasskeyRPOriginsOnlyConfiguration(t *testing.T) {
+	ctx := context.Background()
+	d, auth, _, userID := newPasskeyTest(t)
+
+	const (
+		configuredOrigin = "https://magic-kingdom.trout-rigel.ts.net"
+		configuredRPID   = "magic-kingdom.trout-rigel.ts.net"
+		evilOrigin       = "https://evil.example"
+	)
+	pks := service.NewPasskeyService(d, auth, "", "", []string{configuredOrigin})
+
+	if !pks.PasskeysEnabledForOrigin(configuredOrigin) {
+		t.Fatalf("PasskeysEnabledForOrigin(%q) = false, want true from EDITION_RP_ORIGINS", configuredOrigin)
+	}
+	if pks.PasskeysEnabledForOrigin(evilOrigin) {
+		t.Fatalf("PasskeysEnabledForOrigin(%q) = true, want false for an origin outside EDITION_RP_ORIGINS", evilOrigin)
+	}
+
+	// A registration bound to the configured origin and the RPID derived from
+	// it succeeds with no EDITION_RP_ID or EDITION_PUBLIC_URL configured.
+	authenticator := newSoftwareAuthenticator(t)
+	challengeID, creation, err := pks.BeginRegistration(ctx, userID, configuredOrigin)
+	if err != nil {
+		t.Fatalf("BeginRegistration: %v", err)
+	}
+	if _, err := pks.FinishRegistration(ctx, userID, challengeID, "Configured RP origin", configuredOrigin,
+		authenticator.registrationBody(t, configuredOrigin, configuredRPID, creation)); err != nil {
+		t.Fatalf("FinishRegistration with the derived RPID: %v", err)
+	}
+
+	// A browser-submitted untrusted origin is evaluated against the configured
+	// origin list, never against the request's own origin.
+	evil := newSoftwareAuthenticator(t)
+	challengeID, creation, err = pks.BeginRegistration(ctx, userID, configuredOrigin)
+	if err != nil {
+		t.Fatalf("second BeginRegistration: %v", err)
+	}
+	if _, err := pks.FinishRegistration(ctx, userID, challengeID, "Evil", evilOrigin,
+		evil.registrationBody(t, evilOrigin, "evil.example", creation)); !errors.Is(err, service.ErrInvalidInput) {
+		t.Fatalf("FinishRegistration from an untrusted origin error = %v, want ErrInvalidInput", err)
 	}
 }

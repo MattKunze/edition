@@ -101,13 +101,13 @@ async function registerPeriodicSync(): Promise<void> {
   }
 }
 
-const LEGACY_API_CACHE = 'edition-api-v1'
-const API_CACHE_NAME = 'edition-api-v2'
+const LEGACY_API_CACHES = ['edition-api-v1', 'edition-api-v2']
+const API_CACHE_NAME = 'edition-api-v3'
 
 async function clearRuntimeCaches(): Promise<void> {
   if (typeof caches !== 'undefined') {
     await Promise.all([
-      caches.delete(LEGACY_API_CACHE),
+      ...LEGACY_API_CACHES.map((name) => caches.delete(name)),
       caches.delete(API_CACHE_NAME),
       clearImageCache(),
     ]).catch(() => {})
@@ -356,6 +356,7 @@ export function createSyncClient(options: SyncClientOptions = {}): SyncClient {
       teardownWorker()
       cleanupEvents?.()
       cleanupEvents = null
+      inlineCoordinator.invalidate()
     },
 
     syncNow,
@@ -377,6 +378,7 @@ export function createSyncClient(options: SyncClientOptions = {}): SyncClient {
 
     async clearLocalData() {
       this.stop()
+      inlineCoordinator.invalidate()
       await Promise.all([store.clearAll(), clearRuntimeCaches()])
       emit({
         phase: 'idle',

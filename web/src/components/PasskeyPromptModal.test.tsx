@@ -42,6 +42,38 @@ describe('PasskeyPromptModal', () => {
     expect(screen.getByLabelText('Passkey name')).toHaveValue('Test Mac')
   })
 
+  it('describes itself, focuses the dialog, and traps Tab focus inside', async () => {
+    render(
+      <PasskeyPromptModal
+        open
+        onRegisterPasskey={vi.fn(async () => ({}))}
+        onDismiss={vi.fn()}
+      />,
+    )
+    const dialog = screen.getByRole('dialog', { name: 'Set up a passkey' })
+    const description = screen.getByText(
+      'Sign in faster on this device with Face ID, Touch ID, or your password manager next time.',
+    )
+    expect(dialog).toHaveAttribute('aria-describedby', description.id)
+    expect(dialog).toHaveFocus()
+
+    const user = userEvent.setup()
+    const nameInput = screen.getByLabelText('Passkey name')
+    const addButton = screen.getByRole('button', { name: 'Add passkey' })
+    const dismissButton = screen.getByRole('button', { name: 'Not now' })
+
+    await user.tab()
+    expect(nameInput).toHaveFocus()
+    await user.tab()
+    expect(addButton).toHaveFocus()
+    await user.tab()
+    expect(dismissButton).toHaveFocus()
+    await user.tab()
+    expect(nameInput).toHaveFocus()
+    await user.tab({ shift: true })
+    expect(dismissButton).toHaveFocus()
+  })
+
   it('registers the trimmed device name and dismisses on success', async () => {
     const onRegisterPasskey = vi.fn(async () => ({}))
     const onDismiss = vi.fn()

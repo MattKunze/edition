@@ -31,13 +31,13 @@ describe('service worker security hygiene', () => {
     )
   })
 
-  it('does not cache /device navigation URLs in the shell cache', () => {
+  it('does not cache /device or /device/ navigation URLs in the shell cache', () => {
     const start = swSource.indexOf("if (request.mode === 'navigate')")
     const end = swSource.indexOf('// Content-hashed bundles')
     expect(start).toBeGreaterThan(-1)
     expect(end).toBeGreaterThan(start)
     const navigation = swSource.slice(start, end)
-    const deviceIndex = navigation.indexOf("url.pathname === '/device'")
+    const deviceIndex = navigation.indexOf('url.pathname.replace')
     const networkFirstIndex = navigation.indexOf(
       'networkFirst(request, SHELL_CACHE',
     )
@@ -49,6 +49,18 @@ describe('service worker security hygiene', () => {
     expect(deviceBranch).toContain('fetch(request)')
     expect(deviceBranch).toContain("'/index.html'")
     expect(deviceBranch).not.toContain('networkFirst')
+
+    const predicateEnd = navigation.indexOf(') {', deviceIndex)
+    expect(predicateEnd).toBeGreaterThan(deviceIndex)
+    const predicate = new Function(
+      'url',
+      `return ${navigation.slice(deviceIndex, predicateEnd)}`,
+    ) as unknown as (url: { pathname: string }) => boolean
+    expect(predicate({ pathname: '/device' })).toBe(true)
+    expect(predicate({ pathname: '/device/' })).toBe(true)
+    expect(predicate({ pathname: '/device//' })).toBe(true)
+    expect(predicate({ pathname: '/' })).toBe(false)
+    expect(predicate({ pathname: '/devices' })).toBe(false)
   })
 
   it('uses no Notification or push APIs', () => {

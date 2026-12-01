@@ -743,6 +743,34 @@ func TestLoginCookieSecureFlag(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("configured https public url", func(t *testing.T) {
+		secureCfg := testConfig()
+		secureCfg.AuthDisabled = false
+		secureCfg.Password = "correct horse battery staple"
+		secureCfg.PublicURL = "https://edition.example"
+		secureApp, err := app.New(ctx, secureCfg, app.WithDB(db.NewTestDB(t)))
+		if err != nil {
+			t.Fatalf("app.New with EDITION_PUBLIC_URL: %v", err)
+		}
+
+		request := httptest.NewRequest(http.MethodPost, "/api/auth/login",
+			strings.NewReader(`{"password":"correct horse battery staple"}`))
+		recorder := httptest.NewRecorder()
+		secureApp.Handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("login status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
+		}
+		for _, cookie := range recorder.Result().Cookies() {
+			if cookie.Name == api.SessionCookieName {
+				if !cookie.Secure {
+					t.Fatal("cookie Secure = false, want true with an HTTPS EDITION_PUBLIC_URL")
+				}
+				return
+			}
+		}
+		t.Fatalf("no %s cookie in login response", api.SessionCookieName)
+	})
 }
 
 // TestAppRunsHydrateJobsWithoutAI proves a server with no LunaRoute key still
@@ -1413,5 +1441,95 @@ func TestResetPasswordCLIUpdatesPassword(t *testing.T) {
 	}
 	if _, err := authService.AuthenticatePassword(ctx, "jesse", "old password 123"); !errors.Is(err, service.ErrUnauthorized) {
 		t.Fatalf("AuthenticatePassword with the old password error = %v, want ErrUnauthorized", err)
+	}
+}
+
+func TestResetPasswordCLITerminalReadsHiddenPassword(t *testing.T) {
+	ctx := context.Background()
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+
+	authService := service.NewAuthService(d)
+	if _, err := authService.SetupOwner(ctx, "jesse", "old password 123"); err != nil {
+		t.Fatalf("SetupOwner: %v", err)
+	}
+
+	const newPassword = "hidden terminal password"
+	oldRead, oldTerminal, oldStdin := cliReadPassword, stdinIsTerminal, cliStdin
+	t.Cleanup(func() { cliReadPassword, stdinIsTerminal, cliStdin = oldRead, oldTerminal, oldStdin })
+
+	readCalled := false
+	cliReadPassword = func(fd int) ([]byte, error) {
+		readCalled = true
+		if fd != int(os.Stdin.Fd()) {
+			t.Errorf("ReadPassword fd = %d, want os.Stdin fd %d", fd, int(os.Stdin.Fd()))
+		}
+		return []byte(newPassword), nil
+	}
+	stdinIsTerminal = func() bool { return true }
+	// Non-empty stdin proves the terminal path never falls back to bufio.
+	cliStdin = strings.NewReader("stdin password that must not be used\n")
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"reset-password"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI reset-password on a terminal = %d, want 0; stderr = %s", code, stderr.String())
+	}
+	if !readCalled {
+		t.Fatal("reset-password did not call the hidden terminal password reader")
+	}
+	if !strings.Contains(stderr.String(), "New password: ") {
+		t.Fatalf("reset-password stderr = %q, want the password prompt", stderr.String())
+	}
+	if !strings.HasSuffix(stderr.String(), "\n") {
+		t.Fatalf("reset-password stderr = %q, want a trailing newline after hidden input", stderr.String())
+	}
+	if _, err := authService.AuthenticatePassword(ctx, "jesse", newPassword); err != nil {
+		t.Fatalf("AuthenticatePassword with the terminal password: %v", err)
+	}
+	if _, err := authService.AuthenticatePassword(ctx, "jesse", "stdin password that must not be used"); !errors.Is(err, service.ErrUnauthorized) {
+		t.Fatalf("AuthenticatePassword with the unused stdin password error = %v, want ErrUnauthorized", err)
+	}
+}
+
+func TestResetPasswordCLIUnknownUsername(t *testing.T) {
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+	withResetPasswordStdin(t, "brand new password\n", false)
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"reset-password", "--username", "ghost", "--password-stdin"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("runCLI reset-password --username ghost = %d, want 1; stderr = %s", code, stderr.String())
+	}
+	const want = `user "ghost" not found`
+	if !strings.Contains(stderr.String(), want) {
+		t.Fatalf("reset-password stderr = %q, want it to contain %q", stderr.String(), want)
+	}
+	if strings.Contains(stderr.String(), "no database user exists") {
+		t.Fatalf("reset-password stderr = %q, want a username-specific message", stderr.String())
+	}
+}
+
+func TestResetPasswordCLIAmbiguousUser(t *testing.T) {
+	ctx := context.Background()
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+
+	authService := service.NewAuthService(d)
+	if _, err := authService.SetupOwner(ctx, "jesse", "old password 123"); err != nil {
+		t.Fatalf("SetupOwner: %v", err)
+	}
+	if _, err := d.Exec(ctx,
+		`INSERT INTO users (username, password_hash) VALUES ('other', 'x')`); err != nil {
+		t.Fatalf("insert second user: %v", err)
+	}
+	withResetPasswordStdin(t, "brand new password\n", false)
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"reset-password", "--password-stdin"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("runCLI reset-password with two users = %d, want 2; stderr = %s", code, stderr.String())
+	}
+	const want = "multiple users exist; pass --username <name>"
+	if !strings.Contains(stderr.String(), want) {
+		t.Fatalf("reset-password stderr = %q, want it to contain %q", stderr.String(), want)
 	}
 }

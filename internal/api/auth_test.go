@@ -308,7 +308,7 @@ func TestAuthBearerTokens(t *testing.T) {
 	d := db.NewTestDB(t)
 	tokens := service.NewTokenService(d)
 
-	dbToken, dbPlaintext, err := tokens.CreateToken(ctx, "iPhone Shortcut")
+	dbToken, dbPlaintext, err := tokens.CreateToken(ctx, "iPhone Shortcut", nil)
 	if err != nil {
 		t.Fatalf("CreateToken: %v", err)
 	}
@@ -331,7 +331,7 @@ func TestAuthBearerTokens(t *testing.T) {
 		if status != http.StatusNoContent {
 			t.Fatalf("status = %d, want %d", status, http.StatusNoContent)
 		}
-		listed, err := tokens.ListTokens(ctx)
+		listed, err := tokens.ListTokens(ctx, 0)
 		if err != nil {
 			t.Fatalf("ListTokens: %v", err)
 		}
@@ -359,11 +359,11 @@ func TestAuthBearerTokens(t *testing.T) {
 	})
 
 	t.Run("revoked database token is rejected", func(t *testing.T) {
-		revoked, revokedPlaintext, err := tokens.CreateToken(ctx, "Revoked")
+		revoked, revokedPlaintext, err := tokens.CreateToken(ctx, "Revoked", nil)
 		if err != nil {
 			t.Fatalf("CreateToken: %v", err)
 		}
-		if err := tokens.DeleteToken(ctx, revoked.ID); err != nil {
+		if err := tokens.DeleteToken(ctx, revoked.ID, 0); err != nil {
 			t.Fatalf("DeleteToken: %v", err)
 		}
 		req := httptest.NewRequest(http.MethodGet, "/api/saved", nil)
@@ -1076,6 +1076,29 @@ func TestAuthSessionCookieClaims(t *testing.T) {
 	malformed.AddCookie(&http.Cookie{Name: api.SessionCookieName, Value: "no-dot"})
 	if _, ok := auth.SessionFromRequest(malformed); ok {
 		t.Fatal("SessionFromRequest accepted a malformed cookie")
+	}
+}
+
+func TestAuthSecureCookiePolicy(t *testing.T) {
+	auth, err := api.NewAuthManager(testPassword, "", "secure-policy-secret")
+	if err != nil {
+		t.Fatalf("NewAuthManager: %v", err)
+	}
+
+	// Plain HTTP keeps the cookie insecure by default.
+	plain := postLogin(t, auth, passwordBody(t, testPassword))
+	assertStatus(t, plain, http.StatusOK)
+	if cookie := sessionCookie(t, plain); cookie.Secure {
+		t.Fatal("cookie Secure = true on plain HTTP without a configured public URL")
+	}
+
+	// A configured HTTPS public URL forces Secure even when the request
+	// itself arrived over plain HTTP (for example behind a TLS terminator).
+	forced := auth.WithSecureCookies(true)
+	secure := postLogin(t, forced, passwordBody(t, testPassword))
+	assertStatus(t, secure, http.StatusOK)
+	if cookie := sessionCookie(t, secure); !cookie.Secure {
+		t.Fatal("cookie Secure = false, want true when secure cookies are forced")
 	}
 }
 

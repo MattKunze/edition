@@ -23,6 +23,7 @@ type RouterDeps struct {
 	Passkeys             *service.PasskeyService
 	DeviceAuth           *service.DeviceAuthService
 	LoginLimiter         *RateLimiter
+	PasskeyBeginLimiter  *RateLimiter
 	DeviceStartLimiter   *RateLimiter
 	DeviceApproveLimiter *RateLimiter
 	Stream               *service.StreamService
@@ -44,6 +45,7 @@ type handlers struct {
 	passkeys             *service.PasskeyService
 	deviceAuth           *service.DeviceAuthService
 	loginLimiter         *RateLimiter
+	passkeyBeginLimiter  *RateLimiter
 	deviceStartLimiter   *RateLimiter
 	deviceApproveLimiter *RateLimiter
 	stream               *service.StreamService
@@ -72,6 +74,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 		passkeys:             deps.Passkeys,
 		deviceAuth:           deps.DeviceAuth,
 		loginLimiter:         deps.LoginLimiter,
+		passkeyBeginLimiter:  deps.PasskeyBeginLimiter,
 		deviceStartLimiter:   deps.DeviceStartLimiter,
 		deviceApproveLimiter: deps.DeviceApproveLimiter,
 		stream:               deps.Stream,

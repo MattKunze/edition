@@ -36,8 +36,9 @@ func NewTokenService(d *db.DB) *TokenService {
 
 // CreateToken mints a new API token, stores only its SHA-256 hash, and returns
 // the token record plus a plaintext value that can never be retrieved again.
-func (s *TokenService) CreateToken(ctx context.Context, name string) (model.APIToken, string, error) {
-	return s.CreateTokenTx(ctx, s.db, name, nil)
+// A non-nil userID binds the token to a local account.
+func (s *TokenService) CreateToken(ctx context.Context, name string, userID *int64) (model.APIToken, string, error) {
+	return s.CreateTokenTx(ctx, s.db, name, userID)
 }
 
 // CreateTokenTx mints a token on exec so callers that already hold a write
@@ -71,11 +72,19 @@ func (s *TokenService) CreateTokenTx(ctx context.Context, exec db.DBTX, name str
 }
 
 // ListTokens returns token metadata newest first, never hashes or plaintext.
-func (s *TokenService) ListTokens(ctx context.Context) ([]model.APIToken, error) {
-	rows, err := s.db.Query(ctx, `
+// A positive userID limits the result to that user's tokens plus legacy
+// tokens that predate the user_id migration.
+func (s *TokenService) ListTokens(ctx context.Context, userID int64) ([]model.APIToken, error) {
+	query := `
 		SELECT id, name, token_prefix, created_at, last_used_at
-		FROM api_tokens
-		ORDER BY created_at DESC, id DESC`)
+		FROM api_tokens`
+	args := []any{}
+	if userID > 0 {
+		query += ` WHERE user_id = ? OR user_id IS NULL`
+		args = append(args, userID)
+	}
+	query += ` ORDER BY created_at DESC, id DESC`
+	rows, err := s.db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list api tokens: %w", err)
 	}
@@ -96,9 +105,16 @@ func (s *TokenService) ListTokens(ctx context.Context) ([]model.APIToken, error)
 	return tokens, nil
 }
 
-// DeleteToken revokes the token with the given id.
-func (s *TokenService) DeleteToken(ctx context.Context, id int64) error {
-	result, err := s.db.Exec(ctx, `DELETE FROM api_tokens WHERE id = ?`, id)
+// DeleteToken revokes the token with the given id. A positive userID limits
+// the deletion to that user's tokens plus legacy tokens with no owner.
+func (s *TokenService) DeleteToken(ctx context.Context, id, userID int64) error {
+	query := `DELETE FROM api_tokens WHERE id = ?`
+	args := []any{id}
+	if userID > 0 {
+		query += ` AND (user_id = ? OR user_id IS NULL)`
+		args = append(args, userID)
+	}
+	result, err := s.db.Exec(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("delete api token: %w", err)
 	}

@@ -18,6 +18,10 @@ import (
 // ErrUnauthorized reports credentials that do not match a known user.
 var ErrUnauthorized = errors.New("unauthorized")
 
+// ErrAmbiguousUser reports a password reset that omitted a username while
+// more than one user exists, so the target account cannot be inferred.
+var ErrAmbiguousUser = errors.New("multiple users exist; specify --username")
+
 const (
 	sessionSecretKey = "session_secret"
 	passwordMinBytes = 8
@@ -135,7 +139,7 @@ func (s *AuthService) SetupOwner(ctx context.Context, username, password string)
 func (s *AuthService) AuthenticatePassword(ctx context.Context, username, password string) (*model.User, error) {
 	user, hash, err := s.resolveUser(ctx, username)
 	if err != nil {
-		if !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrInvalidInput) {
+		if !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrInvalidInput) && !errors.Is(err, ErrAmbiguousUser) {
 			return nil, err
 		}
 		// Unknown user: burn the same bcrypt time as a wrong password.
@@ -196,7 +200,7 @@ func (s *AuthService) BumpSessionVersion(ctx context.Context, userID int64) erro
 }
 
 // resolveUser selects a user by username, or the only user when username is
-// empty. More than one user with an empty username is ErrInvalidInput.
+// empty. More than one user with an empty username is ErrAmbiguousUser.
 func (s *AuthService) resolveUser(ctx context.Context, username string) (*model.User, string, error) {
 	if username = normalizeUsername(username); username != "" {
 		return s.getUser(ctx, s.db, `WHERE lower(username) = ?`, username)
@@ -209,7 +213,7 @@ func (s *AuthService) resolveUser(ctx context.Context, username string) (*model.
 	case count == 0:
 		return nil, "", ErrNotFound
 	case count > 1:
-		return nil, "", ErrInvalidInput
+		return nil, "", ErrAmbiguousUser
 	}
 	return s.getUser(ctx, s.db, `ORDER BY id LIMIT 1`)
 }

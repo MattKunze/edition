@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -251,6 +252,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 	passkeyService := service.NewPasskeyService(d, authService, cfg.PublicURL, cfg.RPID, cfg.RPOrigins)
 	deviceAuthService := service.NewDeviceAuthService(d, tokenService, cfg.PublicURL)
 	loginLimiter := api.NewRateLimiter(10, 5*time.Minute)
+	passkeyBeginLimiter := api.NewRateLimiter(20, 5*time.Minute)
 	deviceStartLimiter := api.NewRateLimiter(10, 5*time.Minute)
 	deviceApproveLimiter := api.NewRateLimiter(15, 5*time.Minute)
 
@@ -266,6 +268,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		WithAuthStore(authStoreAdapter{auth: authService}).
 		WithAuthDisabled(cfg.AuthDisabled).
 		WithLoginRateLimiter(loginLimiter).
+		WithSecureCookies(strings.HasPrefix(strings.ToLower(cfg.PublicURL), "https://")).
 		WithPasskeysEnabled(func(r *http.Request) bool {
 			return passkeyService.PasskeysEnabledForOrigin(api.RequestOrigin(r))
 		})
@@ -284,6 +287,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Passkeys:             passkeyService,
 		DeviceAuth:           deviceAuthService,
 		LoginLimiter:         loginLimiter,
+		PasskeyBeginLimiter:  passkeyBeginLimiter,
 		DeviceStartLimiter:   deviceStartLimiter,
 		DeviceApproveLimiter: deviceApproveLimiter,
 		Stream:               stream,

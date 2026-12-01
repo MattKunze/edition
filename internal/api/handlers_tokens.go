@@ -6,13 +6,22 @@ import (
 	"github.com/obra/edition/internal/model"
 )
 
+// tokenScopeUserID returns the local account behind the browser session, or
+// zero when authentication is disabled or the session has no database user.
+func (h *handlers) tokenScopeUserID(r *http.Request) int64 {
+	if claims, ok := SessionFromContext(r.Context()); ok && claims.UserID > 0 {
+		return claims.UserID
+	}
+	return 0
+}
+
 // listTokens returns API token metadata, never hashes or plaintext.
 func (h *handlers) listTokens(w http.ResponseWriter, r *http.Request) {
 	if h.tokens == nil {
 		WriteError(w, http.StatusServiceUnavailable, "tokens unavailable")
 		return
 	}
-	tokens, err := h.tokens.ListTokens(r.Context())
+	tokens, err := h.tokens.ListTokens(r.Context(), h.tokenScopeUserID(r))
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -35,7 +44,11 @@ func (h *handlers) createToken(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSONBody(w, r, &body) {
 		return
 	}
-	token, plaintext, err := h.tokens.CreateToken(r.Context(), body.Name)
+	var userID *int64
+	if id := h.tokenScopeUserID(r); id > 0 {
+		userID = &id
+	}
+	token, plaintext, err := h.tokens.CreateToken(r.Context(), body.Name, userID)
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -57,7 +70,7 @@ func (h *handlers) deleteToken(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := h.tokens.DeleteToken(r.Context(), id); err != nil {
+	if err := h.tokens.DeleteToken(r.Context(), id, h.tokenScopeUserID(r)); err != nil {
 		writeServiceError(w, err)
 		return
 	}

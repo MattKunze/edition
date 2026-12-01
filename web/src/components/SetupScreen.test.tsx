@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { SetupScreen } from './SetupScreen'
@@ -80,7 +80,7 @@ describe('SetupScreen', () => {
     expect(onSetup).not.toHaveBeenCalled()
   })
 
-  it('requires a password of at least 8 characters', async () => {
+  it('requires a password of at least 8 UTF-8 bytes', async () => {
     const onSetup = vi.fn(async () => {})
     render(<SetupScreen onSetup={onSetup} />)
 
@@ -88,9 +88,30 @@ describe('SetupScreen', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create account' }))
 
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Password must be at least 8 characters.',
+      'Password must be at least 8 bytes.',
     )
     expect(onSetup).not.toHaveBeenCalled()
+  })
+
+  it('accepts multibyte passwords that reach 8 bytes with fewer characters', async () => {
+    const onSetup = vi.fn(async () => {})
+    render(<SetupScreen onSetup={onSetup} />)
+
+    fireEvent.change(screen.getByLabelText('Username'), {
+      target: { value: 'jesse' },
+    })
+    fireEvent.change(screen.getByLabelText('Password'), {
+      target: { value: '🚀🚀🚀' },
+    })
+    fireEvent.change(screen.getByLabelText('Confirm password'), {
+      target: { value: '🚀🚀🚀' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
+
+    await waitFor(() =>
+      expect(onSetup).toHaveBeenCalledWith('jesse', '🚀🚀🚀'),
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('rejects passwords longer than 72 UTF-8 bytes', async () => {

@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/obra/edition/internal/app"
 	"github.com/obra/edition/internal/clustering"
 	"github.com/obra/edition/internal/config"
@@ -29,13 +31,15 @@ import (
 )
 
 // cliStdin and stdinIsTerminal are package variables so tests can supply
-// input and pretend whether a terminal is attached.
+// input and pretend whether a terminal is attached. cliReadPassword reads a
+// password without echo when a terminal is present.
 var (
 	cliStdin        io.Reader = os.Stdin
 	stdinIsTerminal           = func() bool {
 		info, err := os.Stdin.Stat()
 		return err == nil && info.Mode()&os.ModeCharDevice != 0
 	}
+	cliReadPassword = term.ReadPassword
 )
 
 // main runs the CLI and exits with its status code.
@@ -123,18 +127,36 @@ func runResetPassword(args []string, stdout, stderr io.Writer) int {
 	}
 	defer d.Close()
 
-	if !*passwordStdin {
+	var password string
+	if !*passwordStdin && stdinIsTerminal() {
 		fmt.Fprint(stderr, "New password: ")
+		raw, err := cliReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(stderr)
+		if err != nil {
+			fmt.Fprintf(stderr, "edition reset-password: read password: %v\n", err)
+			return 1
+		}
+		password = strings.TrimRight(string(raw), "\r\n")
+	} else {
+		if !*passwordStdin {
+			fmt.Fprint(stderr, "New password: ")
+		}
+		line, err := bufio.NewReader(cliStdin).ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			fmt.Fprintf(stderr, "edition reset-password: read password: %v\n", err)
+			return 1
+		}
+		password = strings.TrimRight(line, "\r\n")
 	}
-	password, err := bufio.NewReader(cliStdin).ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		fmt.Fprintf(stderr, "edition reset-password: read password: %v\n", err)
-		return 1
-	}
-	password = strings.TrimRight(password, "\r\n")
 
 	user, err := service.NewAuthService(d).ResetPassword(ctx, *username, password)
 	switch {
+	case errors.Is(err, service.ErrAmbiguousUser):
+		fmt.Fprintln(stderr, "edition reset-password: multiple users exist; pass --username <name>")
+		return 2
+	case errors.Is(err, service.ErrNotFound) && strings.TrimSpace(*username) != "":
+		fmt.Fprintf(stderr, "edition reset-password: user %q not found\n", *username)
+		return 1
 	case errors.Is(err, service.ErrNotFound):
 		fmt.Fprintln(stderr, "no database user exists; complete first-run setup in the web UI or set EDITION_PASSWORD")
 		return 1

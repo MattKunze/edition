@@ -12,8 +12,9 @@ const inputClass = 'mt-1.5 min-h-[44px] w-full rounded-lg border border-border b
 function validate(username: string, password: string, confirm: string): string | null {
   if (!username) return 'Enter a username.'
   if (!USERNAME_PATTERN.test(username)) return 'Use 1-40 letters, numbers, dots, dashes, or underscores for the username.'
-  if (password.length < 8) return 'Password must be at least 8 characters.'
-  if (new TextEncoder().encode(password).length > 72) return 'Password must be 72 bytes or fewer.'
+  const bytes = new TextEncoder().encode(password).length
+  if (bytes < 8) return 'Password must be at least 8 bytes.'
+  if (bytes > 72) return 'Password must be 72 bytes or fewer.'
   if (password !== confirm) return 'Passwords do not match.'
   return null
 }

@@ -323,8 +323,11 @@ func TestAuthServiceResetPassword(t *testing.T) {
 		`INSERT INTO users (username, password_hash) VALUES ('other', 'x')`); err != nil {
 		t.Fatalf("insert second user: %v", err)
 	}
-	if _, err := svc.ResetPassword(ctx, "", "another-password"); !errors.Is(err, service.ErrInvalidInput) {
-		t.Errorf("ResetPassword without username and two users error = %v, want ErrInvalidInput", err)
+	if _, err := svc.ResetPassword(ctx, "", "another-password"); !errors.Is(err, service.ErrAmbiguousUser) {
+		t.Errorf("ResetPassword without username and two users error = %v, want ErrAmbiguousUser", err)
+	}
+	if got := service.ErrAmbiguousUser.Error(); got != "multiple users exist; specify --username" {
+		t.Errorf("ErrAmbiguousUser message = %q, want %q", got, "multiple users exist; specify --username")
 	}
 }
 

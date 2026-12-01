@@ -29,6 +29,7 @@ import (
 	"github.com/fxamacker/cbor/v2"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/protocol/webauthncose"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/obra/edition/internal/api"
 	"github.com/obra/edition/internal/db"
@@ -104,6 +105,7 @@ func newAuthTestServer(t *testing.T, authDisabled bool) *authTestServer {
 	passkeys := service.NewPasskeyService(d, authService, "", "", nil)
 	deviceAuth := service.NewDeviceAuthService(d, tokens, "https://edition.example")
 	loginLimiter := api.NewRateLimiter(10, 5*time.Minute)
+	passkeyBeginLimiter := api.NewRateLimiter(20, 5*time.Minute)
 	deviceStartLimiter := api.NewRateLimiter(10, 5*time.Minute)
 	deviceApproveLimiter := api.NewRateLimiter(15, 5*time.Minute)
 
@@ -126,6 +128,7 @@ func newAuthTestServer(t *testing.T, authDisabled bool) *authTestServer {
 		Passkeys:             passkeys,
 		DeviceAuth:           deviceAuth,
 		LoginLimiter:         loginLimiter,
+		PasskeyBeginLimiter:  passkeyBeginLimiter,
 		DeviceStartLimiter:   deviceStartLimiter,
 		DeviceApproveLimiter: deviceApproveLimiter,
 		Stream:               stream,
@@ -641,7 +644,7 @@ func TestPasskeyHTTPFlow(t *testing.T) {
 func TestPasskeyLoginRejectsBearer(t *testing.T) {
 	srv := newAuthTestServer(t, false)
 	authTestSetupOwner(t, srv)
-	token, plaintext, err := srv.tokens.CreateToken(context.Background(), "cli")
+	token, plaintext, err := srv.tokens.CreateToken(context.Background(), "cli", nil)
 	if err != nil {
 		t.Fatalf("CreateToken: %v", err)
 	}
@@ -929,6 +932,109 @@ func TestDeviceStartRateLimit(t *testing.T) {
 	authTestWantStatus(t, response, payload, http.StatusTooManyRequests)
 	if response.Header.Get("Retry-After") == "" {
 		t.Fatal("429 response has no Retry-After header")
+	}
+}
+
+func TestPasskeyLoginBeginRateLimit(t *testing.T) {
+	srv := newAuthTestServer(t, false)
+
+	for i := 0; i < 20; i++ {
+		response, payload := authTestRequest(t, &http.Client{}, http.MethodPost,
+			srv.url("/api/auth/passkey/login/begin"), nil, nil, "")
+		authTestWantStatus(t, response, payload, http.StatusOK)
+	}
+	response, payload := authTestRequest(t, &http.Client{}, http.MethodPost,
+		srv.url("/api/auth/passkey/login/begin"), nil, nil, "")
+	authTestWantStatus(t, response, payload, http.StatusTooManyRequests)
+	if got := response.Header.Get("Retry-After"); got == "" {
+		t.Fatal("429 response has no Retry-After header")
+	}
+	if got := authTestError(t, payload); got != "too many requests" {
+		t.Fatalf("rate limit error = %q, want too many requests", got)
+	}
+}
+
+func TestTokenSettingsScopedToSessionUser(t *testing.T) {
+	ctx := context.Background()
+	srv := newAuthTestServer(t, false)
+	ownerCookie := authTestSetupOwner(t, srv)
+
+	var legacyID int64
+	if err := srv.db.WriteQueryRow(ctx, `
+		INSERT INTO api_tokens (name, token_prefix, token_hash, user_id)
+		VALUES ('legacy null user', 'ed_legacy0', 'legacy-null-hash', NULL)
+		RETURNING id`).Scan(&legacyID); err != nil {
+		t.Fatalf("insert legacy token: %v", err)
+	}
+
+	response, payload := authTestRequest(t, &http.Client{}, http.MethodPost, srv.url("/api/settings/tokens"),
+		map[string]string{"name": "owner token"}, ownerCookie, "")
+	authTestWantStatus(t, response, payload, http.StatusCreated)
+	var ownerCreated struct {
+		Token model.APIToken `json:"token"`
+	}
+	authTestDecode(t, payload, &ownerCreated)
+
+	hash, err := bcrypt.GenerateFromPassword([]byte("second user password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash second user password: %v", err)
+	}
+	if _, err := srv.db.Exec(ctx, `
+		INSERT INTO users (username, password_hash, role, session_version)
+		VALUES ('other', ?, 'owner', 1)`, string(hash)); err != nil {
+		t.Fatalf("insert second user: %v", err)
+	}
+	response, payload = authTestRequest(t, &http.Client{}, http.MethodPost, srv.url("/api/auth/login"),
+		map[string]string{"username": "other", "password": "second user password"}, nil, "")
+	authTestWantStatus(t, response, payload, http.StatusOK)
+	otherCookie := authTestSessionCookie(t, response)
+
+	response, payload = authTestRequest(t, &http.Client{}, http.MethodPost, srv.url("/api/settings/tokens"),
+		map[string]string{"name": "other token"}, otherCookie, "")
+	authTestWantStatus(t, response, payload, http.StatusCreated)
+	var otherCreated struct {
+		Token model.APIToken `json:"token"`
+	}
+	authTestDecode(t, payload, &otherCreated)
+
+	tokenIDs := func(payload []byte) map[int64]bool {
+		var listed struct {
+			Tokens []model.APIToken `json:"tokens"`
+		}
+		authTestDecode(t, payload, &listed)
+		ids := make(map[int64]bool, len(listed.Tokens))
+		for _, token := range listed.Tokens {
+			ids[token.ID] = true
+		}
+		return ids
+	}
+
+	// The second user sees only its own token plus unmigrated NULL tokens.
+	response, payload = authTestRequest(t, &http.Client{}, http.MethodGet, srv.url("/api/settings/tokens"), nil, otherCookie, "")
+	authTestWantStatus(t, response, payload, http.StatusOK)
+	otherIDs := tokenIDs(payload)
+	if !otherIDs[legacyID] || !otherIDs[otherCreated.Token.ID] {
+		t.Fatalf("second user's token list = %v, want legacy %d and own %d", otherIDs, legacyID, otherCreated.Token.ID)
+	}
+	if otherIDs[ownerCreated.Token.ID] {
+		t.Fatalf("second user's token list = %v, want owner token %d hidden", otherIDs, ownerCreated.Token.ID)
+	}
+
+	// The second user cannot revoke the owner's token.
+	response, payload = authTestRequest(t, &http.Client{}, http.MethodDelete,
+		srv.url(fmt.Sprintf("/api/settings/tokens/%d", ownerCreated.Token.ID)), nil, otherCookie, "")
+	authTestWantStatus(t, response, payload, http.StatusNotFound)
+
+	// The owner still sees the legacy NULL token and its own token, never the
+	// second user's token.
+	response, payload = authTestRequest(t, &http.Client{}, http.MethodGet, srv.url("/api/settings/tokens"), nil, ownerCookie, "")
+	authTestWantStatus(t, response, payload, http.StatusOK)
+	ownerIDs := tokenIDs(payload)
+	if !ownerIDs[legacyID] || !ownerIDs[ownerCreated.Token.ID] {
+		t.Fatalf("owner token list = %v, want legacy %d and owner %d", ownerIDs, legacyID, ownerCreated.Token.ID)
+	}
+	if ownerIDs[otherCreated.Token.ID] {
+		t.Fatalf("owner token list = %v, want other user's token %d hidden", ownerIDs, otherCreated.Token.ID)
 	}
 }
 

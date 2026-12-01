@@ -159,6 +159,8 @@ function describeError(error: unknown, action: string): string {
 }
 
 const EDITION_POLL_INTERVAL_MS = 4000
+const LOCAL_SIGNOUT_WARNING =
+  'Signed out on this device. Could not reach server to end the remote session.'
 
 function defaultFilterForScope(scope: StreamScope): StreamFilter {
   return scope === 'feed' || scope === 'frontpage' ? 'all' : 'unread'
@@ -629,7 +631,9 @@ export function useReaderStore(
       streamQuery: StreamQuery,
       opts?: { replaceItems?: boolean },
     ): Promise<boolean> => {
+      const sessionGen = sessionGenRef.current
       const corpus = await offlineStore.loadCorpus()
+      if (sessionGen !== sessionGenRef.current) return false
       setPendingSyncCount(corpus.outbox.length)
       prevPendingRef.current = corpus.outbox.length
       if (corpus.syncMeta) {
@@ -655,6 +659,7 @@ export function useReaderStore(
         offlineStore.loadSidebar(),
         offlineStore.loadStream(cacheKey),
       ])
+      if (sessionGen !== sessionGenRef.current) return false
       let served = false
       if (cachedSidebar) {
         setSidebar(applyQueuedMutationsToSidebar(cachedSidebar, corpus.outbox))
@@ -673,6 +678,7 @@ export function useReaderStore(
 
   useEffect(() => {
     const unsubscribe = syncClient.subscribe((status) => {
+      const sessionGen = sessionGenRef.current
       setSyncing(status.phase === 'syncing')
       setSyncPhase(status.phase)
       const previousPending = prevPendingRef.current
@@ -710,10 +716,14 @@ export function useReaderStore(
         }
         void hydrateFromLocalCorpus(streamQueryRef.current, {
           replaceItems: itemsRef.current.length === 0 || isBrowserOffline(),
+        }).then(() => {
+          if (sessionGen !== sessionGenRef.current) {
+            return
+          }
+          if (flushedAll && !isBrowserOffline()) {
+            void refreshRef.current?.()
+          }
         })
-        if (flushedAll && !isBrowserOffline()) {
-          void refreshRef.current?.()
-        }
       }
     })
     return () => {
@@ -1067,6 +1077,7 @@ export function useReaderStore(
 
   const login = useCallback(
     async (password: string, username?: string): Promise<boolean> => {
+      setError(null)
       try {
         const status = await apiClient.login(password, username)
         applyAuth(
@@ -1081,7 +1092,11 @@ export function useReaderStore(
         if (err instanceof ApiError && err.status === 401) {
           return false
         }
-        setError(describeError(err, 'sign in'))
+        setError(
+          err instanceof Error && err.message.length > 0
+            ? err.message
+            : 'Could not sign in.',
+        )
         return false
       }
     },
@@ -1117,35 +1132,38 @@ export function useReaderStore(
     setOfferPasskeyEnrollment(false)
   }, [])
 
-  const logout = useCallback(async () => {
-    try {
-      await apiClient.logout()
-      await clearLocalSession()
-      setAuth((prev) => {
-        const next =
-          prev && prev.auth_enabled ? { ...prev, authenticated: false } : prev
-        if (next) {
-          void offlineStore.saveAuth(next)
-        }
-        return next
-      })
-      setOfferPasskeyEnrollment(false)
-    } catch (err) {
-      setError(describeError(err, 'sign out'))
-    }
+  const finishLocalSignOut = useCallback(async (failure: unknown) => {
+    await clearLocalSession()
+    setAuth((prev) => {
+      const next = prev ? { ...prev, authenticated: false, auth_method: undefined } : { auth_enabled: true, authenticated: false }
+      void offlineStore.saveAuth(next)
+      return next
+    })
+    setOfferPasskeyEnrollment(false)
+    setError(failure ? LOCAL_SIGNOUT_WARNING : null)
   }, [clearLocalSession, offlineStore])
 
-  const logoutAll = useCallback(async () => {
+  const logout = useCallback(async () => {
+    let failure: unknown = null
     try {
-      const status = await apiClient.logoutAll()
-      await clearLocalSession()
-      setAuth(status)
-      void offlineStore.saveAuth(status)
-      setOfferPasskeyEnrollment(false)
+      await apiClient.logout()
     } catch (err) {
-      setError(describeError(err, 'sign out everywhere'))
+      failure = err
+    } finally {
+      await finishLocalSignOut(failure)
     }
-  }, [clearLocalSession, offlineStore])
+  }, [finishLocalSignOut])
+
+  const logoutAll = useCallback(async () => {
+    let failure: unknown = null
+    try {
+      await apiClient.logoutAll()
+    } catch (err) {
+      failure = err
+    } finally {
+      await finishLocalSignOut(failure)
+    }
+  }, [finishLocalSignOut])
 
   const selectScope = useCallback(
     (nextScope: StreamScope, nextScopeId: number | null = null) => {
@@ -1316,8 +1334,12 @@ export function useReaderStore(
   refreshRef.current = refresh
 
   const syncNow = useCallback(async () => {
+    const sessionGen = sessionGenRef.current
     await syncClient.syncNow()
-    if (syncClient.getStatus().authExpired) {
+    if (
+      sessionGen !== sessionGenRef.current ||
+      syncClient.getStatus().authExpired
+    ) {
       return
     }
     if (!isBrowserOffline()) {

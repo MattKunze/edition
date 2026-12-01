@@ -81,6 +81,7 @@ type AuthManager struct {
 	authDisabled  bool
 	passkeys      func(*http.Request) bool
 	loginLimiter  *RateLimiter
+	forceSecure   bool
 }
 
 // TokenVerifier checks a plaintext Bearer token against stored credentials.
@@ -196,6 +197,14 @@ func (a *AuthManager) WithPasskeysEnabled(enabled func(*http.Request) bool) *Aut
 // WithLoginRateLimiter throttles password login attempts per client IP.
 func (a *AuthManager) WithLoginRateLimiter(limiter *RateLimiter) *AuthManager {
 	a.loginLimiter = limiter
+	return a
+}
+
+// WithSecureCookies forces the Secure flag on session cookies even when a
+// request arrives over plain HTTP, for deployments whose configured public
+// URL is HTTPS behind a TLS terminator.
+func (a *AuthManager) WithSecureCookies(force bool) *AuthManager {
+	a.forceSecure = force
 	return a
 }
 
@@ -330,7 +339,7 @@ func (a *AuthManager) setSessionCookie(w http.ResponseWriter, r *http.Request, v
 		Expires:  expires,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   secureCookie(r),
+		Secure:   a.secureCookie(r),
 	})
 }
 
@@ -502,8 +511,8 @@ func (a *AuthManager) LogoutHandler() http.HandlerFunc {
 // secureCookie reports whether the session cookie must carry the Secure flag.
 // TLS requests are secure, and reverse proxies report HTTPS through
 // X-Forwarded-Proto.
-func secureCookie(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+func (a *AuthManager) secureCookie(r *http.Request) bool {
+	return a.forceSecure || r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
 // checkPassword verifies candidate against the configured credentials. A

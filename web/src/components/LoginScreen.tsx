@@ -18,19 +18,21 @@ export function LoginScreen({ auth, onLogin, onPasskeyLogin, error }: LoginScree
   const [pending, setPending] = useState(false)
   const [passPending, setPassPending] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  const [invalidCredentials, setInvalidCredentials] = useState(false)
   const busy = pending || passPending
   const showPasskey = Boolean(onPasskeyLogin) && isPasskeySupported() &&
     Boolean(auth?.passkeys_enabled) && (auth?.passkey_count ?? 0) > 0
-  const alert = message ?? error ?? null
+  const alert = message ?? error ?? (invalidCredentials ? 'Incorrect password.' : null)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
     if (busy) return
     setPending(true)
     setMessage(null)
+    setInvalidCredentials(false)
     const accepted = await onLogin(password)
     setPending(false)
-    if (!accepted) setMessage('Incorrect password.')
+    if (!accepted) setInvalidCredentials(true)
   }
 
   async function handlePasskey(): Promise<void> {
@@ -68,7 +70,7 @@ export function LoginScreen({ auth, onLogin, onPasskeyLogin, error }: LoginScree
         <form noValidate onSubmit={handleSubmit} className={showPasskey ? '' : 'mt-8'}>
           <label htmlFor="login-password" className="block text-[13px] font-medium text-prose">Password</label>
           <input id="login-password" type="password" aria-label="Password" autoComplete="current-password" value={password}
-            className={inputClass} onChange={(event) => { setPassword(event.target.value); setMessage(null) }} />
+            className={inputClass} onChange={(event) => { setPassword(event.target.value); setMessage(null); setInvalidCredentials(false) }} />
           {alert ? <p role="alert" className="mt-3 text-[13px] text-crimson">{alert}</p> : null}
           <button type="submit" disabled={busy} className={`mt-5 ${primaryClass}`}>Sign in</button>
         </form>

@@ -31,6 +31,7 @@ export interface RunSyncOptions {
   flushOnly?: boolean
   warmImages?: boolean
   now?: () => number
+  isStale?: () => boolean
 }
 
 function buildMutationRequest(mutation: OfflineMutation): {
@@ -184,6 +185,7 @@ export async function runSyncCycle(options: RunSyncOptions): Promise<SyncStatus>
     flushOnly = false,
     warmImages = true,
     now = () => Date.now(),
+    isStale = () => false,
   } = options
 
   const makeStatus = async (
@@ -325,6 +327,16 @@ export async function runSyncCycle(options: RunSyncOptions): Promise<SyncStatus>
   }
 
   const snapshot = (await syncResponse.json()) as SyncSnapshot
+
+  if (isStale()) {
+    return makeStatus({
+      phase: 'idle',
+      authExpired: false,
+      dataChanged: false,
+      error: null,
+    })
+  }
+
   const nextMeta = await store.applySyncSnapshot(snapshot)
 
   const snapshotChanged =
@@ -375,6 +387,7 @@ export class SyncCoordinator {
   private rerunRequested = false
   private rerunForceFull = false
   private rerunFlushOnly = true
+  private generation = 0
   private lastStatus: SyncStatus
 
   constructor(options: SyncCoordinatorOptions) {
@@ -396,6 +409,13 @@ export class SyncCoordinator {
 
   getStatus(): SyncStatus {
     return this.lastStatus
+  }
+
+  invalidate(): void {
+    this.generation += 1
+    this.rerunRequested = false
+    this.rerunForceFull = false
+    this.rerunFlushOnly = true
   }
 
   sync(opts?: { forceFull?: boolean; flushOnly?: boolean }): Promise<SyncStatus> {
@@ -424,6 +444,7 @@ export class SyncCoordinator {
     initialForceFull: boolean,
     initialFlushOnly: boolean,
   ): Promise<SyncStatus> {
+    const generation = this.generation
     let forceFull = initialForceFull
     let flushOnly = initialFlushOnly
     let finalStatus = this.lastStatus
@@ -433,6 +454,9 @@ export class SyncCoordinator {
         this.store.loadSyncMeta(),
         this.store.listMutations(),
       ])
+      if (generation !== this.generation) {
+        return this.lastStatus
+      }
       this.emit({
         phase: 'syncing',
         syncMeta,
@@ -450,7 +474,11 @@ export class SyncCoordinator {
         flushOnly,
         warmImages: this.warmImages,
         now: this.now,
+        isStale: () => generation !== this.generation,
       })
+      if (generation !== this.generation) {
+        return this.lastStatus
+      }
       this.emit(finalStatus)
 
       if (!this.rerunRequested || finalStatus.authExpired || finalStatus.phase === 'offline') {

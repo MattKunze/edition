@@ -208,10 +208,10 @@ func TestRateLimitClientIP(t *testing.T) {
 		want       string
 	}{
 		{
-			name:       "loopback trusts forwarded for",
+			name:       "loopback parses from the right",
 			remoteAddr: "127.0.0.1:54321",
 			xff:        "203.0.113.7, 10.1.2.3",
-			want:       "203.0.113.7",
+			want:       "10.1.2.3",
 		},
 		{
 			name:       "ipv6 loopback trusts forwarded for",
@@ -226,10 +226,40 @@ func TestRateLimitClientIP(t *testing.T) {
 			want:       "203.0.113.50",
 		},
 		{
-			name:       "other private peer trusts forwarded for",
+			name:       "RFC1918 LAN peer ignores forwarded for",
 			remoteAddr: "10.0.0.5:1234",
 			xff:        "203.0.113.51, 10.0.0.5",
-			want:       "203.0.113.51",
+			want:       "10.0.0.5",
+		},
+		{
+			name:       "192.168 LAN peer cannot spoof forwarded for",
+			remoteAddr: "192.168.1.50:5555",
+			xff:        "1.2.3.4",
+			want:       "192.168.1.50",
+		},
+		{
+			name:       "ten dot LAN peer cannot spoof forwarded for",
+			remoteAddr: "10.1.2.3:5555",
+			xff:        "1.2.3.4",
+			want:       "10.1.2.3",
+		},
+		{
+			name:       "docker bridge extracts right-most untrusted hop",
+			remoteAddr: "172.17.0.1:41234",
+			xff:        "1.2.3.4, 100.64.0.9",
+			want:       "100.64.0.9",
+		},
+		{
+			name:       "loopback skips trailing trusted proxy hop",
+			remoteAddr: "127.0.0.1:1234",
+			xff:        "100.64.0.9, 127.0.0.1",
+			want:       "100.64.0.9",
+		},
+		{
+			name:       "docker bridge skips trailing docker hop",
+			remoteAddr: "172.17.0.1:1234",
+			xff:        "100.64.0.9, 172.18.0.2",
+			want:       "100.64.0.9",
 		},
 		{
 			name:       "public peer ignores forwarded for",

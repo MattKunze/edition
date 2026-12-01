@@ -65,15 +65,15 @@ func (s *PasskeyService) PasskeysEnabledForOrigin(requestOrigin string) bool {
 		return false
 	}
 	origin := normalizeOrigin(requestOrigin)
-	if s.rpID == "" && s.publicURL == "" {
-		return validPasskeyOrigin(origin)
-	}
-	for _, configured := range s.effectiveOrigins() {
-		if sameOrigin(configured, origin) {
-			return true
+	if configuredOrigins := s.effectiveOrigins(); len(configuredOrigins) > 0 {
+		for _, configured := range configuredOrigins {
+			if sameOrigin(configured, origin) {
+				return true
+			}
 		}
+		return false
 	}
-	return false
+	return validPasskeyOrigin(origin)
 }
 
 // BeginRegistration starts a registration ceremony, excluding owned credentials.
@@ -251,11 +251,20 @@ func (s *PasskeyService) FinishLogin(ctx context.Context, challengeID, requestOr
 	if err != nil || credential.Authenticator.CloneWarning {
 		return nil, ErrUnauthorized
 	}
-	if _, err := s.db.Exec(ctx, `
+	result, err := s.db.Exec(ctx, `
 		UPDATE passkeys SET sign_count = ?, backup_eligible = ?, backup_state = ?, last_used_at = ?
 		WHERE credential_id = ?`, int64(credential.Authenticator.SignCount),
-		credential.Flags.BackupEligible, credential.Flags.BackupState, db.FormatTime(s.now()), credential.ID); err != nil {
+		credential.Flags.BackupEligible, credential.Flags.BackupState, db.FormatTime(s.now()), credential.ID)
+	if err != nil {
 		return nil, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if affected != 1 {
+		// The credential was deleted after the assertion was validated.
+		return nil, ErrUnauthorized
 	}
 	return s.auth.GetUserByID(ctx, user.ID)
 }
@@ -387,12 +396,21 @@ func (s *PasskeyService) discoverableUser(ctx context.Context, rawID, userHandle
 }
 
 // buildWebAuthn resolves the relying party for requestOrigin. Configured
-// values win; otherwise the origin must be HTTPS or loopback.
+// values win: an explicit RP ID, then EDITION_PUBLIC_URL, then the first
+// configured RP origin. Only with no configured origin at all does the
+// request origin choose the relying party, and it must be HTTPS or loopback.
 func (s *PasskeyService) buildWebAuthn(requestOrigin string) (*webauthn.WebAuthn, error) {
 	origins := s.effectiveOrigins()
 	rpID := s.rpID
 	if rpID == "" && s.publicURL != "" {
 		parsed, err := url.Parse(s.publicURL)
+		if err != nil || parsed.Hostname() == "" {
+			return nil, ErrInvalidInput
+		}
+		rpID = parsed.Hostname()
+	}
+	if rpID == "" && len(origins) > 0 {
+		parsed, err := url.Parse(origins[0])
 		if err != nil || parsed.Hostname() == "" {
 			return nil, ErrInvalidInput
 		}

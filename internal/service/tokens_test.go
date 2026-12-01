@@ -31,7 +31,7 @@ func TestTokenServiceCreateTokenFormatAndStorage(t *testing.T) {
 	d := db.NewTestDB(t)
 	svc := service.NewTokenService(d)
 
-	token, plaintext, err := svc.CreateToken(ctx, "  iPhone Shortcut  ")
+	token, plaintext, err := svc.CreateToken(ctx, "  iPhone Shortcut  ", nil)
 	if err != nil {
 		t.Fatalf("CreateToken: %v", err)
 	}
@@ -89,11 +89,11 @@ func TestTokenServiceCreateTokenFormatAndStorage(t *testing.T) {
 	}
 
 	for _, bad := range []string{"", "   ", strings.Repeat("x", 81), strings.Repeat("é", 81)} {
-		if _, _, err := svc.CreateToken(ctx, bad); !errors.Is(err, service.ErrInvalidInput) {
+		if _, _, err := svc.CreateToken(ctx, bad, nil); !errors.Is(err, service.ErrInvalidInput) {
 			t.Errorf("CreateToken(%q) error = %v, want ErrInvalidInput", bad, err)
 		}
 	}
-	if _, _, err := svc.CreateToken(ctx, strings.Repeat("é", 80)); err != nil {
+	if _, _, err := svc.CreateToken(ctx, strings.Repeat("é", 80), nil); err != nil {
 		t.Errorf("CreateToken with an 80-rune name: %v, want nil", err)
 	}
 }
@@ -103,7 +103,7 @@ func TestTokenServiceListTokensOrderAndNoSecrets(t *testing.T) {
 	d := db.NewTestDB(t)
 	svc := service.NewTokenService(d)
 
-	tokens, err := svc.ListTokens(ctx)
+	tokens, err := svc.ListTokens(ctx, 0)
 	if err != nil {
 		t.Fatalf("ListTokens on empty database: %v", err)
 	}
@@ -111,16 +111,16 @@ func TestTokenServiceListTokensOrderAndNoSecrets(t *testing.T) {
 		t.Fatalf("ListTokens on empty database = %#v, want a non-nil empty slice", tokens)
 	}
 
-	first, firstPlaintext, err := svc.CreateToken(ctx, "First")
+	first, firstPlaintext, err := svc.CreateToken(ctx, "First", nil)
 	if err != nil {
 		t.Fatalf("CreateToken(First): %v", err)
 	}
-	second, secondPlaintext, err := svc.CreateToken(ctx, "Second")
+	second, secondPlaintext, err := svc.CreateToken(ctx, "Second", nil)
 	if err != nil {
 		t.Fatalf("CreateToken(Second): %v", err)
 	}
 
-	tokens, err = svc.ListTokens(ctx)
+	tokens, err = svc.ListTokens(ctx, 0)
 	if err != nil {
 		t.Fatalf("ListTokens: %v", err)
 	}
@@ -166,24 +166,24 @@ func TestTokenServiceDeleteToken(t *testing.T) {
 	d := db.NewTestDB(t)
 	svc := service.NewTokenService(d)
 
-	token, _, err := svc.CreateToken(ctx, "Revocable")
+	token, _, err := svc.CreateToken(ctx, "Revocable", nil)
 	if err != nil {
 		t.Fatalf("CreateToken: %v", err)
 	}
-	if err := svc.DeleteToken(ctx, token.ID); err != nil {
+	if err := svc.DeleteToken(ctx, token.ID, 0); err != nil {
 		t.Fatalf("DeleteToken(%d): %v", token.ID, err)
 	}
-	tokens, err := svc.ListTokens(ctx)
+	tokens, err := svc.ListTokens(ctx, 0)
 	if err != nil {
 		t.Fatalf("ListTokens: %v", err)
 	}
 	if len(tokens) != 0 {
 		t.Fatalf("ListTokens after delete = %d tokens, want 0", len(tokens))
 	}
-	if err := svc.DeleteToken(ctx, token.ID); !errors.Is(err, service.ErrNotFound) {
+	if err := svc.DeleteToken(ctx, token.ID, 0); !errors.Is(err, service.ErrNotFound) {
 		t.Errorf("second DeleteToken(%d) error = %v, want ErrNotFound", token.ID, err)
 	}
-	if err := svc.DeleteToken(ctx, 999999); !errors.Is(err, service.ErrNotFound) {
+	if err := svc.DeleteToken(ctx, 999999, 0); !errors.Is(err, service.ErrNotFound) {
 		t.Errorf("DeleteToken(unknown) error = %v, want ErrNotFound", err)
 	}
 }
@@ -193,7 +193,7 @@ func TestTokenServiceVerifyToken(t *testing.T) {
 	d := db.NewTestDB(t)
 	svc := service.NewTokenService(d)
 
-	token, plaintext, err := svc.CreateToken(ctx, "Verify me")
+	token, plaintext, err := svc.CreateToken(ctx, "Verify me", nil)
 	if err != nil {
 		t.Fatalf("CreateToken: %v", err)
 	}
@@ -261,7 +261,7 @@ func TestTokenServiceVerifyToken(t *testing.T) {
 		}
 	}
 
-	if err := svc.DeleteToken(ctx, token.ID); err != nil {
+	if err := svc.DeleteToken(ctx, token.ID, 0); err != nil {
 		t.Fatalf("DeleteToken: %v", err)
 	}
 	ok, err = svc.VerifyToken(ctx, plaintext)
@@ -335,7 +335,7 @@ func TestTokenServiceCreateTokenTx(t *testing.T) {
 	if _, _, err := svc.CreateTokenTx(ctx, d, "", nil); !errors.Is(err, service.ErrInvalidInput) {
 		t.Errorf("CreateTokenTx with an empty name error = %v, want ErrInvalidInput", err)
 	}
-	if _, _, err := svc.CreateToken(ctx, "  Shortcut  "); err != nil {
+	if _, _, err := svc.CreateToken(ctx, "  Shortcut  ", nil); err != nil {
 		t.Fatalf("CreateToken: %v", err)
 	}
 	var nullUser sql.NullInt64

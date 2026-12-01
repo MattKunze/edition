@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -98,6 +99,31 @@ describe('LoginScreen', () => {
     )
 
     expect(screen.getByRole('alert')).toHaveTextContent('Session expired.')
+  })
+
+  it('shows a server error instead of Incorrect password when login fails for another reason', async () => {
+    function Harness() {
+      const [error, setError] = useState<string | null>(null)
+      return (
+        <LoginScreen
+          error={error}
+          onLogin={async () => {
+            setError('Too many sign-in attempts. Try again in 60 seconds.')
+            return false
+          }}
+        />
+      )
+    }
+    render(<Harness />)
+    const user = userEvent.setup()
+
+    await user.type(screen.getByLabelText('Password'), 'hunter22')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Too many sign-in attempts. Try again in 60 seconds.',
+    )
+    expect(screen.queryByText('Incorrect password.')).toBeNull()
   })
 
   it('signs in with a passkey, disabling the password form while pending', async () => {

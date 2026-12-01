@@ -80,6 +80,9 @@ func (h *handlers) beginPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusBadRequest, "passkeys are not available")
 		return
 	}
+	if !allowRateLimited(w, r, h.passkeyBeginLimiter) {
+		return
+	}
 	var request struct {
 		Username string `json:"username"`
 	}

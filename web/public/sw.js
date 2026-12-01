@@ -489,7 +489,7 @@ self.addEventListener('fetch', (event) => {
   // App shell navigations (including iOS/iPadOS Home Screen cold launch offline).
   if (request.mode === 'navigate') {
     // Device approval URLs carry short-lived codes; never store them in a cache.
-    if (url.pathname === '/device') {
+    if (url.pathname.replace(/\/+$/, '') === '/device') {
       event.respondWith(
         fetch(request).catch(async () => {
           const shell = await caches.open(SHELL_CACHE)

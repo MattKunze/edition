@@ -212,7 +212,12 @@ describe('createSyncClient', () => {
     expect(client.getStatus().syncMeta).toBeNull()
     expect(client.getStatus().pendingOutbox).toBe(0)
     expect(deletedCaches).toEqual(
-      expect.arrayContaining(['edition-api-v1', 'edition-api-v2', 'edition-images-v1']),
+      expect.arrayContaining([
+        'edition-api-v1',
+        'edition-api-v2',
+        'edition-api-v3',
+        'edition-images-v1',
+      ]),
     )
 
     // Failing clearAll must reject rather than silently succeeding.
@@ -228,5 +233,41 @@ describe('createSyncClient', () => {
     })
     await expect(failingClient.clearLocalData()).rejects.toThrow('IndexedDB clear failed')
     vi.unstubAllGlobals()
+  })
+
+  it('aborts an in-flight inline sync after local data is cleared', async () => {
+    const store = createMemoryOfflineStore()
+    let resolveFetch!: (response: Response) => void
+    let markFetchStarted!: () => void
+    const fetchStarted = new Promise<void>((resolve) => {
+      markFetchStarted = resolve
+    })
+    const fetchFn = vi.fn((): Promise<Response> => {
+      markFetchStarted()
+      return new Promise<Response>((resolve) => {
+        resolveFetch = resolve
+      })
+    })
+    const client = createSyncClient({ store, fetchFn, enableWorker: false })
+    const observed: SyncStatus[] = []
+    client.subscribe((status) => observed.push(status))
+
+    const sync = client.syncNow()
+    await fetchStarted
+    await client.clearLocalData()
+
+    resolveFetch(
+      new Response(JSON.stringify(makeSnapshot('2026-11-28T15:00:00Z', 9)), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    await sync
+
+    expect(await store.loadSyncMeta()).toBeNull()
+    expect((await store.loadCorpus()).articles).toEqual([])
+    expect(client.getStatus().dataChanged).toBe(false)
+    expect(observed.filter((status) => status.dataChanged)).toEqual([])
+    client.stop()
   })
 })

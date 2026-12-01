@@ -278,7 +278,7 @@ func TestSavedAPIRequiresBearerToken(t *testing.T) {
 		t.Errorf("unauthenticated error = %q, want unauthorized", message)
 	}
 
-	_, plaintext, err := tokens.CreateToken(ctx, "Shortcut")
+	_, plaintext, err := tokens.CreateToken(ctx, "Shortcut", nil)
 	if err != nil {
 		t.Fatalf("create token: %v", err)
 	}

@@ -454,13 +454,15 @@ func TestAppPrivilegeSeparation(t *testing.T) {
 	})
 
 	sessionCookie := appAuthSetupOwner(t, appAuthClient(t), server.URL)
-	_, plaintext, err := service.NewTokenService(application.DB).CreateToken(ctx, "cli")
+	_, plaintext, err := service.NewTokenService(application.DB).CreateToken(ctx, "cli", nil)
 	if err != nil {
 		t.Fatalf("CreateToken: %v", err)
 	}
 
 	// A Bearer token works on normal reader and write endpoints.
 	response, payload := appAuthRequest(t, &http.Client{}, http.MethodGet, server.URL+"/api/sidebar", nil, nil, plaintext)
+	appAuthWantStatus(t, response, payload, http.StatusOK)
+	response, payload = appAuthRequest(t, &http.Client{}, http.MethodGet, server.URL+"/api/stream?scope=saved", nil, nil, plaintext)
 	appAuthWantStatus(t, response, payload, http.StatusOK)
 	response, payload = appAuthRequest(t, &http.Client{}, http.MethodPost, server.URL+"/api/saved",
 		map[string]any{"url": "http://127.0.0.1:9/private"}, nil, plaintext)
@@ -473,6 +475,7 @@ func TestAppPrivilegeSeparation(t *testing.T) {
 		body   any
 	}{
 		{http.MethodPost, "/api/auth/password", map[string]string{"current_password": "initial password", "new_password": "another long password"}},
+		{http.MethodPost, "/api/auth/logout-all", nil},
 		{http.MethodPost, "/api/auth/device/approve", map[string]any{"user_code": "ABCD-EFGH", "approve": true}},
 		{http.MethodGet, "/api/auth/device/lookup?code=ABCD-EFGH", nil},
 		{http.MethodPost, "/api/auth/passkey/register/begin", map[string]any{}},

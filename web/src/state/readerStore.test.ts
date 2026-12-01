@@ -858,6 +858,52 @@ describe('useReaderStore', () => {
     expect(result.current.auth).toEqual({ auth_enabled: true, authenticated: false })
   })
 
+  it('TestLoginRateLimitAndNetworkErrorsStayVisible', async () => {
+    let mode: 'rate-limit' | 'network' = 'rate-limit'
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+        'POST /api/auth/login': () => {
+          if (mode === 'network') {
+            return Promise.reject(new Error('Network offline'))
+          }
+          return jsonResponse(
+            { error: 'Too many sign-in attempts. Try again in 60 seconds.' },
+            429,
+          )
+        },
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore())
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+
+    let accepted = true
+    await act(async () => {
+      accepted = await result.current.login('wrong')
+    })
+    expect(accepted).toBe(false)
+    expect(result.current.error).toBe(
+      'Too many sign-in attempts. Try again in 60 seconds.',
+    )
+    expect(result.current.auth).toEqual({
+      auth_enabled: true,
+      authenticated: false,
+    })
+
+    mode = 'network'
+    await act(async () => {
+      accepted = await result.current.login('wrong')
+    })
+    expect(accepted).toBe(false)
+    expect(result.current.error).toBe('Network offline')
+    expect(result.current.auth).toEqual({
+      auth_enabled: true,
+      authenticated: false,
+    })
+  })
+
   it('TestAuthVerifiedTracksServerVerificationAndOfflineMode', async () => {
     let settleAuth!: (response: Response) => void
     const authResponse = new Promise<Response>((resolve) => {
@@ -2290,6 +2336,160 @@ describe('useReaderStore', () => {
     } finally {
       onLineSpy.mockRestore()
     }
+  })
+
+  it('TestOfflineLogoutStillClearsLocalSessionAndWarns', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: true }),
+        'POST /api/auth/logout': () =>
+          Promise.reject(new Error('Network offline')),
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore(offlineStore))
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    act(() => {
+      result.current.selectScope('all', null)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(result.current.items.length).toBeGreaterThan(0)
+    expect(await offlineStore.loadSidebar()).not.toBeNull()
+
+    await act(async () => {
+      await result.current.logout()
+    })
+
+    expect(result.current.auth).toMatchObject({
+      auth_enabled: true,
+      authenticated: false,
+    })
+    expect(result.current.auth?.auth_method).toBeUndefined()
+    expect(result.current.items).toEqual([])
+    expect(result.current.articles).toEqual({})
+    expect(result.current.sidebar).toBeNull()
+    expect(result.current.offerPasskeyEnrollment).toBe(false)
+    expect(result.current.error).toMatch(
+      /Signed out on this device\. Could not reach server/i,
+    )
+    expect(await offlineStore.loadSidebar()).toBeNull()
+    expect(await offlineStore.listMutations()).toHaveLength(0)
+    expect(await offlineStore.loadAuth()).toMatchObject({
+      authenticated: false,
+    })
+  })
+
+  it('TestOfflineLogoutAllStillClearsLocalSessionAndWarns', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: true }),
+        'POST /api/auth/logout-all': () =>
+          Promise.reject(new Error('Network offline')),
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore(offlineStore))
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    act(() => {
+      result.current.selectScope('all', null)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(result.current.items.length).toBeGreaterThan(0)
+    expect(await offlineStore.loadSidebar()).not.toBeNull()
+
+    await act(async () => {
+      await result.current.logoutAll()
+    })
+
+    expect(result.current.auth).toMatchObject({
+      auth_enabled: true,
+      authenticated: false,
+    })
+    expect(result.current.auth?.auth_method).toBeUndefined()
+    expect(result.current.items).toEqual([])
+    expect(result.current.sidebar).toBeNull()
+    expect(result.current.error).toMatch(
+      /Signed out on this device\. Could not reach server/i,
+    )
+    expect(await offlineStore.loadSidebar()).toBeNull()
+    expect(await offlineStore.listMutations()).toHaveLength(0)
+    expect(await offlineStore.loadAuth()).toMatchObject({
+      authenticated: false,
+    })
+  })
+
+  it('TestLateSyncAfterLogoutDoesNotRehydrateLocalState', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    let resolveSync!: (response: Response) => void
+    let markSyncStarted!: () => void
+    const syncStarted = new Promise<void>((resolve) => {
+      markSyncStarted = resolve
+    })
+    const laterSnapshot: SyncSnapshot = {
+      server_time: '2026-11-28T16:00:00Z',
+      full: true,
+      sidebar: clone(sidebarFixture),
+      clusters: [],
+      articles: [
+        {
+          ...articleFixture(10, 1, 'Late Article'),
+          content_html: '<p>Late body</p>',
+          topics: [nixieBadge],
+        },
+      ],
+      active_cluster_ids: [],
+    }
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: true }),
+        'POST /api/auth/logout': () => jsonResponse({ ok: true }),
+        'GET /api/sync': () => {
+          markSyncStarted()
+          return new Promise<Response>((resolve) => {
+            resolveSync = resolve
+          })
+        },
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore(offlineStore))
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    act(() => {
+      result.current.selectScope('all', null)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    await syncStarted
+
+    await act(async () => {
+      await result.current.logout()
+    })
+    expect(result.current.items).toEqual([])
+    expect(result.current.sidebar).toBeNull()
+
+    await act(async () => {
+      resolveSync(jsonResponse(clone(laterSnapshot)))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+
+    expect(result.current.items).toEqual([])
+    expect(result.current.articles).toEqual({})
+    expect(result.current.sidebar).toBeNull()
+    expect(await offlineStore.loadSyncMeta()).toBeNull()
+    expect(await offlineStore.loadCorpus()).toMatchObject({
+      sidebar: null,
+      articles: [],
+    })
   })
 
   it('TestLocalFirstBootQueriesAnyScopeSortFilterAndSearchOffline', async () => {

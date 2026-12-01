@@ -2467,6 +2467,7 @@ describe('App', () => {
     expect(
       await screen.findByRole('dialog', { name: 'Set up a passkey' }),
     ).toBeInTheDocument()
+    expect(await screen.findByTestId('front-page')).toBeInTheDocument()
   })
 
   it('TestPasskeyPromptSuppressesReaderShortcutsUntilDismissed', async () => {
@@ -2527,6 +2528,140 @@ describe('App', () => {
     ).toBeInTheDocument()
   })
 
+  it('TestPasskeyLoginEntersReaderWithoutEnrollmentPrompt', async () => {
+    passkeySupport.supported = true
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: false,
+            passkeys_enabled: true,
+            passkey_count: 1,
+          }),
+        'POST /api/auth/login': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: true,
+            username: 'jesse',
+            auth_method: 'passkey',
+            passkeys_enabled: true,
+            passkey_count: 1,
+          }),
+      }),
+    )
+
+    render(<App />)
+
+    fireEvent.change(await screen.findByLabelText('Password'), {
+      target: { value: 'unused' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(await screen.findByTestId('front-page')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: 'Set up a passkey' }),
+    ).toBeNull()
+  })
+
+  it('TestPasswordLoginWithEnrolledPasskeysStillPromptsEnrollment', async () => {
+    passkeySupport.supported = true
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: false,
+            passkeys_enabled: true,
+            passkey_count: 2,
+          }),
+        'POST /api/auth/login': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: true,
+            username: 'jesse',
+            auth_method: 'password',
+            passkeys_enabled: true,
+            passkey_count: 2,
+          }),
+      }),
+    )
+
+    render(<App />)
+
+    fireEvent.change(await screen.findByLabelText('Password'), {
+      target: { value: 'secret-passphrase' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(
+      await screen.findByRole('dialog', { name: 'Set up a passkey' }),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('front-page')).toBeInTheDocument()
+  })
+
+  it('TestPasswordLoginWithoutPasskeySupportSkipsEnrollmentPrompt', async () => {
+    passkeySupport.supported = false
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: false,
+            passkeys_enabled: true,
+            passkey_count: 2,
+          }),
+        'POST /api/auth/login': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: true,
+            username: 'jesse',
+            auth_method: 'password',
+            passkeys_enabled: true,
+            passkey_count: 2,
+          }),
+      }),
+    )
+
+    render(<App />)
+
+    fireEvent.change(await screen.findByLabelText('Password'), {
+      target: { value: 'secret-passphrase' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(await screen.findByTestId('front-page')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: 'Set up a passkey' }),
+    ).toBeNull()
+  })
+
+  it('TestLoginRateLimitShowsServerMessageNotIncorrectPassword', async () => {
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+        'POST /api/auth/login': () =>
+          jsonResponse(
+            { error: 'Too many sign-in attempts. Try again in 60 seconds.' },
+            429,
+          ),
+      }),
+    )
+
+    render(<App />)
+
+    fireEvent.change(await screen.findByLabelText('Password'), {
+      target: { value: 'wrong-password' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Too many sign-in attempts. Try again in 60 seconds.',
+    )
+    expect(screen.queryByText('Incorrect password.')).toBeNull()
+  })
+
   it('TestDeviceRouteSurvivesLoginAndReturnsToTheReader', async () => {
     window.history.replaceState({}, '', '/device?code=ABCD-EFGH')
     const fetchMock = installFetch(
@@ -2577,6 +2712,52 @@ describe('App', () => {
     expect(window.location.pathname).toBe('/')
     expect(window.location.search).toBe('')
     expect(await screen.findByTestId('front-page')).toBeInTheDocument()
+  })
+
+  it('TestDeviceRouteDefersPasskeyPromptUntilBackToReader', async () => {
+    passkeySupport.supported = true
+    window.history.replaceState({}, '', '/device?code=ABCD-EFGH')
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+        'POST /api/auth/login': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: true,
+            username: 'jesse',
+            auth_method: 'password',
+            passkeys_enabled: true,
+            passkey_count: 1,
+          }),
+        'GET /api/auth/device/lookup': () =>
+          jsonResponse({
+            user_code: 'ABCD-EFGH',
+            client_name: 'edition-cli (macbook)',
+            status: 'pending',
+            expires_at: '2026-12-01T22:00:00Z',
+          }),
+      }),
+    )
+
+    render(<App />)
+
+    fireEvent.change(await screen.findByLabelText('Password'), {
+      target: { value: 'secret-passphrase' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(await screen.findByText('edition-cli (macbook)')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('dialog', { name: 'Set up a passkey' }),
+    ).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Edition' }))
+
+    expect(await screen.findByTestId('front-page')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('dialog', { name: 'Set up a passkey' }),
+    ).toBeInTheDocument()
   })
 
   it('TestSettingsAccountTabWiresSignOutPasskeysAndPasswordChange', async () => {
@@ -2647,6 +2828,48 @@ describe('App', () => {
       ).toBe(true),
     )
     expect(await screen.findByLabelText('Password')).toBeInTheDocument()
+  })
+
+  it('TestSettingsSignOutWipesOfflineDataAndReturnsToLogin', async () => {
+    const clearAll = vi.spyOn(defaultOfflineStore, 'clearAll')
+    const fetchMock = await renderFrontPageApp(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: true,
+            username: 'jesse',
+            auth_method: 'password',
+            passkeys_enabled: true,
+            passkey_count: 0,
+          }),
+        'GET /api/settings/passkeys': () => jsonResponse({ passkeys: [] }),
+        'POST /api/auth/logout': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+      }),
+    )
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByRole('button', {
+        name: 'Settings',
+      }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Reading & UX settings',
+    })
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Account' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out' }))
+
+    await waitFor(() => expect(clearAll).toHaveBeenCalled())
+    expect(await screen.findByLabelText('Password')).toBeInTheDocument()
+    expect(screen.queryByTestId('front-page')).toBeNull()
+    expect(
+      fetchMock.mock.calls.some(
+        ([input, init]) =>
+          String(input) === '/api/auth/logout' &&
+          (init?.method ?? 'GET').toUpperCase() === 'POST',
+      ),
+    ).toBe(true)
   })
 
   it('TestSettingsHidesAccountTabWhenAuthIsDisabled', async () => {

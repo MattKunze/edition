@@ -131,10 +131,35 @@ func WriteRateLimited(w http.ResponseWriter, retryAfter time.Duration) {
 	WriteError(w, http.StatusTooManyRequests, "too many requests")
 }
 
+// trustedProxyNet is the Docker bridge range (RFC 1918 172.16.0.0/12). Only
+// loopback and container-bridge peers may supply X-Forwarded-For; LAN clients
+// keep their own bucket so they cannot choose it.
+var trustedProxyNet = &net.IPNet{IP: net.IP{172, 16, 0, 0}, Mask: net.CIDRMask(12, 32)}
+
+// isTrustedProxyIP reports whether ip may set X-Forwarded-For for this server.
+func isTrustedProxyIP(ip net.IP) bool {
+	return ip != nil && (ip.IsLoopback() || trustedProxyNet.Contains(ip))
+}
+
+// forwardedClientIP returns the right-most X-Forwarded-For entry that is not
+// itself a trusted proxy. Entries are appended left to right, so a client can
+// prepend a spoofed address but cannot change the hop appended by the proxy.
+func forwardedClientIP(header string) net.IP {
+	entries := strings.Split(header, ",")
+	for i := len(entries) - 1; i >= 0; i-- {
+		ip := net.ParseIP(strings.TrimSpace(entries[i]))
+		if ip == nil || isTrustedProxyIP(ip) {
+			continue
+		}
+		return ip
+	}
+	return nil
+}
+
 // ClientIP returns the address used to bucket rate limits. Forwarded headers
-// are trusted only when the direct peer is loopback or private (Docker bridge
-// gateways behind tailscale serve); a public peer's X-Forwarded-For is ignored
-// so clients cannot choose their own bucket.
+// are trusted only when the direct peer is loopback or a Docker bridge
+// gateway; any other peer's X-Forwarded-For is ignored so clients cannot
+// choose their own bucket.
 func ClientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -146,11 +171,9 @@ func ClientIP(r *http.Request) string {
 	if peer == nil && strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		peer = net.ParseIP(host[1 : len(host)-1])
 	}
-	if peer != nil && (peer.IsLoopback() || peer.IsPrivate()) {
-		for _, entry := range strings.Split(r.Header.Get("X-Forwarded-For"), ",") {
-			if ip := net.ParseIP(strings.TrimSpace(entry)); ip != nil {
-				return ip.String()
-			}
+	if isTrustedProxyIP(peer) {
+		if ip := forwardedClientIP(r.Header.Get("X-Forwarded-For")); ip != nil {
+			return ip.String()
 		}
 	}
 	if peer != nil {

@@ -185,6 +185,7 @@ export default function App(): JSX.Element {
         auth={store.auth}
         onLogin={store.login}
         onPasskeyLogin={store.loginWithPasskey}
+        error={store.error}
       />
     )
   }
@@ -987,7 +988,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       settingsOpen ||
       shortcutsOpen ||
       quickSwitcherOpen ||
-      mobileOpen,
+      mobileOpen || store.offerPasskeyEnrollment,
   })
 
   function handleMobileStreamTab(): void {
