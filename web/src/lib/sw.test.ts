@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest'
+
+interface NodeFsLike {
+  readFileSync(path: string, encoding: 'utf8'): string
+}
+
+interface NodeProcessLike {
+  cwd(): string
+  getBuiltinModule?(id: string): NodeFsLike | undefined
+}
+
+const nodeProcess = (globalThis as { process?: NodeProcessLike }).process
+const fs = nodeProcess?.getBuiltinModule?.('node:fs')
+const swSource =
+  fs && nodeProcess
+    ? fs.readFileSync(`${nodeProcess.cwd()}/public/sw.js`, 'utf8')
+    : ''
+
+function stripLineComments(source: string): string {
+  return source.replace(/\/\/.*$/gm, '')
+}
+
+describe('service worker security hygiene', () => {
+  it('bumps the API cache to v3 so old settings responses are pruned', () => {
+    expect(swSource).toContain("const API_CACHE = 'edition-api-v3'")
+  })
+
+  it('never caches /api/settings/ responses in CacheStorage', () => {
+    expect(swSource).toContain(
+      "!url.pathname.startsWith('/api/settings/')",
+    )
+  })
+
+  it('does not cache /device navigation URLs in the shell cache', () => {
+    const start = swSource.indexOf("if (request.mode === 'navigate')")
+    const end = swSource.indexOf('// Content-hashed bundles')
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
+    const navigation = swSource.slice(start, end)
+    const deviceIndex = navigation.indexOf("url.pathname === '/device'")
+    const networkFirstIndex = navigation.indexOf(
+      'networkFirst(request, SHELL_CACHE',
+    )
+    expect(deviceIndex).toBeGreaterThan(-1)
+    expect(networkFirstIndex).toBeGreaterThan(-1)
+    expect(deviceIndex).toBeLessThan(networkFirstIndex)
+
+    const deviceBranch = navigation.slice(deviceIndex, networkFirstIndex)
+    expect(deviceBranch).toContain('fetch(request)')
+    expect(deviceBranch).toContain("'/index.html'")
+    expect(deviceBranch).not.toContain('networkFirst')
+  })
+
+  it('uses no Notification or push APIs', () => {
+    const code = stripLineComments(swSource)
+    expect(code).not.toMatch(/\bNotification\b/)
+    expect(code).not.toMatch(/\bpushManager\b/)
+    expect(code).not.toMatch(/\bshowNotification\b/)
+    expect(code).not.toMatch(/\bPushManager\b/)
+  })
+})

@@ -5,6 +5,7 @@ import type {
   AuthStatus,
   Edition,
   LatestEditionResponse,
+  PasskeyRecord,
   PreviousCoverage,
   SidebarData,
   StreamItem,
@@ -14,7 +15,18 @@ import type {
 } from '../api/types'
 import { createMemoryOfflineStore } from '../lib/offlineStore'
 import { queryLocalStream } from '../lib/localStream'
+import {
+  isPasskeySupported,
+  startPasskeyLogin,
+  startPasskeyRegistration,
+} from '../lib/webauthn'
 import { useReaderStore } from './readerStore'
+
+vi.mock('../lib/webauthn', () => ({
+  isPasskeySupported: vi.fn(() => false),
+  startPasskeyLogin: vi.fn(),
+  startPasskeyRegistration: vi.fn(),
+}))
 
 type FetchRoute = (context: { url: URL; init?: RequestInit }) => Response | Promise<Response>
 type Routes = Record<string, FetchRoute>
@@ -309,6 +321,9 @@ function findItem(items: StreamItem[], kind: StreamItem['kind'], id: number): St
 describe('useReaderStore', () => {
   beforeEach(() => {
     vi.unstubAllGlobals()
+    vi.mocked(isPasskeySupported).mockReturnValue(false)
+    vi.mocked(startPasskeyLogin).mockReset()
+    vi.mocked(startPasskeyRegistration).mockReset()
   })
 
   afterEach(() => {
@@ -2471,6 +2486,351 @@ describe('useReaderStore', () => {
       })
       await waitFor(() => expect(offlineHook.result.current.pendingSyncCount).toBe(0))
       expect(markAllCalled).toBe(1)
+    } finally {
+      onLineSpy.mockRestore()
+    }
+  })
+
+  it('TestSetupOffersPasskeyEnrollmentOnSecureContext', async () => {
+    vi.mocked(isPasskeySupported).mockReturnValue(true)
+    const setupStatus: AuthStatus = {
+      auth_enabled: true,
+      setup_required: false,
+      authenticated: true,
+      auth_method: 'password',
+      username: 'jesse',
+      passkey_count: 0,
+      passkeys_enabled: true,
+    }
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({
+            auth_enabled: true,
+            setup_required: true,
+            authenticated: false,
+          }),
+        'POST /api/auth/setup': () => jsonResponse(setupStatus, 201),
+      }),
+    )
+    const offlineStore = createMemoryOfflineStore()
+
+    const { result } = renderHook(() => useReaderStore(offlineStore))
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    expect(result.current.auth?.setup_required).toBe(true)
+
+    await act(async () => {
+      await result.current.setup('jesse', 'hunter2!')
+    })
+
+    expect(result.current.auth).toEqual(setupStatus)
+    expect(result.current.authVerified).toBe(true)
+    expect(result.current.offerPasskeyEnrollment).toBe(true)
+    expect(await offlineStore.loadAuth()).toEqual(setupStatus)
+    const setupCall = fetchMock.mock.calls.find(
+      ([input]) => String(input) === '/api/auth/setup',
+    )
+    expect(JSON.parse(String(setupCall?.[1]?.body))).toEqual({
+      username: 'jesse',
+      password: 'hunter2!',
+    })
+  })
+
+  it('TestSetupSkipsPasskeyEnrollmentOnInsecureContext', async () => {
+    const setupStatus: AuthStatus = {
+      auth_enabled: true,
+      setup_required: false,
+      authenticated: true,
+      auth_method: 'password',
+      username: 'jesse',
+      passkey_count: 0,
+      passkeys_enabled: true,
+    }
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({
+            auth_enabled: true,
+            setup_required: true,
+            authenticated: false,
+          }),
+        'POST /api/auth/setup': () => jsonResponse(setupStatus, 201),
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore())
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    await act(async () => {
+      await result.current.setup('jesse', 'hunter2!')
+    })
+
+    expect(result.current.offerPasskeyEnrollment).toBe(false)
+  })
+
+  it('TestPasswordLoginOffersPasskeyEvenWithExistingPasskeys', async () => {
+    vi.mocked(isPasskeySupported).mockReturnValue(true)
+    const loginStatus: AuthStatus = {
+      auth_enabled: true,
+      authenticated: true,
+      auth_method: 'password',
+      passkey_count: 2,
+      passkeys_enabled: true,
+    }
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+        'POST /api/auth/login': () => jsonResponse(loginStatus),
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore())
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    await act(async () => {
+      await result.current.login('hunter2', 'jesse')
+    })
+
+    expect(result.current.auth).toEqual(loginStatus)
+    expect(result.current.offerPasskeyEnrollment).toBe(true)
+    const loginCall = fetchMock.mock.calls.find(
+      ([input]) => String(input) === '/api/auth/login',
+    )
+    expect(JSON.parse(String(loginCall?.[1]?.body))).toEqual({
+      username: 'jesse',
+      password: 'hunter2',
+    })
+  })
+
+  it('TestPasswordLoginSkipsPasskeyOfferOnInsecureContext', async () => {
+    const loginStatus: AuthStatus = {
+      auth_enabled: true,
+      authenticated: true,
+      auth_method: 'password',
+      passkey_count: 2,
+      passkeys_enabled: true,
+    }
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+        'POST /api/auth/login': () => jsonResponse(loginStatus),
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore())
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    await act(async () => {
+      await result.current.login('hunter2')
+    })
+
+    expect(result.current.offerPasskeyEnrollment).toBe(false)
+  })
+
+  it('TestPasskeyLoginNeverOffersPasskeyEnrollment', async () => {
+    const loginStatus: AuthStatus = {
+      auth_enabled: true,
+      authenticated: true,
+      auth_method: 'passkey',
+      passkey_count: 1,
+      passkeys_enabled: true,
+    }
+    const options = { publicKey: { challenge: 'AQID' } }
+    vi.mocked(startPasskeyLogin).mockResolvedValue({
+      id: 'credential-id',
+      rawId: 'AQID',
+      type: 'public-key',
+    })
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+        'POST /api/auth/passkey/login/begin': () =>
+          jsonResponse({ challenge_id: 'login-1', options }),
+        'POST /api/auth/passkey/login/finish': () =>
+          jsonResponse(loginStatus),
+      }),
+    )
+    const offlineStore = createMemoryOfflineStore()
+
+    const { result } = renderHook(() => useReaderStore(offlineStore))
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    await act(async () => {
+      await result.current.loginWithPasskey('jesse')
+    })
+
+    expect(startPasskeyLogin).toHaveBeenCalledWith(options)
+    expect(result.current.auth).toEqual(loginStatus)
+    expect(result.current.authVerified).toBe(true)
+    expect(result.current.offerPasskeyEnrollment).toBe(false)
+    expect(await offlineStore.loadAuth()).toEqual(loginStatus)
+    const finishCall = fetchMock.mock.calls.find(
+      ([input]) => String(input) === '/api/auth/passkey/login/finish',
+    )
+    expect(JSON.parse(String(finishCall?.[1]?.body))).toEqual({
+      challenge_id: 'login-1',
+      credential: {
+        id: 'credential-id',
+        rawId: 'AQID',
+        type: 'public-key',
+      },
+    })
+  })
+
+  it('TestRegisterPasskeyClearsPromptAndUpdatesPasskeyCount', async () => {
+    vi.mocked(isPasskeySupported).mockReturnValue(true)
+    const passwordStatus: AuthStatus = {
+      auth_enabled: true,
+      authenticated: true,
+      auth_method: 'password',
+      passkey_count: 0,
+      passkeys_enabled: true,
+    }
+    const passkey: PasskeyRecord = {
+      id: 5,
+      user_id: 1,
+      name: 'MacBook',
+      backup_eligible: true,
+      backup_state: true,
+      created_at: '2026-12-01T10:00:00Z',
+      last_used_at: null,
+    }
+    const passkeyStatus: AuthStatus = {
+      ...passwordStatus,
+      auth_method: 'passkey',
+      passkey_count: 1,
+    }
+    const options = { publicKey: { challenge: 'AQID' } }
+    vi.mocked(startPasskeyRegistration).mockResolvedValue({
+      id: 'credential-id',
+      rawId: 'AQID',
+      type: 'public-key',
+    })
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+        'POST /api/auth/login': () => jsonResponse(passwordStatus),
+        'POST /api/auth/passkey/register/begin': () =>
+          jsonResponse({ challenge_id: 'register-1', options }),
+        'POST /api/auth/passkey/register/finish': () =>
+          jsonResponse({ passkey, auth: passkeyStatus }, 201),
+      }),
+    )
+    const offlineStore = createMemoryOfflineStore()
+
+    const { result } = renderHook(() => useReaderStore(offlineStore))
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    await act(async () => {
+      await result.current.login('hunter2')
+    })
+    expect(result.current.offerPasskeyEnrollment).toBe(true)
+
+    let registered!: PasskeyRecord
+    await act(async () => {
+      registered = await result.current.registerPasskey('MacBook')
+    })
+
+    expect(registered).toEqual(passkey)
+    expect(result.current.auth).toEqual(passkeyStatus)
+    expect(result.current.auth?.passkey_count).toBe(1)
+    expect(result.current.offerPasskeyEnrollment).toBe(false)
+    expect(await offlineStore.loadAuth()).toEqual(passkeyStatus)
+    expect(startPasskeyRegistration).toHaveBeenCalledWith(options)
+    const finishCall = fetchMock.mock.calls.find(
+      ([input]) => String(input) === '/api/auth/passkey/register/finish',
+    )
+    expect(JSON.parse(String(finishCall?.[1]?.body))).toEqual({
+      challenge_id: 'register-1',
+      name: 'MacBook',
+      credential: {
+        id: 'credential-id',
+        rawId: 'AQID',
+        type: 'public-key',
+      },
+    })
+  })
+
+  it('TestLogoutAllClearsLocalDataAndSession', async () => {
+    const signedIn: AuthStatus = {
+      auth_enabled: true,
+      authenticated: true,
+      passkeys_enabled: true,
+    }
+    const signedOut: AuthStatus = { ...signedIn, authenticated: false }
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () => jsonResponse(signedIn),
+        'POST /api/auth/logout-all': () => jsonResponse(signedOut),
+      }),
+    )
+    const offlineStore = createMemoryOfflineStore()
+
+    const { result } = renderHook(() => useReaderStore(offlineStore))
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    act(() => {
+      result.current.selectScope('all', null)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(await offlineStore.loadSidebar()).not.toBeNull()
+
+    await act(async () => {
+      await result.current.logoutAll()
+    })
+
+    expect(result.current.auth).toEqual(signedOut)
+    expect(result.current.offerPasskeyEnrollment).toBe(false)
+    expect(result.current.items).toEqual([])
+    expect(await offlineStore.loadSidebar()).toBeNull()
+    expect(await offlineStore.listMutations()).toHaveLength(0)
+    expect(await offlineStore.loadAuth()).toEqual(signedOut)
+  })
+
+  it('TestSetupRequiredNeverStartsSync', async () => {
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({
+            auth_enabled: true,
+            setup_required: true,
+            authenticated: false,
+          }),
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore())
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+
+    expect(result.current.auth).toMatchObject({
+      setup_required: true,
+      authenticated: false,
+    })
+    expect(result.current.offerPasskeyEnrollment).toBe(false)
+    expect(
+      fetchMock.mock.calls.some(([input]) =>
+        String(input).startsWith('/api/sync'),
+      ),
+    ).toBe(false)
+  })
+
+  it('TestCachedSetupRequiredNeverHydratesAsAuthenticated', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    await offlineStore.saveAuth({
+      auth_enabled: true,
+      setup_required: true,
+      authenticated: false,
+    })
+    const onLineSpy = vi
+      .spyOn(navigator, 'onLine', 'get')
+      .mockImplementation(() => false)
+    installFetch(readerRoutes())
+
+    try {
+      const { result } = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(result.current.authLoading).toBe(false))
+      expect(result.current.auth).toMatchObject({ setup_required: true })
+      expect(result.current.offerPasskeyEnrollment).toBe(false)
     } finally {
       onLineSpy.mockRestore()
     }

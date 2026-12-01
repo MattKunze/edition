@@ -5,6 +5,8 @@ import type {
   BulkReadResult,
   Category,
   CreateTokenResult,
+  DeviceAuthDecision,
+  DeviceAuthLookup,
   DiscoveredFeed,
   Edition,
   EditionSummary,
@@ -13,6 +15,9 @@ import type {
   LatestEditionResponse,
   MarkAllReadRequest,
   MarkAllReadResponse,
+  PasskeyChallengeResponse,
+  PasskeyRecord,
+  PasskeyRegisterFinishResponse,
   PreviousCoverage,
   PromptSetting,
   PromptSettingsResponse,
@@ -165,12 +170,105 @@ export const apiClient = {
     return request<AuthStatus>('/api/auth/status')
   },
 
-  login(password: string): Promise<AuthStatus> {
-    return jsonRequest<AuthStatus>('/api/auth/login', 'POST', { password })
+  login(password: string, username?: string): Promise<AuthStatus> {
+    return jsonRequest<AuthStatus>(
+      '/api/auth/login',
+      'POST',
+      username ? { username, password } : { password },
+    )
   },
 
-  logout(): Promise<void> {
-    return request<void>('/api/auth/logout', { method: 'POST' })
+  logout(): Promise<AuthStatus> {
+    return request<AuthStatus>('/api/auth/logout', { method: 'POST' })
+  },
+
+  setupOwner(username: string, password: string): Promise<AuthStatus> {
+    return jsonRequest<AuthStatus>('/api/auth/setup', 'POST', {
+      username,
+      password,
+    })
+  },
+
+  logoutAll(): Promise<AuthStatus> {
+    return request<AuthStatus>('/api/auth/logout-all', { method: 'POST' })
+  },
+
+  async changePassword(
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<void> {
+    await jsonRequest<{ status: string }>('/api/auth/password', 'POST', {
+      current_password: currentPassword,
+      new_password: newPassword,
+    })
+  },
+
+  beginPasskeyRegistration(): Promise<PasskeyChallengeResponse> {
+    return request<PasskeyChallengeResponse>('/api/auth/passkey/register/begin', {
+      method: 'POST',
+    })
+  },
+
+  finishPasskeyRegistration(
+    challengeId: string,
+    name: string,
+    credential: Record<string, unknown>,
+  ): Promise<PasskeyRegisterFinishResponse> {
+    return jsonRequest<PasskeyRegisterFinishResponse>(
+      '/api/auth/passkey/register/finish',
+      'POST',
+      { challenge_id: challengeId, name, credential },
+    )
+  },
+
+  beginPasskeyLogin(username?: string): Promise<PasskeyChallengeResponse> {
+    return username
+      ? jsonRequest<PasskeyChallengeResponse>(
+          '/api/auth/passkey/login/begin',
+          'POST',
+          { username },
+        )
+      : request<PasskeyChallengeResponse>('/api/auth/passkey/login/begin', {
+          method: 'POST',
+        })
+  },
+
+  finishPasskeyLogin(
+    challengeId: string,
+    credential: Record<string, unknown>,
+  ): Promise<AuthStatus> {
+    return jsonRequest<AuthStatus>('/api/auth/passkey/login/finish', 'POST', {
+      challenge_id: challengeId,
+      credential,
+    })
+  },
+
+  async listPasskeys(): Promise<PasskeyRecord[]> {
+    const data = await request<{ passkeys?: PasskeyRecord[] | null }>(
+      '/api/settings/passkeys',
+    )
+    return arrayOrEmpty(data.passkeys)
+  },
+
+  deletePasskey(id: number): Promise<void> {
+    return request<void>(`/api/settings/passkeys/${id}`, { method: 'DELETE' })
+  },
+
+  lookupDeviceCode(code: string): Promise<DeviceAuthLookup> {
+    return request<DeviceAuthLookup>(
+      `/api/auth/device/lookup?code=${encodeURIComponent(code)}`,
+    )
+  },
+
+  approveDeviceCode(
+    userCode: string,
+    approve: boolean,
+  ): Promise<DeviceAuthDecision> {
+    return jsonRequest<DeviceAuthDecision>(
+      '/api/auth/device/approve',
+      'POST',
+      { user_code: userCode, approve },
+    )
   },
 
   async getSync(opts?: { since?: string | null; limit?: number }): Promise<SyncSnapshot> {

@@ -216,6 +216,43 @@ export interface DiscoveredFeed {
 export interface AuthStatus {
   auth_enabled: boolean
   authenticated: boolean
+  setup_required?: boolean
+  auth_method?: 'password' | 'passkey' | ''
+  username?: string
+  passkey_count?: number
+  passkeys_enabled?: boolean
+}
+
+export interface PasskeyRecord {
+  id: number
+  user_id: number
+  name: string
+  backup_eligible: boolean
+  backup_state: boolean
+  created_at: string
+  last_used_at?: string | null
+}
+
+export interface PasskeyChallengeResponse {
+  challenge_id: string
+  options: unknown
+}
+
+export interface PasskeyRegisterFinishResponse {
+  passkey: PasskeyRecord
+  auth: AuthStatus
+}
+
+export interface DeviceAuthLookup {
+  user_code: string
+  client_name: string
+  status: string
+  expires_at: string
+}
+
+export interface DeviceAuthDecision {
+  status: 'approved' | 'denied'
+  client_name: string
 }
 
 export interface HealthStatus {

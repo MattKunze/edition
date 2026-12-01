@@ -7,7 +7,7 @@
 const SHELL_CACHE = 'edition-shell-v2'
 const ASSET_CACHE = 'edition-assets-v2'
 const FONT_CACHE = 'edition-fonts-v1'
-const API_CACHE = 'edition-api-v2'
+const API_CACHE = 'edition-api-v3'
 const IMAGE_CACHE = 'edition-images-v1'
 const ACTIVE_CACHES = new Set([
   SHELL_CACHE,
@@ -488,6 +488,16 @@ self.addEventListener('fetch', (event) => {
 
   // App shell navigations (including iOS/iPadOS Home Screen cold launch offline).
   if (request.mode === 'navigate') {
+    // Device approval URLs carry short-lived codes; never store them in a cache.
+    if (url.pathname === '/device') {
+      event.respondWith(
+        fetch(request).catch(async () => {
+          const shell = await caches.open(SHELL_CACHE)
+          return (await shell.match('/index.html')) || Response.error()
+        }),
+      )
+      return
+    }
     event.respondWith(networkFirst(request, SHELL_CACHE, '/index.html'))
     return
   }
@@ -504,10 +514,12 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Read-only non-auth API responses fall back to last fresh JSON when offline.
-  // Exclude /api/auth/* (privacy) and /api/sync (persisted in IndexedDB instead).
+  // Exclude /api/auth/* and /api/settings/* (privacy) and /api/sync
+  // (persisted in IndexedDB instead).
   if (
     url.pathname.startsWith('/api/') &&
     !url.pathname.startsWith('/api/auth/') &&
+    !url.pathname.startsWith('/api/settings/') &&
     url.pathname !== '/api/sync' &&
     url.pathname !== '/api/health' &&
     url.pathname !== '/api/feeds/opml'

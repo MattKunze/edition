@@ -507,4 +507,232 @@ describe('apiClient', () => {
       { url: '/api/settings/tokens/7', method: 'DELETE', body: undefined },
     ])
   })
+
+  it('returns full auth status and sends a username only when provided', async () => {
+    const status = {
+      auth_enabled: true,
+      setup_required: false,
+      authenticated: true,
+      auth_method: 'password',
+      username: 'jesse',
+      passkey_count: 1,
+      passkeys_enabled: true,
+    }
+    const fetchMock = installFetch(() => jsonResponse(status))
+
+    await expect(apiClient.getAuthStatus()).resolves.toEqual(status)
+    await expect(apiClient.login('hunter2')).resolves.toEqual(status)
+    await expect(apiClient.login('hunter2', 'jesse')).resolves.toEqual(status)
+    await expect(apiClient.login('hunter2', '')).resolves.toEqual(status)
+    await expect(apiClient.logout()).resolves.toEqual(status)
+
+    expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
+      '/api/auth/status',
+      '/api/auth/login',
+      '/api/auth/login',
+      '/api/auth/login',
+      '/api/auth/logout',
+    ])
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+      password: 'hunter2',
+    })
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({
+      username: 'jesse',
+      password: 'hunter2',
+    })
+    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toEqual({
+      password: 'hunter2',
+    })
+  })
+
+  it('runs first-run setup, logout-all, and password changes', async () => {
+    const status = {
+      auth_enabled: true,
+      setup_required: false,
+      authenticated: true,
+      auth_method: 'password',
+    }
+    const fetchMock = installFetch((url) => {
+      if (url.pathname === '/api/auth/setup') {
+        return jsonResponse(status, 201)
+      }
+      if (url.pathname === '/api/auth/logout-all') {
+        return jsonResponse({ ...status, authenticated: false })
+      }
+      return jsonResponse({ status: 'ok' })
+    })
+
+    await expect(apiClient.setupOwner('jesse', 'hunter2!')).resolves.toEqual(
+      status,
+    )
+    await expect(apiClient.logoutAll()).resolves.toEqual({
+      ...status,
+      authenticated: false,
+    })
+    await expect(
+      apiClient.changePassword('old-password', 'new-password'),
+    ).resolves.toBeUndefined()
+
+    const calls = fetchMock.mock.calls.map(([input, init]) => ({
+      url: String(input),
+      method: (init?.method ?? 'GET').toUpperCase(),
+      body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+    }))
+    expect(calls).toEqual([
+      {
+        url: '/api/auth/setup',
+        method: 'POST',
+        body: { username: 'jesse', password: 'hunter2!' },
+      },
+      { url: '/api/auth/logout-all', method: 'POST', body: undefined },
+      {
+        url: '/api/auth/password',
+        method: 'POST',
+        body: {
+          current_password: 'old-password',
+          new_password: 'new-password',
+        },
+      },
+    ])
+  })
+
+  it('runs passkey registration and login ceremonies', async () => {
+    const passkey = {
+      id: 1,
+      user_id: 1,
+      name: 'MacBook',
+      backup_eligible: true,
+      backup_state: true,
+      created_at: '2026-12-01T10:00:00Z',
+      last_used_at: null,
+    }
+    const auth = {
+      auth_enabled: true,
+      authenticated: true,
+      auth_method: 'passkey',
+      passkey_count: 1,
+      passkeys_enabled: true,
+    }
+    const challenge = {
+      challenge_id: 'challenge-1',
+      options: { publicKey: { challenge: 'AQID' } },
+    }
+    const fetchMock = installFetch((url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname.endsWith('/begin')) {
+        return jsonResponse(challenge)
+      }
+      if (url.pathname === '/api/auth/passkey/register/finish') {
+        return jsonResponse({ passkey, auth }, 201)
+      }
+      if (url.pathname === '/api/auth/passkey/login/finish') {
+        return jsonResponse(auth)
+      }
+      if (url.pathname === '/api/settings/passkeys' && method === 'GET') {
+        return jsonResponse({ passkeys: [passkey] })
+      }
+      return jsonResponse(null, 204)
+    })
+
+    await expect(apiClient.beginPasskeyRegistration()).resolves.toEqual(challenge)
+    await expect(
+      apiClient.finishPasskeyRegistration('challenge-1', 'MacBook', {
+        id: 'credential-id',
+      }),
+    ).resolves.toEqual({ passkey, auth })
+    await expect(apiClient.beginPasskeyLogin()).resolves.toEqual(challenge)
+    await expect(apiClient.beginPasskeyLogin('jesse')).resolves.toEqual(
+      challenge,
+    )
+    await expect(
+      apiClient.finishPasskeyLogin('challenge-1', { id: 'credential-id' }),
+    ).resolves.toEqual(auth)
+    await expect(apiClient.listPasskeys()).resolves.toEqual([passkey])
+    await expect(apiClient.deletePasskey(1)).resolves.toBeUndefined()
+
+    const calls = fetchMock.mock.calls.map(([input, init]) => ({
+      url: String(input),
+      method: (init?.method ?? 'GET').toUpperCase(),
+      body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+    }))
+    expect(calls).toEqual([
+      {
+        url: '/api/auth/passkey/register/begin',
+        method: 'POST',
+        body: undefined,
+      },
+      {
+        url: '/api/auth/passkey/register/finish',
+        method: 'POST',
+        body: {
+          challenge_id: 'challenge-1',
+          name: 'MacBook',
+          credential: { id: 'credential-id' },
+        },
+      },
+      {
+        url: '/api/auth/passkey/login/begin',
+        method: 'POST',
+        body: undefined,
+      },
+      {
+        url: '/api/auth/passkey/login/begin',
+        method: 'POST',
+        body: { username: 'jesse' },
+      },
+      {
+        url: '/api/auth/passkey/login/finish',
+        method: 'POST',
+        body: { challenge_id: 'challenge-1', credential: { id: 'credential-id' } },
+      },
+      { url: '/api/settings/passkeys', method: 'GET', body: undefined },
+      { url: '/api/settings/passkeys/1', method: 'DELETE', body: undefined },
+    ])
+  })
+
+  it('treats a missing passkeys array as empty', async () => {
+    installFetch(() => jsonResponse({ passkeys: null }))
+
+    await expect(apiClient.listPasskeys()).resolves.toEqual([])
+  })
+
+  it('looks up and approves device codes', async () => {
+    const lookup = {
+      user_code: 'K7PM-4W9X',
+      client_name: 'edition-cli (macbook)',
+      status: 'pending',
+      expires_at: '2026-12-01T10:10:00Z',
+    }
+    const decision = {
+      status: 'approved',
+      client_name: 'edition-cli (macbook)',
+    }
+    const fetchMock = installFetch((url, init) => {
+      if (url.pathname === '/api/auth/device/lookup') {
+        return jsonResponse(lookup)
+      }
+      if (url.pathname === '/api/auth/device/approve') {
+        return jsonResponse(decision)
+      }
+      throw new Error(`No mock route for ${(init?.method ?? 'GET')} ${url.pathname}`)
+    })
+
+    await expect(apiClient.lookupDeviceCode('K7PM 4W9X&x')).resolves.toEqual(
+      lookup,
+    )
+    await expect(
+      apiClient.approveDeviceCode('K7PM-4W9X', true),
+    ).resolves.toEqual(decision)
+
+    const lookupUrl = new URL(
+      String(fetchMock.mock.calls[0][0]),
+      'http://localhost',
+    )
+    expect(lookupUrl.pathname).toBe('/api/auth/device/lookup')
+    expect(lookupUrl.searchParams.get('code')).toBe('K7PM 4W9X&x')
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({
+      user_code: 'K7PM-4W9X',
+      approve: true,
+    })
+  })
 })
