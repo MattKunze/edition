@@ -254,6 +254,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 	loginLimiter := api.NewRateLimiter(10, 5*time.Minute)
 	passkeyBeginLimiter := api.NewRateLimiter(20, 5*time.Minute)
 	deviceStartLimiter := api.NewRateLimiter(10, 5*time.Minute)
+	deviceTokenLimiter := api.NewRateLimiter(60, 5*time.Minute)
 	deviceApproveLimiter := api.NewRateLimiter(15, 5*time.Minute)
 
 	auth, err := api.NewAuthManager(cfg.Password, cfg.PasswordHash, sessionSecret)
@@ -289,6 +290,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		LoginLimiter:         loginLimiter,
 		PasskeyBeginLimiter:  passkeyBeginLimiter,
 		DeviceStartLimiter:   deviceStartLimiter,
+		DeviceTokenLimiter:   deviceTokenLimiter,
 		DeviceApproveLimiter: deviceApproveLimiter,
 		Stream:               stream,
 		Mutations:            mutations,

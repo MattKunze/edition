@@ -99,6 +99,13 @@ func (s *AuthService) SetupOwner(ctx context.Context, username, password string)
 	if !validUsername(username) || !validPassword(password) {
 		return nil, ErrInvalidInput
 	}
+	// Fast-path check on the read pool so post-setup requests do not burn
+	// bcrypt work; the write transaction re-checks atomically below.
+	if count, err := countUsers(ctx, s.db); err != nil {
+		return nil, err
+	} else if count > 0 {
+		return nil, ErrConflict
+	}
 	// Hash before opening the write transaction so the lock is held only for
 	// the existence check and insert.
 	hash, err := hashPassword(password)

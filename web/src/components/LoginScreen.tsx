@@ -22,7 +22,9 @@ export function LoginScreen({ auth, onLogin, onPasskeyLogin, error }: LoginScree
   const busy = pending || passPending
   const showPasskey = Boolean(onPasskeyLogin) && isPasskeySupported() &&
     Boolean(auth?.passkeys_enabled) && (auth?.passkey_count ?? 0) > 0
-  const alert = message ?? error ?? (invalidCredentials ? 'Incorrect password.' : null)
+  const alert = (message && message.length > 0 ? message : null) ??
+    (error && error.length > 0 ? error : null) ??
+    (invalidCredentials ? 'Incorrect password.' : null)
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()

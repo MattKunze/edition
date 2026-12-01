@@ -551,6 +551,9 @@ func TestPasskeyRPOriginsOnlyConfiguration(t *testing.T) {
 	if !pks.PasskeysEnabledForOrigin(configuredOrigin) {
 		t.Fatalf("PasskeysEnabledForOrigin(%q) = false, want true from EDITION_RP_ORIGINS", configuredOrigin)
 	}
+	if !pks.PasskeysEnabledForOrigin(configuredOrigin + ":443") {
+		t.Fatalf("PasskeysEnabledForOrigin(%q) = false, want true with explicit default HTTPS port", configuredOrigin+":443")
+	}
 	if pks.PasskeysEnabledForOrigin(evilOrigin) {
 		t.Fatalf("PasskeysEnabledForOrigin(%q) = true, want false for an origin outside EDITION_RP_ORIGINS", evilOrigin)
 	}

@@ -15,9 +15,11 @@ const FOCUSABLE_SELECTOR =
 
 export function PasskeyPromptModal({ open, onRegisterPasskey, onDismiss }: PasskeyPromptModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null)
+  const pendingRef = useRef(false)
   const [name, setName] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  pendingRef.current = pending
 
   useEffect(() => {
     if (!open) return
@@ -32,7 +34,7 @@ export function PasskeyPromptModal({ open, onRegisterPasskey, onDismiss }: Passk
     dialogRef.current?.focus()
     function handleKeyDown(event: KeyboardEvent): void {
       if (event.key === 'Escape') {
-        if (pending) return
+        if (pendingRef.current) return
         event.preventDefault()
         onDismiss()
         return
@@ -68,7 +70,7 @@ export function PasskeyPromptModal({ open, onRegisterPasskey, onDismiss }: Passk
       document.removeEventListener('keydown', handleKeyDown)
       if (previousFocus?.isConnected) previousFocus.focus()
     }
-  }, [open, pending, onDismiss])
+  }, [open, onDismiss])
 
   if (!open) return null
 

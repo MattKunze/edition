@@ -161,6 +161,17 @@ func (s *DeviceAuthService) PollToken(ctx context.Context, rawDeviceCode string)
 	if rawDeviceCode == "" {
 		return model.DeviceAuthToken{}, ErrDeviceInvalidGrant
 	}
+	codeHash := hashToken(rawDeviceCode)
+	// Fast-path check on the read pool so unknown or already-consumed device
+	// codes never acquire SQLite's single write connection.
+	var quickStatus string
+	err := s.db.QueryRow(ctx, `SELECT status FROM device_auth_codes WHERE device_code_hash = ?`, codeHash).Scan(&quickStatus)
+	if errors.Is(err, db.ErrNoRows) || (err == nil && quickStatus == "consumed") {
+		return model.DeviceAuthToken{}, ErrDeviceInvalidGrant
+	}
+	if err != nil {
+		return model.DeviceAuthToken{}, fmt.Errorf("precheck device auth code: %w", err)
+	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return model.DeviceAuthToken{}, fmt.Errorf("begin device token transaction: %w", err)
@@ -172,7 +183,7 @@ func (s *DeviceAuthService) PollToken(ctx context.Context, rawDeviceCode string)
 	var intervalSec int
 	var lastPolledAt *time.Time
 	var expiresAt time.Time
-	err = tx.QueryRow(ctx, `SELECT id, client_name, status, approved_by_user_id, poll_interval_sec, last_polled_at, expires_at FROM device_auth_codes WHERE device_code_hash = ?`, hashToken(rawDeviceCode)).
+	err = tx.QueryRow(ctx, `SELECT id, client_name, status, approved_by_user_id, poll_interval_sec, last_polled_at, expires_at FROM device_auth_codes WHERE device_code_hash = ?`, codeHash).
 		Scan(&id, &clientName, &status, &approvedBy, &intervalSec, db.ScanNullTime(&lastPolledAt), db.ScanTime(&expiresAt))
 	if errors.Is(err, db.ErrNoRows) {
 		return model.DeviceAuthToken{}, ErrDeviceInvalidGrant

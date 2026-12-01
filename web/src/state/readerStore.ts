@@ -1035,25 +1035,31 @@ export function useReaderStore(
     sessionGenRef.current += 1
     refreshGenRef.current += 1
     prevPendingRef.current = 0
-    await syncClient.clearLocalData()
-    setPendingSyncCount(0)
-    setSyncMeta(null)
-    setItems([])
-    setArticles({})
-    setSidebar(null)
-    latestEditionRef.current = null
-    selectedEditionIdRef.current = null
-    previousCoverageRef.current = {}
-    loadingCoverageRef.current.clear()
-    setEdition(null)
-    setEditionList([])
-    setSelectedEditionId(null)
-    setEditionGenerating(false)
-    setEditionLoading(false)
-    setAiEnabled(false)
-    setPreviousCoverageByKey({})
-    setLoadingCoverageKeys({})
-    setCoverageErrorsByKey({})
+    try {
+      await syncClient.clearLocalData()
+    } catch {
+      // Best-effort local storage wipe; always continue clearing in-memory state.
+    } finally {
+      setPendingSyncCount(0)
+      setSyncMeta(null)
+      setToast(null)
+      setItems([])
+      setArticles({})
+      setSidebar(null)
+      latestEditionRef.current = null
+      selectedEditionIdRef.current = null
+      previousCoverageRef.current = {}
+      loadingCoverageRef.current.clear()
+      setEdition(null)
+      setEditionList([])
+      setSelectedEditionId(null)
+      setEditionGenerating(false)
+      setEditionLoading(false)
+      setAiEnabled(false)
+      setPreviousCoverageByKey({})
+      setLoadingCoverageKeys({})
+      setCoverageErrorsByKey({})
+    }
   }, [syncClient])
 
   const applyAuth = useCallback(
@@ -1133,14 +1139,17 @@ export function useReaderStore(
   }, [])
 
   const finishLocalSignOut = useCallback(async (failure: unknown) => {
-    await clearLocalSession()
-    setAuth((prev) => {
-      const next = prev ? { ...prev, authenticated: false, auth_method: undefined } : { auth_enabled: true, authenticated: false }
-      void offlineStore.saveAuth(next)
-      return next
-    })
-    setOfferPasskeyEnrollment(false)
-    setError(failure ? LOCAL_SIGNOUT_WARNING : null)
+    try {
+      await clearLocalSession()
+    } finally {
+      setAuth((prev) => {
+        const next = prev ? { ...prev, authenticated: false, auth_method: undefined } : { auth_enabled: true, authenticated: false }
+        void offlineStore.saveAuth(next).catch(() => {})
+        return next
+      })
+      setOfferPasskeyEnrollment(false)
+      setError(failure ? LOCAL_SIGNOUT_WARNING : null)
+    }
   }, [clearLocalSession, offlineStore])
 
   const logout = useCallback(async () => {

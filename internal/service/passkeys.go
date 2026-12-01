@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/url"
 	"strings"
 	"time"
@@ -470,13 +471,30 @@ func validPasskeyOrigin(raw string) bool {
 	}
 }
 
+func normalizedOriginKey(raw string) (string, bool) {
+	parsed, err := url.Parse(normalizeOrigin(raw))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	host := strings.ToLower(parsed.Hostname())
+	port := parsed.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + net.JoinHostPort(host, port), true
+	}
+	return scheme + "://" + host, true
+}
+
 func sameOrigin(a, b string) bool {
-	first, errA := url.Parse(normalizeOrigin(a))
-	second, errB := url.Parse(normalizeOrigin(b))
-	if errA != nil || errB != nil {
+	first, okA := normalizedOriginKey(a)
+	second, okB := normalizedOriginKey(b)
+	if !okA || !okB {
 		return normalizeOrigin(a) == normalizeOrigin(b)
 	}
-	return strings.EqualFold(first.Scheme, second.Scheme) && strings.EqualFold(first.Host, second.Host)
+	return first == second
 }
 
 func (s *PasskeyService) pruneChallenges(ctx context.Context) error {

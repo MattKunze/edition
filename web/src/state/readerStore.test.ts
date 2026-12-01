@@ -3035,4 +3035,52 @@ describe('useReaderStore', () => {
       onLineSpy.mockRestore()
     }
   })
+
+  it('TestLogoutStillSignsOutLocallyWhenClearAllRejects', async () => {
+    const baseStore = createMemoryOfflineStore()
+    await baseStore.saveAuth({
+      auth_enabled: true,
+      authenticated: true,
+      auth_method: 'password',
+      username: 'jesse',
+    })
+    const failingStore = {
+      ...baseStore,
+      clearAll: vi.fn().mockRejectedValue(new Error('idb locked')),
+    }
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: true,
+            auth_method: 'password',
+            username: 'jesse',
+          }),
+        'POST /api/auth/logout': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore(failingStore))
+    await waitFor(() => expect(result.current.auth?.authenticated).toBe(true))
+    act(() => {
+      result.current.selectScope('all', null)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(result.current.items.length).toBeGreaterThan(0)
+    expect(result.current.sidebar).not.toBeNull()
+
+    await act(async () => {
+      await expect(result.current.logout()).resolves.toBeUndefined()
+    })
+
+    expect(failingStore.clearAll).toHaveBeenCalledTimes(1)
+    expect(result.current.auth?.authenticated).toBe(false)
+    expect(result.current.items).toEqual([])
+    expect(result.current.sidebar).toBeNull()
+    expect(await baseStore.loadAuth()).toMatchObject({ authenticated: false })
+  })
 })

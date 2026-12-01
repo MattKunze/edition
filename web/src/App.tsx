@@ -1349,7 +1349,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               <button
                 type="button"
                 aria-label="Sign out"
-                onClick={() => void store.logout()}
+                onClick={() => void store.logout().catch(() => {})}
                 className="h-8 shrink-0 rounded-lg px-2.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
               >
                 Sign out

@@ -53,6 +53,9 @@ func (h *handlers) deviceAuthToken(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, http.StatusServiceUnavailable, "device authorization is not configured")
 		return
 	}
+	if !allowRateLimited(w, r, h.deviceTokenLimiter) {
+		return
+	}
 	var request struct {
 		DeviceCode string `json:"device_code"`
 	}

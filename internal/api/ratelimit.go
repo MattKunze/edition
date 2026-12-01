@@ -141,14 +141,37 @@ func isTrustedProxyIP(ip net.IP) bool {
 	return ip != nil && (ip.IsLoopback() || trustedProxyNet.Contains(ip))
 }
 
+func parseHopIP(raw string) net.IP {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		raw = raw[1 : len(raw)-1]
+	}
+	return net.ParseIP(raw)
+}
+
 // forwardedClientIP returns the right-most X-Forwarded-For entry that is not
 // itself a trusted proxy. Entries are appended left to right, so a client can
 // prepend a spoofed address but cannot change the hop appended by the proxy.
+// If the right-most non-empty hop is malformed, parsing stops so we never fall
+// back to an attacker-chosen earlier hop.
 func forwardedClientIP(header string) net.IP {
 	entries := strings.Split(header, ",")
 	for i := len(entries) - 1; i >= 0; i-- {
-		ip := net.ParseIP(strings.TrimSpace(entries[i]))
-		if ip == nil || isTrustedProxyIP(ip) {
+		entry := strings.TrimSpace(entries[i])
+		if entry == "" {
+			continue
+		}
+		ip := parseHopIP(entry)
+		if ip == nil {
+			return nil
+		}
+		if isTrustedProxyIP(ip) {
 			continue
 		}
 		return ip

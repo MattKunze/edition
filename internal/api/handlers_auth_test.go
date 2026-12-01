@@ -107,6 +107,7 @@ func newAuthTestServer(t *testing.T, authDisabled bool) *authTestServer {
 	loginLimiter := api.NewRateLimiter(10, 5*time.Minute)
 	passkeyBeginLimiter := api.NewRateLimiter(20, 5*time.Minute)
 	deviceStartLimiter := api.NewRateLimiter(10, 5*time.Minute)
+	deviceTokenLimiter := api.NewRateLimiter(60, 5*time.Minute)
 	deviceApproveLimiter := api.NewRateLimiter(15, 5*time.Minute)
 
 	auth, err := api.NewAuthManager("", "", "api-handlers-auth-test-secret")
@@ -130,6 +131,7 @@ func newAuthTestServer(t *testing.T, authDisabled bool) *authTestServer {
 		LoginLimiter:         loginLimiter,
 		PasskeyBeginLimiter:  passkeyBeginLimiter,
 		DeviceStartLimiter:   deviceStartLimiter,
+		DeviceTokenLimiter:   deviceTokenLimiter,
 		DeviceApproveLimiter: deviceApproveLimiter,
 		Stream:               stream,
 		Mutations:            service.NewMutationService(d, nil),
@@ -1055,4 +1057,19 @@ func TestPasskeySettingsWithoutAuth(t *testing.T) {
 	response, payload = authTestRequest(t, &http.Client{}, http.MethodPost, srv.url("/api/auth/passkey/register/begin"),
 		map[string]any{}, nil, "")
 	authTestWantStatus(t, response, payload, http.StatusBadRequest)
+}
+
+func TestDeviceTokenRateLimit(t *testing.T) {
+	srv := newAuthTestServer(t, false)
+	for i := 0; i < 60; i++ {
+		response, payload := authTestRequest(t, &http.Client{}, http.MethodPost, srv.url("/api/auth/device/token"),
+			map[string]string{"device_code": "nonexistent"}, nil, "")
+		authTestWantStatus(t, response, payload, http.StatusBadRequest)
+	}
+	response, payload := authTestRequest(t, &http.Client{}, http.MethodPost, srv.url("/api/auth/device/token"),
+		map[string]string{"device_code": "nonexistent"}, nil, "")
+	authTestWantStatus(t, response, payload, http.StatusTooManyRequests)
+	if response.Header.Get("Retry-After") == "" {
+		t.Fatalf("expected Retry-After header on 429 response")
+	}
 }

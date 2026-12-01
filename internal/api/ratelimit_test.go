@@ -308,6 +308,18 @@ func TestRateLimitClientIP(t *testing.T) {
 			xff:        "203.0.113.11",
 			want:       "203.0.113.11",
 		},
+		{
+			name:       "xff entry with port is parsed",
+			remoteAddr: "127.0.0.1:1234",
+			xff:        "1.2.3.4, 203.0.113.20:54321",
+			want:       "203.0.113.20",
+		},
+		{
+			name:       "malformed rightmost xff hop does not fall back to earlier client hop",
+			remoteAddr: "127.0.0.1:1234",
+			xff:        "1.2.3.4, garbage-hop",
+			want:       "127.0.0.1",
+		},
 	}
 
 	for _, tc := range tests {
