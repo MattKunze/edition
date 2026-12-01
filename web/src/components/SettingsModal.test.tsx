@@ -1,10 +1,17 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
-import type { APIToken, PromptSetting } from '../api/types'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { APIToken, AuthStatus, PasskeyRecord, PromptSetting } from '../api/types'
 import { DEFAULT_UX_SETTINGS, type UxSettings } from '../lib/uxSettings'
 import { SettingsModal, type SettingsModalProps } from './SettingsModal'
+
+const passkeySupport = vi.hoisted(() => ({ supported: true }))
+
+vi.mock('../lib/webauthn', () => ({
+  isPasskeySupported: () => passkeySupport.supported,
+  suggestedPasskeyDeviceName: () => 'Test Device',
+}))
 
 function renderModal(overrides: Partial<SettingsModalProps> = {}) {
   const props: SettingsModalProps = {
@@ -1258,5 +1265,385 @@ describe('SettingsModal Capture tab', () => {
 
     await user.click(screen.getByRole('button', { name: 'Copy bookmarklet' }))
     expect(writeText).toHaveBeenCalledWith(bookmarklet.textContent)
+  })
+})
+
+const accountAuth: AuthStatus = {
+  auth_enabled: true,
+  authenticated: true,
+  username: 'jesse',
+  auth_method: 'password',
+  passkey_count: 1,
+  passkeys_enabled: true,
+}
+
+const basePasskey: PasskeyRecord = {
+  id: 3,
+  user_id: 1,
+  name: 'MacBook Pro',
+  backup_eligible: false,
+  backup_state: false,
+  created_at: '2026-10-02T09:00:00Z',
+  last_used_at: null,
+}
+
+function accountCallbacks() {
+  return {
+    auth: { ...accountAuth },
+    onLoadPasskeys: vi.fn().mockResolvedValue([{ ...basePasskey }]),
+    onRegisterPasskey: vi.fn().mockResolvedValue({
+      ...basePasskey,
+      id: 4,
+      name: 'New passkey',
+      created_at: '2026-12-01T12:00:00Z',
+    }),
+    onDeletePasskey: vi.fn().mockResolvedValue(undefined),
+    onChangePassword: vi.fn().mockResolvedValue(undefined),
+    onLogout: vi.fn().mockResolvedValue(undefined),
+    onLogoutAll: vi.fn().mockResolvedValue(undefined),
+  }
+}
+
+function renderAccountModal(overrides: Partial<SettingsModalProps> = {}) {
+  const props: SettingsModalProps = {
+    open: true,
+    settings: { ...DEFAULT_UX_SETTINGS },
+    onChange: vi.fn(),
+    onReset: vi.fn(),
+    onClose: vi.fn(),
+    ...accountCallbacks(),
+    ...overrides,
+  }
+  render(<SettingsModal {...props} />)
+  return props
+}
+
+async function openAccountTab(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('tab', { name: 'Account' }))
+  return screen.findByText('MacBook Pro')
+}
+
+describe('SettingsModal Account tab', () => {
+  beforeEach(() => {
+    passkeySupport.supported = true
+  })
+
+  it('shows all four tabs on one nowrap row and cycles them with wrapping arrow keys', async () => {
+    const user = userEvent.setup()
+    renderPromptModal({ ...tokenCallbacks(), ...accountCallbacks() })
+    const tablist = screen.getByRole('tablist', { name: 'Settings sections' })
+    const tabs = within(tablist).getAllByRole('tab')
+
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'Reading',
+      'Prompts',
+      'Capture',
+      'Account',
+    ])
+    for (const tab of tabs) {
+      expect(tab.className).toContain('whitespace-nowrap')
+      expect(tab.className).toContain('px-2')
+      expect(tab.className).toContain('text-[12.5px]')
+      expect(tab.className).toContain('sm:px-3')
+      expect(tab.className).toContain('sm:text-[13px]')
+    }
+
+    const [reading, prompts, capture, account] = tabs
+    reading.focus()
+    await user.keyboard('{ArrowRight}')
+    expect(prompts).toHaveFocus()
+    await user.keyboard('{ArrowRight}')
+    expect(capture).toHaveFocus()
+    await user.keyboard('{ArrowRight}')
+    expect(account).toHaveFocus()
+    expect(account).toHaveAttribute('aria-selected', 'true')
+    expect(account).toHaveAttribute('aria-controls', 'settings-panel-account')
+    expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Account')
+    expect(await screen.findByText('MacBook Pro')).toBeInTheDocument()
+
+    await user.keyboard('{ArrowRight}')
+    expect(reading).toHaveFocus()
+    expect(reading).toHaveAttribute('aria-selected', 'true')
+
+    await user.keyboard('{ArrowLeft}')
+    expect(account).toHaveFocus()
+    expect(account).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('hides the Account tab when no account callbacks are provided', () => {
+    renderCaptureModal()
+    const tablist = screen.getByRole('tablist', { name: 'Settings sections' })
+
+    expect(
+      within(tablist)
+        .getAllByRole('tab')
+        .map((tab) => tab.textContent),
+    ).toEqual(['Reading', 'Capture'])
+    expect(screen.queryByRole('tab', { name: 'Account' })).not.toBeInTheDocument()
+  })
+
+  it('shows the signed-in username, sign-in method, and session actions', async () => {
+    const user = userEvent.setup()
+    renderAccountModal()
+    await openAccountTab(user)
+    const session = screen.getByRole('region', { name: 'Session' })
+
+    expect(within(session).getByText('jesse')).toBeInTheDocument()
+    expect(within(session).getByText('Signed in with password')).toBeInTheDocument()
+    expect(within(session).getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+    expect(
+      within(session).getByRole('button', { name: 'Sign out everywhere' }),
+    ).toBeInTheDocument()
+  })
+
+  it('describes passkey sign-in and omits sign out everywhere without a username', async () => {
+    const user = userEvent.setup()
+    const auth: AuthStatus = {
+      auth_enabled: true,
+      authenticated: true,
+      auth_method: 'passkey',
+      passkeys_enabled: true,
+    }
+    renderAccountModal({ auth })
+    await user.click(screen.getByRole('tab', { name: 'Account' }))
+
+    expect(screen.getByText('Signed in with passkey')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Sign out everywhere' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('lazily loads passkeys when the Account tab is selected and lists metadata', async () => {
+    const user = userEvent.setup()
+    const props = renderAccountModal({
+      onLoadPasskeys: vi.fn().mockResolvedValue([
+        { ...basePasskey },
+        {
+          ...basePasskey,
+          id: 5,
+          name: 'iPhone Duo',
+          last_used_at: '2026-11-15T08:00:00Z',
+        },
+      ]),
+    })
+
+    expect(props.onLoadPasskeys).not.toHaveBeenCalled()
+    await openAccountTab(user)
+
+    expect(props.onLoadPasskeys).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('MacBook Pro')).toBeInTheDocument()
+    expect(
+      screen.getByText('Created 2026-10-02 · Last used Never'),
+    ).toBeInTheDocument()
+    expect(await screen.findByText('iPhone Duo')).toBeInTheDocument()
+    expect(
+      screen.getByText('Created 2026-10-02 · Last used 2026-11-15'),
+    ).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(2)
+  })
+
+  it('adds a passkey with the typed name and appends it to the list', async () => {
+    const user = userEvent.setup()
+    const props = renderAccountModal()
+    await openAccountTab(user)
+    const nameInput = screen.getByRole('textbox', { name: 'Passkey name' })
+
+    expect(nameInput).toHaveAttribute(
+      'placeholder',
+      'e.g. MacBook Pro or iPhone Duo',
+    )
+    await user.type(nameInput, 'Work laptop')
+    await user.click(screen.getByRole('button', { name: 'Add passkey' }))
+
+    expect(props.onRegisterPasskey).toHaveBeenCalledWith('Work laptop')
+    expect(await screen.findByText('Passkey added')).toBeInTheDocument()
+    expect(screen.getByText('New passkey')).toBeInTheDocument()
+    expect(nameInput).toHaveValue('')
+  })
+
+  it('uses the suggested device name when no passkey name is typed', async () => {
+    const user = userEvent.setup()
+    const props = renderAccountModal()
+    await openAccountTab(user)
+
+    await user.click(screen.getByRole('button', { name: 'Add passkey' }))
+
+    expect(props.onRegisterPasskey).toHaveBeenCalledWith('Test Device')
+  })
+
+  it('removes a passkey and shows the empty state', async () => {
+    const user = userEvent.setup()
+    const props = renderAccountModal()
+    await openAccountTab(user)
+
+    await user.click(screen.getByRole('button', { name: 'Remove' }))
+
+    expect(props.onDeletePasskey).toHaveBeenCalledWith(3)
+    await waitFor(() =>
+      expect(screen.queryByText('MacBook Pro')).not.toBeInTheDocument(),
+    )
+    expect(screen.getByText('No passkeys registered yet.')).toBeInTheDocument()
+  })
+
+  it('disables adding passkeys and explains HTTPS when WebAuthn is unavailable', async () => {
+    passkeySupport.supported = false
+    const user = userEvent.setup()
+    renderAccountModal()
+    await user.click(screen.getByRole('tab', { name: 'Account' }))
+
+    expect(
+      screen.getByText('Passkeys require HTTPS (open Edition over Tailscale HTTPS).'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add passkey' })).toBeDisabled()
+  })
+
+  it('disables adding passkeys when the server has passkeys disabled', async () => {
+    const user = userEvent.setup()
+    renderAccountModal({ auth: { ...accountAuth, passkeys_enabled: false } })
+    await user.click(screen.getByRole('tab', { name: 'Account' }))
+
+    expect(
+      screen.getByText('Passkeys require HTTPS (open Edition over Tailscale HTTPS).'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add passkey' })).toBeDisabled()
+  })
+
+  it('skips loading while offline and reloads when the connection returns on the Account tab', async () => {
+    const user = userEvent.setup()
+    const onLoadPasskeys = vi.fn().mockResolvedValue([{ ...basePasskey }])
+    const props: SettingsModalProps = {
+      open: true,
+      settings: { ...DEFAULT_UX_SETTINGS },
+      onChange: vi.fn(),
+      onReset: vi.fn(),
+      onClose: vi.fn(),
+      isOffline: true,
+      auth: { ...accountAuth },
+      onLoadPasskeys,
+    }
+    const { rerender } = render(<SettingsModal {...props} />)
+
+    await user.click(screen.getByRole('tab', { name: 'Account' }))
+    expect(
+      screen.getByText('Connect to the server to manage passkeys.'),
+    ).toBeInTheDocument()
+    expect(onLoadPasskeys).not.toHaveBeenCalled()
+
+    rerender(<SettingsModal {...props} isOffline={false} />)
+
+    expect(await screen.findByText('MacBook Pro')).toBeInTheDocument()
+    expect(onLoadPasskeys).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores a stale passkey load that resolves after closing and reopening', async () => {
+    const user = userEvent.setup()
+    const stale = deferred<PasskeyRecord[]>()
+    const fresh = deferred<PasskeyRecord[]>()
+    const onLoadPasskeys = vi
+      .fn()
+      .mockReturnValueOnce(stale.promise)
+      .mockReturnValueOnce(fresh.promise)
+    const props: SettingsModalProps = {
+      open: true,
+      settings: { ...DEFAULT_UX_SETTINGS },
+      onChange: vi.fn(),
+      onReset: vi.fn(),
+      onClose: vi.fn(),
+      auth: { ...accountAuth },
+      onLoadPasskeys,
+    }
+    const { rerender } = render(<SettingsModal {...props} />)
+
+    await user.click(screen.getByRole('tab', { name: 'Account' }))
+    expect(onLoadPasskeys).toHaveBeenCalledTimes(1)
+
+    rerender(<SettingsModal {...props} open={false} />)
+    rerender(<SettingsModal {...props} open />)
+    await user.click(screen.getByRole('tab', { name: 'Account' }))
+    expect(onLoadPasskeys).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      stale.resolve([{ ...basePasskey, name: 'Stale passkey' }])
+      await stale.promise
+    })
+    expect(screen.queryByText('Stale passkey')).not.toBeInTheDocument()
+    expect(screen.queryByText('MacBook Pro')).not.toBeInTheDocument()
+
+    await act(async () => {
+      fresh.resolve([{ ...basePasskey }])
+      await fresh.promise
+    })
+    expect(await screen.findByText('MacBook Pro')).toBeInTheDocument()
+  })
+
+  it('validates the confirmation and the 8-72 byte length before updating', async () => {
+    const user = userEvent.setup()
+    const props = renderAccountModal()
+    await openAccountTab(user)
+    const current = screen.getByLabelText('Current password')
+    const next = screen.getByLabelText('New password')
+    const confirm = screen.getByLabelText('Confirm new password')
+
+    await user.type(current, 'oldpassword')
+    await user.type(next, 'longenough')
+    await user.type(confirm, 'different')
+    await user.click(screen.getByRole('button', { name: 'Update password' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'New password and confirmation do not match.',
+    )
+    expect(props.onChangePassword).not.toHaveBeenCalled()
+
+    await user.clear(next)
+    await user.type(next, 'short')
+    await user.clear(confirm)
+    await user.type(confirm, 'short')
+    await user.click(screen.getByRole('button', { name: 'Update password' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'New password must be 8-72 bytes.',
+    )
+    expect(props.onChangePassword).not.toHaveBeenCalled()
+  })
+
+  it('updates the password, clears fields, and shows the success status', async () => {
+    const user = userEvent.setup()
+    const props = renderAccountModal()
+    await openAccountTab(user)
+    const current = screen.getByLabelText('Current password')
+    const next = screen.getByLabelText('New password')
+    const confirm = screen.getByLabelText('Confirm new password')
+
+    await user.type(current, 'oldpassword')
+    await user.type(next, 'newpassword')
+    await user.type(confirm, 'newpassword')
+    await user.click(screen.getByRole('button', { name: 'Update password' }))
+
+    expect(props.onChangePassword).toHaveBeenCalledWith(
+      'oldpassword',
+      'newpassword',
+    )
+    expect(
+      await screen.findByText(
+        'Password updated. Other sessions were signed out.',
+      ),
+    ).toBeInTheDocument()
+    expect(current).toHaveValue('')
+    expect(next).toHaveValue('')
+    expect(confirm).toHaveValue('')
+  })
+
+  it('signs out and signs out everywhere, closing the modal each time', async () => {
+    const user = userEvent.setup()
+    const props = renderAccountModal()
+    await openAccountTab(user)
+
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+    await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(1))
+    expect(props.onLogout).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: 'Sign out everywhere' }))
+    await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(2))
+    expect(props.onLogoutAll).toHaveBeenCalledTimes(1)
   })
 })
