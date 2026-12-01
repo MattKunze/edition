@@ -4,6 +4,8 @@ Edition is a fast, self-hosted, single-user RSS and Atom feed reader designed as
 
 Built as a single static Go binary with an embedded React and TypeScript web app, backed by pure-Go SQLite in WAL mode, FTS5 full-text search, and an in-process vector index.
 
+[Tour Edition](https://obra.github.io/edition/) · [Set up Edition and read your first feed](docs/setup.md) · [Install with an agent](llms.txt)
+
 ![Edition desktop reading stream](docs/media/edition-desktop.png)
 
 > **Promo video:** Watch [`docs/media/edition-promo.mp4`](docs/media/edition-promo.mp4) (script in [`docs/promo/script.md`](docs/promo/script.md)).
@@ -12,9 +14,10 @@ Built as a single static Go binary with an embedded React and TypeScript web app
 
 - **Story clustering with neutral overviews:** Multiple posts covering the same news event collapse into one story card with a concise, neutral briefing, inline source links, a right-floated lead image, and nested 3-line source briefs underneath.
 - **Auto-discovered and custom prompt-driven topics:** Edition discovers recurring themes across your feeds automatically and lets you define your own topic streams with a **name** and a **clustering prompt**. New custom topics immediately scan the last 14 days of posts in the background and classify incoming articles continuously.
-- **Attention firewall with honest chronology:** Every stream defaults to ranked order, boosted by `+` and softly dimmed to a quiet 1-line strip by `-`. Dimmed items stay unread and remain visible (muted) whenever you switch any stream to chronological mode.
+- **Ranked or chronological feeds:** Use `+` to boost coverage and `-` to dim it. Dimmed items stay unread and remain visible when you switch to chronological order.
+- **Read It Later:** Paste a public article URL into **Saved** and add an optional note. Saved articles and feed bookmarks share a queue, newest save first. Switch between **All** and **Unread**. No AI key is required.
 - **Readability hydration:** Short or truncated RSS items are automatically fetched and extracted with readability so opening any source defaults to clean, full-text prose (with a one-click toggle back to raw feed HTML).
-- **Keyboard-first desktop, swipe-friendly mobile:** Smart-paging `j`/`k` navigation, `n`/`p` story jumping, `→`/`←` inline source expansion, `g t` quick switcher, and swipe-to-read / swipe-to-dim on phones.
+- **Keyboard-first desktop, swipe-friendly mobile:** Smart-paging `j`/`k` navigation, `n`/`p` story jumping, `→`/`←` inline source expansion, and the `g t` quick switcher. On phones, swipe right to mark read or left to save; change either gesture in Settings.
 - **Category-organized feed management:** Two-pane feed directory with category grouping, drag-and-drop recategorization, inline name/URL/category editing, an **Issues** view for failing feeds, and OPML 2.0 import and export.
 - **FreshRSS migration:** Back-import years of feeds, categories, articles, read state, and saved favorites directly from a FreshRSS SQLite database.
 
@@ -64,27 +67,9 @@ flowchart LR
 
 ## Quick start (Docker Compose)
 
-1. Copy the example configuration and set your API key:
+[Follow the setup tutorial](docs/setup.md) to start a local reader, check `/api/health`, and subscribe to your first feed. The stock Compose file listens on every host interface with login off. The tutorial binds it to `127.0.0.1` before first launch and keeps your database in the `edition_data` volume.
 
-   ```bash
-   cp .env.example .env
-   ```
-
-   Edit `.env` and set `LUNAROUTE_API_KEY` (and optionally `EDITION_PASSWORD` or `EDITION_PASSWORD_HASH` if exposing Edition outside a private Tailscale network). Leave password variables blank to run without login on a private network.
-
-2. Build and start Edition:
-
-   ```bash
-   docker compose up -d --build
-   ```
-
-   The database persists in the `edition_data` Docker volume at `/data/edition.db`.
-
-3. Open `http://localhost:8080` (or `http://<your-host>:8080` over Tailscale). Check server health at:
-
-   ```bash
-   curl -s http://localhost:8080/api/health
-   ```
+An agent can follow [`llms.txt`](llms.txt) on your behalf. Feed reading works without a LunaRoute key. Add one if you want generated briefings and topic classification.
 
 ## Configuration
 
@@ -114,14 +99,14 @@ See [`.env.example`](.env.example) for the complete list. Key environment variab
 
 ## CLI commands
 
-Build the standalone binary with `make build`:
+From a fresh checkout, run `npm --prefix web ci` and `make build`. For example:
 
 ```bash
 ./edition serve
 ./edition import-freshrss --db /path/to/freshrss.sqlite --cluster-days 30
-./edition recluster --days 30 [--topics-only] [--run-now]
+./edition recluster --days 30
 ./edition cluster-eval --out ./eval-report --days 7 --embed emb-qwen3 --deciders djev,pplx-decider-v1.3
-./edition embed-backfill [--batch-size 64] [--limit 0]
+./edition embed-backfill --batch-size 64
 ```
 
 - **`import-freshrss`**: Imports categories, feeds, articles, read state, and starred favorites from a FreshRSS SQLite database, then enqueues embedding and clustering jobs for recent entries.
@@ -148,11 +133,11 @@ The migrator preserves primary keys, rebuilds FTS and vector statistics, verifie
 | `→` / `←` | Open focused source or essay inline / collapse and step back |
 | `o` / `Enter` | Toggle focused item or fold a cluster's sources list |
 | `m` | Toggle read / unread |
-| `s` | Toggle saved |
+| `s` | Save or unsave an article. Unsaving a manually captured page removes its local copy. |
 | `+` / `-` | Mark "Into this" or softly dim ("Not into this") |
 | `v` | Open original article in a new tab |
 | `r` | Toggle Ranked / Chronological order |
-| `Shift+A` | Mark all unread in current stream as read |
+| `Shift+A` | Mark all read in All Unread, a feed, or a topic |
 | `g a` / `g s` | Jump to All Unread / Saved |
 | `g t` | Open quick topic and feed switcher |
 | `/` | Focus search |
@@ -176,6 +161,16 @@ npm --prefix web run build
 make build
 ```
 
+### Marketing site
+
+GitHub Actions rebuilds [the public site](https://obra.github.io/edition/) from `main` and deploys only `site/dist/` to GitHub Pages. To preview it on your own computer, run `make site` from the repository root, then:
+
+```bash
+python3 -m http.server 8417 --bind 127.0.0.1 --directory site/dist
+```
+
+Open `http://127.0.0.1:8417/`. The site builds `/setup/` from [`docs/setup.md`](docs/setup.md) and copies [`llms.txt`](llms.txt) to the site root. It does not replace the reader or require a running Edition instance.
+
 ## License
 
-MIT
+MIT. The marketing site's [asset credits](site/static/CREDITS.md) list the licenses for the cover photograph and typeface.

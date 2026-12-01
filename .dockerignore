@@ -15,3 +15,5 @@ edition
 **/*.db-shm
 **/*.db-journal
 docs/media
+.impeccable
+site

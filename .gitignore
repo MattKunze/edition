@@ -7,6 +7,7 @@
 # Frontend build output and dependencies
 web/dist/
 web/node_modules/
+/site/dist/
 
 # Local database files
 *.sqlite
