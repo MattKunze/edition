@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { JSX } from 'react'
 import { apiClient } from './api/client'
 import type { Article, StreamItem, StreamScope } from './api/types'
+import { DeviceApproveScreen } from './components/DeviceApproveScreen'
 import { FeedManagerModal } from './components/FeedManagerModal'
 import { FrontPage } from './components/FrontPage'
 import {
@@ -15,9 +16,11 @@ import {
 } from './components/Icons'
 import { LoginScreen } from './components/LoginScreen'
 import { MobileTabBar } from './components/MobileTabBar'
+import { PasskeyPromptModal } from './components/PasskeyPromptModal'
 import { QuickSwitcher } from './components/QuickSwitcher'
 import { SaveUrlBar } from './components/SaveUrlBar'
 import { SettingsModal } from './components/SettingsModal'
+import { SetupScreen } from './components/SetupScreen'
 import { ShortcutsModal } from './components/ShortcutsModal'
 import { Sidebar } from './components/Sidebar'
 import { StreamList } from './components/StreamList'
@@ -134,8 +137,35 @@ function useMediaQuery(query: string): boolean {
   return matches
 }
 
+function isDeviceRoute(pathname: string): boolean {
+  return pathname.replace(/\/+$/, '') === '/device'
+}
+
 export default function App(): JSX.Element {
   const store = useReaderStore()
+  const [location, setLocation] = useState(() => ({
+    pathname: window.location.pathname,
+    search: window.location.search,
+  }))
+
+  useEffect(() => {
+    function syncLocation(): void {
+      setLocation({
+        pathname: window.location.pathname,
+        search: window.location.search,
+      })
+    }
+    window.addEventListener('popstate', syncLocation)
+    return () => window.removeEventListener('popstate', syncLocation)
+  }, [])
+
+  function navigate(to: string): void {
+    window.history.pushState({}, '', to)
+    setLocation({
+      pathname: window.location.pathname,
+      search: window.location.search,
+    })
+  }
 
   if (!store.auth) {
     return (
@@ -145,8 +175,29 @@ export default function App(): JSX.Element {
     )
   }
 
+  if (store.auth.auth_enabled && store.auth.setup_required) {
+    return <SetupScreen onSetup={store.setup} />
+  }
+
   if (store.auth.auth_enabled && !store.auth.authenticated) {
-    return <LoginScreen onLogin={store.login} />
+    return (
+      <LoginScreen
+        auth={store.auth}
+        onLogin={store.login}
+        onPasskeyLogin={store.loginWithPasskey}
+      />
+    )
+  }
+
+  if (isDeviceRoute(location.pathname)) {
+    return (
+      <DeviceApproveScreen
+        initialCode={new URLSearchParams(location.search).get('code') ?? ''}
+        onLookup={apiClient.lookupDeviceCode}
+        onApprove={apiClient.approveDeviceCode}
+        onBack={() => navigate('/')}
+      />
+    )
   }
 
   return <Reader store={store} />
@@ -207,6 +258,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
   const shareInFlightRef = useRef(false)
 
   const { auth, scope, scopeId, sort, filter, query, refresh } = store
+  const accountEnabled = Boolean(store.auth?.auth_enabled)
   const { items, prefetchArticles, articles } = store
   const gutterSide: DuoGutterSide =
     settings.duoGutterMode === 'auto'
@@ -228,6 +280,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
     !settingsOpen &&
     !shortcutsOpen &&
     !quickSwitcherOpen &&
+    !store.offerPasskeyEnrollment &&
     !mobileOpen
 
   useEffect(() => {
@@ -827,7 +880,8 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
       !topicManagerOpen &&
       !shortcutsOpen &&
       !quickSwitcherOpen &&
-      !settingsOpen,
+      !settingsOpen &&
+      !store.offerPasskeyEnrollment,
     focus,
     itemCount: items.length,
     getSubCount: subCount,
@@ -1809,12 +1863,32 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         onReset={resetSettings}
         onClose={() => setSettingsOpen(false)}
         isOffline={store.isOffline}
+        auth={store.auth}
         onLoadPrompts={apiClient.getPrompts}
         onSavePrompt={apiClient.updatePrompt}
         onResetPrompt={apiClient.resetPrompt}
         onLoadTokens={() => apiClient.listTokens()}
         onCreateToken={(name) => apiClient.createToken(name)}
         onDeleteToken={(id) => apiClient.deleteToken(id)}
+        onLoadPasskeys={accountEnabled ? apiClient.listPasskeys : undefined}
+        onRegisterPasskey={accountEnabled ? store.registerPasskey : undefined}
+        onDeletePasskey={
+          accountEnabled
+            ? async (id) => {
+                await apiClient.deletePasskey(id)
+                await store.refreshAuth()
+              }
+            : undefined
+        }
+        onChangePassword={accountEnabled ? apiClient.changePassword : undefined}
+        onLogout={accountEnabled ? store.logout : undefined}
+        onLogoutAll={accountEnabled ? store.logoutAll : undefined}
+      />
+
+      <PasskeyPromptModal
+        open={store.offerPasskeyEnrollment}
+        onRegisterPasskey={store.registerPasskey}
+        onDismiss={store.dismissPasskeyPrompt}
       />
 
       <MobileTabBar

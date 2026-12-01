@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   APIToken,
   Article,
@@ -15,6 +15,13 @@ import type {
 } from './api/types'
 import App from './App'
 import { defaultOfflineStore } from './lib/offlineStore'
+
+const passkeySupport = vi.hoisted(() => ({ supported: false }))
+
+vi.mock('./lib/webauthn', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./lib/webauthn')>()
+  return { ...actual, isPasskeySupported: () => passkeySupport.supported }
+})
 
 type FetchRoute = (context: { url: URL; init?: RequestInit }) => Response | Promise<Response>
 type Routes = Record<string, FetchRoute>
@@ -530,6 +537,10 @@ function setCardBottom(index: number, bottom: number): void {
       toJSON: () => ({}),
     }) as DOMRect
 }
+
+beforeEach(() => {
+  passkeySupport.supported = false
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -2401,5 +2412,258 @@ describe('App', () => {
     )
     expect(await screen.findByText('Saved to Read Later')).toBeInTheDocument()
     expect(window.location.search).toBe('')
+  })
+
+  it('TestSetupCreatesAccountAndOpensPasskeyPrompt', async () => {
+    passkeySupport.supported = true
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: false,
+            setup_required: true,
+            passkeys_enabled: true,
+            passkey_count: 0,
+          }),
+        'POST /api/auth/setup': ({ init }) => {
+          const body = JSON.parse(String(init?.body)) as {
+            username: string
+            password: string
+          }
+          return jsonResponse({
+            auth_enabled: true,
+            authenticated: true,
+            setup_required: false,
+            username: body.username,
+            auth_method: 'password',
+            passkeys_enabled: true,
+            passkey_count: 0,
+          })
+        },
+      }),
+    )
+
+    render(<App />)
+
+    expect(await screen.findByText('Create your account')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Username'), {
+      target: { value: 'jesse' },
+    })
+    fireEvent.change(screen.getByLabelText('Password'), {
+      target: { value: 'correct-horse-battery' },
+    })
+    fireEvent.change(screen.getByLabelText('Confirm password'), {
+      target: { value: 'correct-horse-battery' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }))
+
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/auth/setup')).toEqual({
+        username: 'jesse',
+        password: 'correct-horse-battery',
+      }),
+    )
+    expect(
+      await screen.findByRole('dialog', { name: 'Set up a passkey' }),
+    ).toBeInTheDocument()
+  })
+
+  it('TestPasskeyPromptSuppressesReaderShortcutsUntilDismissed', async () => {
+    passkeySupport.supported = true
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: false,
+            passkeys_enabled: true,
+            passkey_count: 0,
+          }),
+        'POST /api/auth/login': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: true,
+            username: 'jesse',
+            auth_method: 'password',
+            passkeys_enabled: true,
+            passkey_count: 0,
+          }),
+      }),
+    )
+
+    render(<App />)
+
+    fireEvent.change(await screen.findByLabelText('Password'), {
+      target: { value: 'secret-passphrase' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(
+      await screen.findByRole('dialog', { name: 'Set up a passkey' }),
+    ).toBeInTheDocument()
+    await screen.findByTestId('front-page')
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByTestId('scope-all'),
+    )
+    await screen.findByText('Standalone Lead Story')
+    await flushAsyncWork()
+    expect(focusedKey()).toBe('item-0')
+
+    fireEvent.keyDown(document, { key: 'j' })
+    fireEvent.keyDown(document, { key: '?' })
+    expect(focusedKey()).toBe('item-0')
+    expect(
+      screen.queryByRole('dialog', { name: 'Keyboard shortcuts' }),
+    ).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
+    expect(
+      screen.queryByRole('dialog', { name: 'Set up a passkey' }),
+    ).toBeNull()
+    fireEvent.keyDown(document, { key: '?' })
+    expect(
+      await screen.findByRole('dialog', { name: 'Keyboard shortcuts' }),
+    ).toBeInTheDocument()
+  })
+
+  it('TestDeviceRouteSurvivesLoginAndReturnsToTheReader', async () => {
+    window.history.replaceState({}, '', '/device?code=ABCD-EFGH')
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+        'POST /api/auth/login': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: true,
+            username: 'jesse',
+            auth_method: 'password',
+          }),
+        'GET /api/auth/device/lookup': ({ url }) => {
+          expect(url.searchParams.get('code')).toBe('ABCD-EFGH')
+          return jsonResponse({
+            user_code: 'ABCD-EFGH',
+            client_name: 'edition-cli (macbook)',
+            status: 'pending',
+            expires_at: '2026-12-01T22:00:00Z',
+          })
+        },
+      }),
+    )
+
+    render(<App />)
+
+    expect(await screen.findByLabelText('Password')).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/device')
+    expect(window.location.search).toBe('?code=ABCD-EFGH')
+
+    fireEvent.change(screen.getByLabelText('Password'), {
+      target: { value: 'secret-passphrase' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+
+    expect(await screen.findByText('edition-cli (macbook)')).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/device')
+    expect(window.location.search).toBe('?code=ABCD-EFGH')
+    expect(
+      fetchMock.mock.calls.some(([input]) =>
+        String(input).startsWith('/api/auth/device/lookup'),
+      ),
+    ).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Edition' }))
+
+    expect(window.location.pathname).toBe('/')
+    expect(window.location.search).toBe('')
+    expect(await screen.findByTestId('front-page')).toBeInTheDocument()
+  })
+
+  it('TestSettingsAccountTabWiresSignOutPasskeysAndPasswordChange', async () => {
+    const fetchMock = await renderFrontPageApp(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: true,
+            username: 'jesse',
+            auth_method: 'password',
+            passkeys_enabled: true,
+            passkey_count: 0,
+          }),
+        'GET /api/settings/passkeys': () => jsonResponse({ passkeys: [] }),
+        'POST /api/auth/password': () => jsonResponse({ status: 'ok' }),
+        'POST /api/auth/logout': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+      }),
+    )
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByRole('button', {
+        name: 'Settings',
+      }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Reading & UX settings',
+    })
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Account' }))
+
+    expect(
+      await within(dialog).findByText('No passkeys registered yet.'),
+    ).toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some(
+        ([input, init]) =>
+          String(input) === '/api/settings/passkeys' &&
+          (init?.method ?? 'GET').toUpperCase() === 'GET',
+      ),
+    ).toBe(true)
+
+    fireEvent.change(within(dialog).getByLabelText('Current password'), {
+      target: { value: 'old-password' },
+    })
+    fireEvent.change(within(dialog).getByLabelText('New password'), {
+      target: { value: 'new-password' },
+    })
+    fireEvent.change(within(dialog).getByLabelText('Confirm new password'), {
+      target: { value: 'new-password' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Update password' }))
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/auth/password')).toEqual({
+        current_password: 'old-password',
+        new_password: 'new-password',
+      }),
+    )
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out' }))
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([input, init]) =>
+            String(input) === '/api/auth/logout' &&
+            (init?.method ?? 'GET').toUpperCase() === 'POST',
+        ),
+      ).toBe(true),
+    )
+    expect(await screen.findByLabelText('Password')).toBeInTheDocument()
+  })
+
+  it('TestSettingsHidesAccountTabWhenAuthIsDisabled', async () => {
+    await renderFrontPageApp()
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByRole('button', {
+        name: 'Settings',
+      }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Reading & UX settings',
+    })
+
+    expect(
+      within(dialog).getByRole('tab', { name: 'Reading' }),
+    ).toBeInTheDocument()
+    expect(within(dialog).queryByRole('tab', { name: 'Account' })).toBeNull()
   })
 })
