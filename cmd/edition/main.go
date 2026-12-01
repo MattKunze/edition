@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,17 @@ import (
 	"github.com/obra/edition/internal/importer"
 	"github.com/obra/edition/internal/jobs"
 	"github.com/obra/edition/internal/lunaroute"
+	"github.com/obra/edition/internal/service"
+)
+
+// cliStdin and stdinIsTerminal are package variables so tests can supply
+// input and pretend whether a terminal is attached.
+var (
+	cliStdin        io.Reader = os.Stdin
+	stdinIsTerminal           = func() bool {
+		info, err := os.Stdin.Stat()
+		return err == nil && info.Mode()&os.ModeCharDevice != 0
+	}
 )
 
 // main runs the CLI and exits with its status code.
@@ -53,6 +65,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return runRecluster(args[1:], stdout, stderr)
 	case "embed-backfill":
 		return runEmbedBackfill(args[1:], stdout, stderr)
+	case "reset-password":
+		return runResetPassword(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "edition: unknown command %q\n\n", args[0])
 		printUsage(stderr)
@@ -71,10 +85,68 @@ Usage:
                        [--llm model] [--max-articles 0]
   edition recluster [--days 30] [--topics-only] [--run-now]
   edition embed-backfill [--batch-size 64] [--limit 0]
+  edition reset-password [--username <name>] [--password-stdin]
   edition help
 
 Run "edition <command> --help" for command flags.
 `)
+}
+
+// runResetPassword replaces one database user's password and invalidates every
+// existing session of that user.
+func runResetPassword(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("reset-password", flag.ContinueOnError)
+	username := fs.String("username", "", "database username (optional when one user exists)")
+	passwordStdin := fs.Bool("password-stdin", false, "read the new password from standard input")
+	if code, ok := parseFlags(fs, args, stderr); !ok {
+		return code
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "edition reset-password: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	if !*passwordStdin && !stdinIsTerminal() {
+		fmt.Fprintln(stderr, "edition reset-password: refusing to read a password from a non-terminal; pass --password-stdin")
+		return 2
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(stderr, "edition reset-password: load config: %v\n", err)
+		return 1
+	}
+	ctx := context.Background()
+	d, err := openDatabase(ctx, cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "edition reset-password: open database: %v\n", err)
+		return 1
+	}
+	defer d.Close()
+
+	if !*passwordStdin {
+		fmt.Fprint(stderr, "New password: ")
+	}
+	password, err := bufio.NewReader(cliStdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		fmt.Fprintf(stderr, "edition reset-password: read password: %v\n", err)
+		return 1
+	}
+	password = strings.TrimRight(password, "\r\n")
+
+	user, err := service.NewAuthService(d).ResetPassword(ctx, *username, password)
+	switch {
+	case errors.Is(err, service.ErrNotFound):
+		fmt.Fprintln(stderr, "no database user exists; complete first-run setup in the web UI or set EDITION_PASSWORD")
+		return 1
+	case errors.Is(err, service.ErrInvalidInput):
+		fmt.Fprintln(stderr, "edition reset-password: password must be between 8 and 72 bytes")
+		return 2
+	case err != nil:
+		fmt.Fprintf(stderr, "edition reset-password: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Password updated for %s; existing sessions invalidated.\n", user.Username)
+	return 0
 }
 
 // parseFlags parses args into fs. It reports the exit code to use and whether

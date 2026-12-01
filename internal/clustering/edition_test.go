@@ -320,7 +320,7 @@ func TestEditionGeneratorBuildsDatedEditionAndValidatesCitations(t *testing.T) {
 func TestEditionGeneratorSkipsWhenNoRecentArticles(t *testing.T) {
 	pool := db.NewTestDB(t)
 	ctx := context.Background()
-	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	topicID := editionTestTopic(t, pool, "ai", "Artificial Intelligence", "AI and machine learning", "auto", "")
 	fake := &editionFakeGenerator{
@@ -618,7 +618,7 @@ func TestEditionGeneratorPartialTopicFailureAndErrEditionEmpty(t *testing.T) {
 func TestEditionGeneratorExcludesManualFeedArticles(t *testing.T) {
 	pool := db.NewTestDB(t)
 	ctx := context.Background()
-	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	rssFeed := storyTestFeed(t, pool, "Alpha News", "https://alpha.example/rss")
 	manualFeed := clusteringTestManualFeed(t, pool)
@@ -707,7 +707,7 @@ func TestEditionGeneratorExcludesManualFeedArticles(t *testing.T) {
 func TestEditionGeneratorExcludesUnsubscribedFeedArticles(t *testing.T) {
 	pool := db.NewTestDB(t)
 	ctx := context.Background()
-	now := time.Date(2026, 11, 29, 15, 0, 0, 0, time.UTC)
+	now := time.Now().UTC().Truncate(time.Second)
 
 	unsubFeed := storyTestFeed(t, pool, "Unsubscribed News", "https://unsub.example/rss")
 	activeFeed := storyTestFeed(t, pool, "Active News", "https://active.example/rss")

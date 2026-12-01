@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/jobs"
 	"github.com/obra/edition/internal/model"
+	"github.com/obra/edition/internal/service"
 )
 
 // fixtureSite serves two RSS feeds and the readable story pages their
@@ -379,6 +381,7 @@ func fakeTopicPlan(input string) (map[string]any, error) {
 func testConfig() config.Config {
 	return config.Config{
 		Addr:                 "127.0.0.1:0",
+		AuthDisabled:         true,
 		LunaRouteAPIKey:      "test-lunaroute-key",
 		EmbedModel:           "emb-qwen3",
 		DeciderModel:         "pplx-decider-v1.3",
@@ -690,6 +693,7 @@ func TestLoginCookieSecureFlag(t *testing.T) {
 	d := db.NewTestDB(t)
 
 	cfg := testConfig()
+	cfg.AuthDisabled = false
 	cfg.Password = "correct horse battery staple"
 	application, err := app.New(ctx, cfg, app.WithDB(d))
 	if err != nil {
@@ -1326,4 +1330,88 @@ func newFreshRSSSnapshot(t *testing.T) string {
 		t.Fatalf("close FreshRSS snapshot: %v", err)
 	}
 	return path
+}
+
+// withResetPasswordStdin swaps the CLI input reader and terminal detector used
+// by edition reset-password.
+func withResetPasswordStdin(t *testing.T, input string, terminal bool) {
+	t.Helper()
+	oldStdin, oldTerminal := cliStdin, stdinIsTerminal
+	cliStdin = strings.NewReader(input)
+	stdinIsTerminal = func() bool { return terminal }
+	t.Cleanup(func() {
+		cliStdin, stdinIsTerminal = oldStdin, oldTerminal
+	})
+}
+
+func TestResetPasswordCLIEmptyDatabase(t *testing.T) {
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+	withResetPasswordStdin(t, "brand new password\n", false)
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"reset-password", "--password-stdin"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("runCLI reset-password on an empty database = %d, want 1; stderr = %s", code, stderr.String())
+	}
+	const want = "no database user exists; complete first-run setup in the web UI or set EDITION_PASSWORD"
+	if !strings.Contains(stderr.String(), want) {
+		t.Fatalf("reset-password stderr = %q, want it to contain %q", stderr.String(), want)
+	}
+}
+
+func TestResetPasswordCLIRequiresStdinFlagWhenNotTerminal(t *testing.T) {
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+	withResetPasswordStdin(t, "", false)
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"reset-password"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("runCLI reset-password without --password-stdin = %d, want 2; stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "--password-stdin") {
+		t.Fatalf("reset-password stderr = %q, want a --password-stdin hint", stderr.String())
+	}
+}
+
+func TestResetPasswordCLIUpdatesPassword(t *testing.T) {
+	ctx := context.Background()
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+
+	authService := service.NewAuthService(d)
+	user, err := authService.SetupOwner(ctx, "jesse", "old password 123")
+	if err != nil {
+		t.Fatalf("SetupOwner: %v", err)
+	}
+
+	const newPassword = "brand new password 456"
+	withResetPasswordStdin(t, newPassword+"\n", false)
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"reset-password", "--password-stdin"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI reset-password = %d, want 0; stderr = %s", code, stderr.String())
+	}
+	const confirmation = "Password updated for jesse; existing sessions invalidated."
+	if !strings.Contains(stdout.String(), confirmation) {
+		t.Fatalf("reset-password stdout = %q, want %q", stdout.String(), confirmation)
+	}
+	for _, output := range []string{stdout.String(), stderr.String()} {
+		if strings.Contains(output, newPassword) {
+			t.Fatalf("reset-password output leaked the new password: %q", output)
+		}
+	}
+
+	updated, err := authService.GetUserByID(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("GetUserByID: %v", err)
+	}
+	if updated.SessionVersion != user.SessionVersion+1 {
+		t.Fatalf("session_version = %d, want %d", updated.SessionVersion, user.SessionVersion+1)
+	}
+	if _, err := authService.AuthenticatePassword(ctx, "jesse", newPassword); err != nil {
+		t.Fatalf("AuthenticatePassword with the new password: %v", err)
+	}
+	if _, err := authService.AuthenticatePassword(ctx, "jesse", "old password 123"); !errors.Is(err, service.ErrUnauthorized) {
+		t.Fatalf("AuthenticatePassword with the old password error = %v, want ErrUnauthorized", err)
+	}
 }

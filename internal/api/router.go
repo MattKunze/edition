@@ -18,30 +18,43 @@ const maxJSONBodyBytes = 2 << 20
 // RouterDeps holds the collaborators the JSON API serves from. Auth may be
 // nil, which means authentication is disabled.
 type RouterDeps struct {
-	Auth      *AuthManager
-	Stream    *service.StreamService
-	Mutations *service.MutationService
-	Feeds     *service.FeedService
-	Topics    *service.TopicService
-	Editions  *service.EditionService
-	Coverage  *service.CoverageService
-	Prompts   *service.PromptService
-	Saved     *service.SavedService
-	Tokens    *service.TokenService
-	SPAFS     fs.FS
+	Auth                 *AuthManager
+	AuthService          *service.AuthService
+	Passkeys             *service.PasskeyService
+	DeviceAuth           *service.DeviceAuthService
+	LoginLimiter         *RateLimiter
+	DeviceStartLimiter   *RateLimiter
+	DeviceApproveLimiter *RateLimiter
+	Stream               *service.StreamService
+	Mutations            *service.MutationService
+	Feeds                *service.FeedService
+	Topics               *service.TopicService
+	Editions             *service.EditionService
+	Coverage             *service.CoverageService
+	Prompts              *service.PromptService
+	Saved                *service.SavedService
+	Tokens               *service.TokenService
+	SPAFS                fs.FS
 }
 
 // handlers serves the protectable JSON API routes.
 type handlers struct {
-	stream    *service.StreamService
-	mutations *service.MutationService
-	feeds     *service.FeedService
-	topics    *service.TopicService
-	editions  *service.EditionService
-	coverage  *service.CoverageService
-	prompts   *service.PromptService
-	saved     *service.SavedService
-	tokens    *service.TokenService
+	auth                 *AuthManager
+	authService          *service.AuthService
+	passkeys             *service.PasskeyService
+	deviceAuth           *service.DeviceAuthService
+	loginLimiter         *RateLimiter
+	deviceStartLimiter   *RateLimiter
+	deviceApproveLimiter *RateLimiter
+	stream               *service.StreamService
+	mutations            *service.MutationService
+	feeds                *service.FeedService
+	topics               *service.TopicService
+	editions             *service.EditionService
+	coverage             *service.CoverageService
+	prompts              *service.PromptService
+	saved                *service.SavedService
+	tokens               *service.TokenService
 }
 
 // NewRouter mounts Edition's JSON API and the SPA fallback on a ServeMux.
@@ -54,15 +67,22 @@ func NewRouter(deps RouterDeps) http.Handler {
 	}
 
 	h := &handlers{
-		stream:    deps.Stream,
-		mutations: deps.Mutations,
-		feeds:     deps.Feeds,
-		topics:    deps.Topics,
-		editions:  deps.Editions,
-		coverage:  deps.Coverage,
-		prompts:   deps.Prompts,
-		saved:     deps.Saved,
-		tokens:    deps.Tokens,
+		auth:                 auth,
+		authService:          deps.AuthService,
+		passkeys:             deps.Passkeys,
+		deviceAuth:           deps.DeviceAuth,
+		loginLimiter:         deps.LoginLimiter,
+		deviceStartLimiter:   deps.DeviceStartLimiter,
+		deviceApproveLimiter: deps.DeviceApproveLimiter,
+		stream:               deps.Stream,
+		mutations:            deps.Mutations,
+		feeds:                deps.Feeds,
+		topics:               deps.Topics,
+		editions:             deps.Editions,
+		coverage:             deps.Coverage,
+		prompts:              deps.Prompts,
+		saved:                deps.Saved,
+		tokens:               deps.Tokens,
 	}
 	mux := http.NewServeMux()
 
@@ -71,6 +91,11 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.HandleFunc("GET /api/auth/status", auth.StatusHandler())
 	mux.HandleFunc("POST /api/auth/login", auth.LoginHandler())
 	mux.HandleFunc("POST /api/auth/logout", auth.LogoutHandler())
+	mux.HandleFunc("POST /api/auth/setup", h.setup)
+	mux.HandleFunc("POST /api/auth/passkey/login/begin", h.beginPasskeyLogin)
+	mux.HandleFunc("POST /api/auth/passkey/login/finish", h.finishPasskeyLogin)
+	mux.HandleFunc("POST /api/auth/device/start", h.deviceAuthStart)
+	mux.HandleFunc("POST /api/auth/device/token", h.deviceAuthToken)
 
 	// Protected routes. RequireAuth wraps each handler rather than the whole
 	// mux so public paths keep working and protocol adapters can mount on
@@ -110,9 +135,17 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("PATCH /api/saved/{id}", auth.RequireAuth(http.HandlerFunc(h.updateSaved)))
 	mux.Handle("POST /api/saved/{id}/refetch", auth.RequireAuth(http.HandlerFunc(h.refetchSaved)))
 	mux.Handle("DELETE /api/saved/{id}", auth.RequireAuth(http.HandlerFunc(h.deleteSaved)))
-	mux.Handle("GET /api/settings/tokens", auth.RequireAuth(http.HandlerFunc(h.listTokens)))
-	mux.Handle("POST /api/settings/tokens", auth.RequireAuth(http.HandlerFunc(h.createToken)))
-	mux.Handle("DELETE /api/settings/tokens/{id}", auth.RequireAuth(http.HandlerFunc(h.deleteToken)))
+	mux.Handle("POST /api/auth/password", auth.RequireSession(http.HandlerFunc(h.changePassword)))
+	mux.Handle("POST /api/auth/logout-all", auth.RequireSession(http.HandlerFunc(h.logoutAll)))
+	mux.Handle("POST /api/auth/passkey/register/begin", auth.RequireSession(http.HandlerFunc(h.beginPasskeyRegistration)))
+	mux.Handle("POST /api/auth/passkey/register/finish", auth.RequireSession(http.HandlerFunc(h.finishPasskeyRegistration)))
+	mux.Handle("GET /api/settings/passkeys", auth.RequireSession(http.HandlerFunc(h.listPasskeys)))
+	mux.Handle("DELETE /api/settings/passkeys/{id}", auth.RequireSession(http.HandlerFunc(h.deletePasskey)))
+	mux.Handle("GET /api/auth/device/lookup", auth.RequireSession(http.HandlerFunc(h.deviceAuthLookup)))
+	mux.Handle("POST /api/auth/device/approve", auth.RequireSession(http.HandlerFunc(h.deviceAuthApprove)))
+	mux.Handle("GET /api/settings/tokens", auth.RequireSession(http.HandlerFunc(h.listTokens)))
+	mux.Handle("POST /api/settings/tokens", auth.RequireSession(http.HandlerFunc(h.createToken)))
+	mux.Handle("DELETE /api/settings/tokens/{id}", auth.RequireSession(http.HandlerFunc(h.deleteToken)))
 
 	// Unknown API paths always answer with a JSON 404; every other path is
 	// the SPA's to resolve.
@@ -159,6 +192,8 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 // envelope without leaking internal error text.
 func writeServiceError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, service.ErrUnauthorized):
+		WriteError(w, http.StatusUnauthorized, "unauthorized")
 	case errors.Is(err, service.ErrNotFound):
 		WriteError(w, http.StatusNotFound, "not found")
 	case errors.Is(err, service.ErrConflict):

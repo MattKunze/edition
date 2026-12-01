@@ -86,6 +86,9 @@ type App struct {
 	Coverage         *service.CoverageService
 	PromptService    *service.PromptService
 	Auth             *api.AuthManager
+	AuthService      *service.AuthService
+	Passkeys         *service.PasskeyService
+	DeviceAuth       *service.DeviceAuthService
 	Handler          http.Handler
 
 	ownsDB  bool
@@ -233,14 +236,39 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 	tokenService := service.NewTokenService(d)
 	savedService := service.NewSavedService(d, httpClient, queue, stream, aiReady)
 
-	auth, err := api.NewAuthManager(cfg.Password, cfg.PasswordHash, cfg.SessionSecret)
+	authService := service.NewAuthService(d)
+	sessionSecret := cfg.SessionSecret
+	var err error
+	if sessionSecret == "" {
+		sessionSecret, err = authService.EnsureSessionSecret(ctx)
+		if err != nil {
+			if ownsDB {
+				d.Close()
+			}
+			return nil, fmt.Errorf("app: resolve session secret: %w", err)
+		}
+	}
+	passkeyService := service.NewPasskeyService(d, authService, cfg.PublicURL, cfg.RPID, cfg.RPOrigins)
+	deviceAuthService := service.NewDeviceAuthService(d, tokenService, cfg.PublicURL)
+	loginLimiter := api.NewRateLimiter(10, 5*time.Minute)
+	deviceStartLimiter := api.NewRateLimiter(10, 5*time.Minute)
+	deviceApproveLimiter := api.NewRateLimiter(15, 5*time.Minute)
+
+	auth, err := api.NewAuthManager(cfg.Password, cfg.PasswordHash, sessionSecret)
 	if err != nil {
 		if ownsDB {
 			d.Close()
 		}
 		return nil, fmt.Errorf("app: configure auth: %w", err)
 	}
-	auth = auth.WithAPIToken(cfg.APIToken).WithTokenVerifier(tokenService)
+	auth = auth.WithAPIToken(cfg.APIToken).
+		WithTokenVerifier(tokenService).
+		WithAuthStore(authStoreAdapter{auth: authService}).
+		WithAuthDisabled(cfg.AuthDisabled).
+		WithLoginRateLimiter(loginLimiter).
+		WithPasskeysEnabled(func(r *http.Request) bool {
+			return passkeyService.PasskeysEnabledForOrigin(api.RequestOrigin(r))
+		})
 
 	spaFS, err := web.DistFS()
 	if err != nil {
@@ -251,17 +279,23 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 	}
 
 	handler := api.NewRouter(api.RouterDeps{
-		Auth:      auth,
-		Stream:    stream,
-		Mutations: mutations,
-		Feeds:     feedService,
-		Topics:    topicService,
-		Editions:  editionService,
-		Coverage:  coverageService,
-		Prompts:   promptService,
-		Saved:     savedService,
-		Tokens:    tokenService,
-		SPAFS:     spaFS,
+		Auth:                 auth,
+		AuthService:          authService,
+		Passkeys:             passkeyService,
+		DeviceAuth:           deviceAuthService,
+		LoginLimiter:         loginLimiter,
+		DeviceStartLimiter:   deviceStartLimiter,
+		DeviceApproveLimiter: deviceApproveLimiter,
+		Stream:               stream,
+		Mutations:            mutations,
+		Feeds:                feedService,
+		Topics:               topicService,
+		Editions:             editionService,
+		Coverage:             coverageService,
+		Prompts:              promptService,
+		Saved:                savedService,
+		Tokens:               tokenService,
+		SPAFS:                spaFS,
 	})
 
 	application := &App{
@@ -287,6 +321,9 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Coverage:         coverageService,
 		PromptService:    promptService,
 		Auth:             auth,
+		AuthService:      authService,
+		Passkeys:         passkeyService,
+		DeviceAuth:       deviceAuthService,
 		Handler:          handler,
 		ownsDB:           ownsDB,
 		aiReady:          aiReady,
@@ -295,8 +332,56 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 
 	if !auth.Enabled() {
 		slog.Info("authentication disabled: set EDITION_PASSWORD or EDITION_PASSWORD_HASH to require login")
+	} else if required, err := auth.SetupRequired(ctx); err == nil && required {
+		slog.Info("authentication onboarding pending: complete first-run setup in the web UI")
+	} else {
+		slog.Info("authentication enabled")
 	}
 	return application, nil
+}
+
+// authStoreAdapter adapts the SQLite-backed AuthService to the API's AuthStore.
+type authStoreAdapter struct {
+	auth *service.AuthService
+}
+
+// UserCount reports how many owner accounts exist.
+func (a authStoreAdapter) UserCount(ctx context.Context) (int, error) {
+	return a.auth.UserCount(ctx)
+}
+
+// GetUserByID loads one user for session status; a missing user is not an
+// error so a stale cookie just reports unauthenticated.
+func (a authStoreAdapter) GetUserByID(ctx context.Context, id int64) (*api.AuthUser, error) {
+	user, err := a.auth.GetUserByID(ctx, id)
+	if errors.Is(err, service.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return toAPIAuthUser(user), nil
+}
+
+// AuthenticatePassword verifies a username/password pair.
+func (a authStoreAdapter) AuthenticatePassword(ctx context.Context, username, password string) (*api.AuthUser, error) {
+	user, err := a.auth.AuthenticatePassword(ctx, username, password)
+	if err != nil {
+		return nil, err
+	}
+	return toAPIAuthUser(user), nil
+}
+
+func toAPIAuthUser(user *model.User) *api.AuthUser {
+	if user == nil {
+		return nil
+	}
+	return &api.AuthUser{
+		ID:             user.ID,
+		Username:       user.Username,
+		SessionVersion: user.SessionVersion,
+		PasskeyCount:   user.PasskeyCount,
+	}
 }
 
 // articlePayload is the job payload shared by article-scoped handlers.
