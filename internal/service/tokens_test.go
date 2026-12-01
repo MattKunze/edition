@@ -272,3 +272,93 @@ func TestTokenServiceVerifyToken(t *testing.T) {
 		t.Error("VerifyToken(revoked) = true, want false")
 	}
 }
+
+func countTokensForUser(t *testing.T, ctx context.Context, d *db.DB, userID int64) int64 {
+	t.Helper()
+	var count int64
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM api_tokens WHERE user_id = ?`, userID).Scan(&count); err != nil {
+		t.Fatalf("count tokens for user %d: %v", userID, err)
+	}
+	return count
+}
+
+func TestTokenServiceCreateTokenTx(t *testing.T) {
+	ctx := context.Background()
+	d := db.NewTestDB(t)
+	svc := service.NewTokenService(d)
+
+	var userID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO users (username, password_hash) VALUES ('token-owner', 'x') RETURNING id`).
+		Scan(&userID); err != nil {
+		t.Fatalf("insert user: %v", err)
+	}
+
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	token, plaintext, err := svc.CreateTokenTx(ctx, tx, "  Device CLI  ", &userID)
+	if err != nil {
+		t.Fatalf("CreateTokenTx: %v", err)
+	}
+	if token.ID == 0 {
+		t.Error("CreateTokenTx returned ID 0")
+	}
+	if token.Name != "Device CLI" {
+		t.Errorf("Name = %q, want trimmed %q", token.Name, "Device CLI")
+	}
+	if !strings.HasPrefix(plaintext, "ed_") {
+		t.Errorf("plaintext = %q, want an ed_ prefix", plaintext)
+	}
+	// The read pool must not see the token until the transaction commits.
+	if got := countTokensForUser(t, ctx, d, userID); got != 0 {
+		t.Errorf("tokens visible before commit = %d, want 0", got)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+
+	var storedUserID sql.NullInt64
+	if err := d.QueryRow(ctx,
+		`SELECT user_id FROM api_tokens WHERE id = ?`, token.ID).Scan(&storedUserID); err != nil {
+		t.Fatalf("read token user_id: %v", err)
+	}
+	if !storedUserID.Valid || storedUserID.Int64 != userID {
+		t.Errorf("stored user_id = %+v, want %d", storedUserID, userID)
+	}
+	if ok, err := svc.VerifyToken(ctx, plaintext); err != nil || !ok {
+		t.Errorf("VerifyToken after commit = %v, %v, want true, nil", ok, err)
+	}
+
+	// CreateToken keeps the existing signature and stores no user.
+	if _, _, err := svc.CreateTokenTx(ctx, d, "", nil); !errors.Is(err, service.ErrInvalidInput) {
+		t.Errorf("CreateTokenTx with an empty name error = %v, want ErrInvalidInput", err)
+	}
+	if _, _, err := svc.CreateToken(ctx, "  Shortcut  "); err != nil {
+		t.Fatalf("CreateToken: %v", err)
+	}
+	var nullUser sql.NullInt64
+	if err := d.QueryRow(ctx,
+		`SELECT user_id FROM api_tokens WHERE name = 'Shortcut'`).Scan(&nullUser); err != nil {
+		t.Fatalf("read shortcut token user_id: %v", err)
+	}
+	if nullUser.Valid {
+		t.Errorf("CreateToken stored user_id = %d, want NULL", nullUser.Int64)
+	}
+
+	// Deleting the user cascades to that user's tokens only.
+	if _, err := d.Exec(ctx, `DELETE FROM users WHERE id = ?`, userID); err != nil {
+		t.Fatalf("delete user: %v", err)
+	}
+	if got := countTokensForUser(t, ctx, d, userID); got != 0 {
+		t.Errorf("tokens for the deleted user = %d, want 0", got)
+	}
+	var remaining int64
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM api_tokens`).Scan(&remaining); err != nil {
+		t.Fatalf("count remaining tokens: %v", err)
+	}
+	if remaining != 1 {
+		t.Errorf("remaining tokens = %d, want the 1 userless token", remaining)
+	}
+}

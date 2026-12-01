@@ -37,6 +37,13 @@ func NewTokenService(d *db.DB) *TokenService {
 // CreateToken mints a new API token, stores only its SHA-256 hash, and returns
 // the token record plus a plaintext value that can never be retrieved again.
 func (s *TokenService) CreateToken(ctx context.Context, name string) (model.APIToken, string, error) {
+	return s.CreateTokenTx(ctx, s.db, name, nil)
+}
+
+// CreateTokenTx mints a token on exec so callers that already hold a write
+// transaction (such as device-code approval) insert it atomically. userID may
+// be nil for tokens that are not bound to a local account.
+func (s *TokenService) CreateTokenTx(ctx context.Context, exec db.DBTX, name string, userID *int64) (model.APIToken, string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > apiTokenNameMaxLen {
 		return model.APIToken{}, "", ErrInvalidInput
@@ -52,11 +59,11 @@ func (s *TokenService) CreateToken(ctx context.Context, name string) (model.APIT
 		Name:        name,
 		TokenPrefix: plaintext[:apiTokenPrefixLen],
 	}
-	if err := s.db.WriteQueryRow(ctx, `
-		INSERT INTO api_tokens (name, token_prefix, token_hash)
-		VALUES (?, ?, ?)
+	if err := exec.WriteQueryRow(ctx, `
+		INSERT INTO api_tokens (name, token_prefix, token_hash, user_id)
+		VALUES (?, ?, ?, ?)
 		RETURNING id, created_at`,
-		token.Name, token.TokenPrefix, hashToken(plaintext)).
+		token.Name, token.TokenPrefix, hashToken(plaintext), userID).
 		Scan(&token.ID, db.ScanTime(&token.CreatedAt)); err != nil {
 		return model.APIToken{}, "", fmt.Errorf("insert api token: %w", err)
 	}

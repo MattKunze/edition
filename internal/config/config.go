@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 )
 
 // Config holds Edition's runtime configuration.
@@ -16,6 +17,10 @@ type Config struct {
 	PasswordHash         string
 	SessionSecret        string
 	APIToken             string
+	AuthDisabled         bool
+	PublicURL            string
+	RPID                 string
+	RPOrigins            []string
 	LunaRouteBaseURL     string
 	LunaRouteAPIKey      string
 	EmbedModel           string
@@ -51,6 +56,9 @@ func Load() (Config, error) {
 		PasswordHash:     os.Getenv("EDITION_PASSWORD_HASH"),
 		SessionSecret:    os.Getenv("EDITION_SESSION_SECRET"),
 		APIToken:         os.Getenv("EDITION_API_TOKEN"),
+		PublicURL:        strings.TrimRight(os.Getenv("EDITION_PUBLIC_URL"), "/"),
+		RPID:             os.Getenv("EDITION_RP_ID"),
+		RPOrigins:        stringListEnv("EDITION_RP_ORIGINS"),
 		LunaRouteBaseURL: stringEnv("LUNAROUTE_BASE_URL", defaultLunaRouteBaseURL),
 		LunaRouteAPIKey:  os.Getenv("LUNAROUTE_API_KEY"),
 		EmbedModel:       stringEnv("EDITION_EMBED_MODEL", defaultEmbedModel),
@@ -60,6 +68,9 @@ func Load() (Config, error) {
 	}
 
 	var err error
+	if cfg.AuthDisabled, err = boolEnv("EDITION_AUTH_DISABLED", false); err != nil {
+		return Config{}, err
+	}
 	if cfg.AllowPrivateFeeds, err = boolEnv("EDITION_ALLOW_PRIVATE_FEEDS", false); err != nil {
 		return Config{}, err
 	}
@@ -93,6 +104,22 @@ func stringEnv(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+// stringListEnv splits a comma-separated environment variable into trimmed,
+// non-empty values. An unset or blank variable yields a nil slice.
+func stringListEnv(key string) []string {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return nil
+	}
+	var values []string
+	for _, part := range strings.Split(raw, ",") {
+		if value := strings.TrimSpace(part); value != "" {
+			values = append(values, value)
+		}
+	}
+	return values
 }
 
 func boolEnv(key string, fallback bool) (bool, error) {

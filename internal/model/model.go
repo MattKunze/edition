@@ -308,6 +308,56 @@ type APIToken struct {
 	LastUsedAt  *time.Time `json:"last_used_at,omitempty"`
 }
 
+// User is a local Edition account. PasskeyCount is derived at read time.
+type User struct {
+	ID             int64     `json:"id"`
+	Username       string    `json:"username"`
+	DisplayName    string    `json:"display_name"`
+	Role           string    `json:"role"`
+	SessionVersion int       `json:"session_version"`
+	PasskeyCount   int       `json:"passkey_count"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+// Passkey is a registered WebAuthn credential, exposed without its raw public
+// key material.
+type Passkey struct {
+	ID             int64      `json:"id"`
+	UserID         int64      `json:"user_id"`
+	Name           string     `json:"name"`
+	BackupEligible bool       `json:"backup_eligible"`
+	BackupState    bool       `json:"backup_state"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
+}
+
+// DeviceAuthStart is the RFC 8628 device authorization response.
+type DeviceAuthStart struct {
+	DeviceCode              string `json:"device_code"`
+	UserCode                string `json:"user_code"`
+	VerificationURI         string `json:"verification_uri"`
+	VerificationURIComplete string `json:"verification_uri_complete"`
+	ExpiresIn               int    `json:"expires_in"`
+	Interval                int    `json:"interval"`
+}
+
+// DeviceAuthLookup describes a pending device code for the approval screen.
+type DeviceAuthLookup struct {
+	UserCode   string    `json:"user_code"`
+	ClientName string    `json:"client_name"`
+	Status     string    `json:"status"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+// DeviceAuthToken is the API token issued once a device code is approved.
+type DeviceAuthToken struct {
+	AccessToken string `json:"access_token"`
+	TokenType   string `json:"token_type"`
+	TokenID     int64  `json:"token_id"`
+	Name        string `json:"name"`
+}
+
 // SyncCluster is the compact cluster record synced into the browser's local
 // IndexedDB store. Member articles live once in SyncSnapshot.Articles.
 type SyncCluster struct {

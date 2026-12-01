@@ -9,11 +9,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -31,8 +31,45 @@ const (
 	maxLoginBodyBytes   = 1 << 20
 )
 
-// AuthManager enforces Edition's optional single-user authentication. When no
-// password or password hash is configured, every request counts as
+// SessionClaims holds the authenticated browser session embedded in the HMAC
+// cookie.
+type SessionClaims struct {
+	UserID         int64  `json:"uid"`
+	Username       string `json:"u,omitempty"`
+	AuthMethod     string `json:"m"`
+	SessionVersion int    `json:"v"`
+	ExpiresAt      int64  `json:"exp"`
+}
+
+// AuthUser is the minimal user record AuthManager needs for sessions and login.
+type AuthUser struct {
+	ID             int64
+	Username       string
+	SessionVersion int
+	PasskeyCount   int
+}
+
+// AuthStore backs AuthManager with SQLite users and passkey counts.
+type AuthStore interface {
+	UserCount(ctx context.Context) (int, error)
+	GetUserByID(ctx context.Context, id int64) (*AuthUser, error)
+	AuthenticatePassword(ctx context.Context, username, password string) (*AuthUser, error)
+}
+
+// AuthStatusResponse is the JSON body returned by GET /api/auth/status and
+// login/setup.
+type AuthStatusResponse struct {
+	AuthEnabled     bool   `json:"auth_enabled"`
+	SetupRequired   bool   `json:"setup_required"`
+	Authenticated   bool   `json:"authenticated"`
+	AuthMethod      string `json:"auth_method,omitempty"`
+	Username        string `json:"username,omitempty"`
+	PasskeyCount    int    `json:"passkey_count"`
+	PasskeysEnabled bool   `json:"passkeys_enabled"`
+}
+
+// AuthManager enforces Edition's optional authentication. When no auth store
+// and no password or password hash are configured, every request counts as
 // authenticated.
 type AuthManager struct {
 	password      string
@@ -40,6 +77,10 @@ type AuthManager struct {
 	secret        []byte
 	apiToken      string
 	tokenVerifier TokenVerifier
+	authStore     AuthStore
+	authDisabled  bool
+	passkeys      func(*http.Request) bool
+	loginLimiter  *RateLimiter
 }
 
 // TokenVerifier checks a plaintext Bearer token against stored credentials.
@@ -75,9 +116,49 @@ func NewAuthManager(password, passwordHash, sessionSecret string) (*AuthManager,
 	}, nil
 }
 
-// Enabled reports whether a password or password hash is configured.
+// authMode is the resolved authentication mode for one request.
+type authMode struct {
+	dbUserMode    bool
+	setupRequired bool
+}
+
+// mode resolves the four-state auth precedence using the store's user count.
+func (a *AuthManager) mode(ctx context.Context) (authMode, error) {
+	if a.authDisabled {
+		return authMode{}, nil
+	}
+	if a.authStore == nil {
+		return authMode{}, nil
+	}
+	users, err := a.authStore.UserCount(ctx)
+	if err != nil {
+		return authMode{}, err
+	}
+	if users > 0 {
+		return authMode{dbUserMode: true}, nil
+	}
+	return authMode{setupRequired: a.password == "" && a.passwordHash == ""}, nil
+}
+
+// Enabled reports whether authentication is enforced.
 func (a *AuthManager) Enabled() bool {
+	if a.authDisabled {
+		return false
+	}
+	if a.authStore != nil {
+		return true
+	}
 	return a.password != "" || a.passwordHash != ""
+}
+
+// SetupRequired reports whether first-run onboarding still needs to create the
+// owner user.
+func (a *AuthManager) SetupRequired(ctx context.Context) (bool, error) {
+	mode, err := a.mode(ctx)
+	if err != nil {
+		return false, err
+	}
+	return mode.setupRequired, nil
 }
 
 // WithAPIToken configures a static Bearer token accepted on every request.
@@ -93,33 +174,54 @@ func (a *AuthManager) WithTokenVerifier(verifier TokenVerifier) *AuthManager {
 	return a
 }
 
+// WithAuthStore wires SQLite-backed users and passkeys into AuthManager.
+func (a *AuthManager) WithAuthStore(store AuthStore) *AuthManager {
+	a.authStore = store
+	return a
+}
+
+// WithAuthDisabled explicitly opts out of authentication.
+func (a *AuthManager) WithAuthDisabled(disabled bool) *AuthManager {
+	a.authDisabled = disabled
+	return a
+}
+
+// WithPasskeysEnabled overrides the WebAuthn availability reported in status
+// responses.
+func (a *AuthManager) WithPasskeysEnabled(enabled func(*http.Request) bool) *AuthManager {
+	a.passkeys = enabled
+	return a
+}
+
+// WithLoginRateLimiter throttles password login attempts per client IP.
+func (a *AuthManager) WithLoginRateLimiter(limiter *RateLimiter) *AuthManager {
+	a.loginLimiter = limiter
+	return a
+}
+
 // Authenticated reports whether the request carries a valid Bearer token or
 // session cookie. It always returns true when authentication is disabled.
 func (a *AuthManager) Authenticated(r *http.Request) bool {
 	if !a.Enabled() {
 		return true
 	}
-
 	if token, present := bearerToken(r.Header.Get("Authorization")); present {
-		if a.apiToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(a.apiToken)) == 1 {
-			return true
-		}
-		if a.tokenVerifier != nil {
-			ok, err := a.tokenVerifier.VerifyToken(r.Context(), token)
-			if err == nil && ok {
-				return true
-			}
-		}
-		// A Bearer header is an explicit credential; never fall back to the
-		// session cookie when it fails.
-		return false
+		return a.validBearerToken(r, token)
 	}
+	_, ok := a.SessionFromRequest(r)
+	return ok
+}
 
-	cookie, err := r.Cookie(SessionCookieName)
-	if err != nil {
-		return false
+// validBearerToken checks plaintext against the static token and verifier.
+func (a *AuthManager) validBearerToken(r *http.Request, plaintext string) bool {
+	if a.apiToken != "" && subtle.ConstantTimeCompare([]byte(plaintext), []byte(a.apiToken)) == 1 {
+		return true
 	}
-	return a.validSessionToken(cookie.Value, time.Now())
+	if a.tokenVerifier != nil {
+		ok, err := a.tokenVerifier.VerifyToken(r.Context(), plaintext)
+		return err == nil && ok
+	}
+	return false
 }
 
 // bearerToken extracts the token from an Authorization header with a
@@ -138,83 +240,262 @@ func bearerToken(header string) (string, bool) {
 	return strings.TrimSpace(header[len(prefix):]), true
 }
 
-// RequireAuth wraps next, rejecting unauthenticated requests with a JSON 401.
-// When authentication is disabled, every request passes through.
+// RequireAuth wraps next, accepting either a valid Bearer token or a browser
+// session cookie. A present but invalid Bearer header is always rejected
+// without falling back to the cookie.
 func (a *AuthManager) RequireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.Authenticated(r) {
+		if !a.Enabled() {
 			next.ServeHTTP(w, r)
 			return
 		}
-		WriteError(w, http.StatusUnauthorized, "unauthorized")
+		if token, present := bearerToken(r.Header.Get("Authorization")); present {
+			if a.validBearerToken(r, token) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			WriteError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		claims, ok := a.SessionFromRequest(r)
+		if !ok {
+			WriteError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(withSessionClaims(r.Context(), claims)))
 	})
 }
 
-// StatusHandler reports whether authentication is enabled and whether the
-// request is authenticated.
+// RequireSession wraps next, accepting only a browser session cookie when auth
+// is enabled. Bearer tokens are forbidden so they can never reach privileged
+// account and credential endpoints.
+func (a *AuthManager) RequireSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !a.Enabled() {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if _, present := bearerToken(r.Header.Get("Authorization")); present {
+			WriteError(w, http.StatusForbidden, "browser session required")
+			return
+		}
+		claims, ok := a.SessionFromRequest(r)
+		if !ok {
+			WriteError(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(withSessionClaims(r.Context(), claims)))
+	})
+}
+
+// sessionContextKey scopes session claims stored on a request context.
+type sessionContextKey struct{}
+
+// withSessionClaims stores claims on ctx for SessionFromContext.
+func withSessionClaims(ctx context.Context, claims *SessionClaims) context.Context {
+	return context.WithValue(ctx, sessionContextKey{}, claims)
+}
+
+// SessionFromContext returns the browser session claims attached by
+// RequireAuth or RequireSession.
+func SessionFromContext(ctx context.Context) (*SessionClaims, bool) {
+	claims, ok := ctx.Value(sessionContextKey{}).(*SessionClaims)
+	return claims, ok
+}
+
+// IssueSessionCookie signs claims into the session cookie. A zero ExpiresAt
+// defaults to now plus SessionMaxAge.
+func (a *AuthManager) IssueSessionCookie(w http.ResponseWriter, r *http.Request, claims SessionClaims) {
+	if claims.ExpiresAt == 0 {
+		claims.ExpiresAt = time.Now().Add(SessionMaxAge).Unix()
+	}
+	payload, _ := json.Marshal(claims)
+	encoded := base64.RawURLEncoding.EncodeToString(payload)
+	a.setSessionCookie(w, r, encoded+"."+a.sign(encoded), int(SessionMaxAge.Seconds()), time.Time{})
+}
+
+// ClearSessionCookie expires the session cookie.
+func (a *AuthManager) ClearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	a.setSessionCookie(w, r, "", -1, time.Unix(0, 0))
+}
+
+// setSessionCookie writes the edition_session cookie with the shared security
+// attributes.
+func (a *AuthManager) setSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int, expires time.Time) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     SessionCookieName,
+		Value:    value,
+		Path:     "/",
+		MaxAge:   maxAge,
+		Expires:  expires,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   secureCookie(r),
+	})
+}
+
+// SessionFromRequest verifies the session cookie's signature and expiry, and
+// when it names a database user checks that the user still exists with the
+// claimed session version.
+func (a *AuthManager) SessionFromRequest(r *http.Request) (*SessionClaims, bool) {
+	cookie, err := r.Cookie(SessionCookieName)
+	if err != nil {
+		return nil, false
+	}
+	encoded, signature, ok := strings.Cut(cookie.Value, ".")
+	if !ok || encoded == "" {
+		return nil, false
+	}
+	if !hmac.Equal([]byte(a.sign(encoded)), []byte(signature)) {
+		return nil, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, false
+	}
+	var claims SessionClaims
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return nil, false
+	}
+	if time.Now().Unix() >= claims.ExpiresAt {
+		return nil, false
+	}
+	if claims.UserID > 0 && a.authStore != nil {
+		user, err := a.authStore.GetUserByID(r.Context(), claims.UserID)
+		if err != nil || user == nil || user.SessionVersion != claims.SessionVersion {
+			return nil, false
+		}
+	}
+	return &claims, true
+}
+
+// StatusHandler reports the resolved auth mode and the current request's
+// authentication state.
 func (a *AuthManager) StatusHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		WriteJSON(w, http.StatusOK, map[string]bool{
-			"auth_enabled":  a.Enabled(),
-			"authenticated": a.Authenticated(r),
-		})
+		status, err := a.status(r)
+		if err != nil {
+			WriteError(w, http.StatusInternalServerError, "internal server error")
+			return
+		}
+		WriteJSON(w, http.StatusOK, status)
 	}
 }
 
-// LoginHandler checks the JSON password body and, on success, sets the session
-// cookie. When authentication is disabled it succeeds without a cookie.
+// status builds the full auth status body for a request.
+func (a *AuthManager) status(r *http.Request) (AuthStatusResponse, error) {
+	mode, err := a.mode(r.Context())
+	if err != nil {
+		return AuthStatusResponse{}, err
+	}
+	status := AuthStatusResponse{
+		AuthEnabled:   a.Enabled(),
+		SetupRequired: mode.setupRequired,
+	}
+	if a.passkeys != nil && (mode.dbUserMode || mode.setupRequired) {
+		status.PasskeysEnabled = a.passkeys(r)
+	}
+	if !a.Enabled() {
+		status.Authenticated = true
+		return status, nil
+	}
+	if token, present := bearerToken(r.Header.Get("Authorization")); present {
+		status.Authenticated = a.validBearerToken(r, token)
+		return status, nil
+	}
+	claims, ok := a.SessionFromRequest(r)
+	if !ok {
+		return status, nil
+	}
+	status.Authenticated = true
+	status.AuthMethod = claims.AuthMethod
+	status.Username = claims.Username
+	if claims.UserID > 0 && a.authStore != nil {
+		if user, err := a.authStore.GetUserByID(r.Context(), claims.UserID); err == nil && user != nil {
+			status.Username = user.Username
+			status.PasskeyCount = user.PasskeyCount
+		}
+	}
+	return status, nil
+}
+
+// LoginHandler checks the JSON credentials body and, on success, sets the
+// session cookie. When authentication is disabled it succeeds without a
+// cookie. First-run onboarding answers 409 until setup creates the owner user.
 func (a *AuthManager) LoginHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if !a.Enabled() {
-			WriteJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
+			WriteJSON(w, http.StatusOK, AuthStatusResponse{Authenticated: true})
 			return
+		}
+		mode, err := a.mode(r.Context())
+		if err != nil {
+			WriteError(w, http.StatusInternalServerError, "internal server error")
+			return
+		}
+
+		if a.loginLimiter != nil {
+			allowed, retryAfter := a.loginLimiter.Allow(ClientIP(r))
+			if !allowed {
+				WriteRateLimited(w, retryAfter)
+				return
+			}
 		}
 
 		r.Body = http.MaxBytesReader(w, r.Body, maxLoginBodyBytes)
 		var request struct {
+			Username string `json:"username"`
 			Password string `json:"password"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			WriteError(w, http.StatusBadRequest, "invalid request")
 			return
 		}
+		if mode.setupRequired {
+			WriteError(w, http.StatusConflict, "setup required")
+			return
+		}
 
-		if !a.checkPassword(request.Password) {
+		status := AuthStatusResponse{AuthEnabled: true}
+		claims := SessionClaims{AuthMethod: "password"}
+		if mode.dbUserMode {
+			user, err := a.authStore.AuthenticatePassword(r.Context(), request.Username, request.Password)
+			if err != nil || user == nil {
+				WriteError(w, http.StatusUnauthorized, "invalid credentials")
+				return
+			}
+			claims.UserID = user.ID
+			claims.Username = user.Username
+			claims.SessionVersion = user.SessionVersion
+			status.Username = user.Username
+			status.PasskeyCount = user.PasskeyCount
+			if a.passkeys != nil {
+				status.PasskeysEnabled = a.passkeys(r)
+			}
+		} else if !a.checkPassword(request.Password) {
 			WriteError(w, http.StatusUnauthorized, "invalid password")
 			return
 		}
 
-		expiry := time.Now().Add(SessionMaxAge)
-		http.SetCookie(w, &http.Cookie{
-			Name:     SessionCookieName,
-			Value:    a.sessionToken(expiry),
-			Path:     "/",
-			HttpOnly: true,
-			SameSite: http.SameSiteLaxMode,
-			MaxAge:   int(SessionMaxAge.Seconds()),
-			Secure:   secureCookie(r),
-		})
-		WriteJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
+		a.IssueSessionCookie(w, r, claims)
+		status.Authenticated = true
+		status.AuthMethod = "password"
+		WriteJSON(w, http.StatusOK, status)
 	}
 }
 
-// LogoutHandler clears the session cookie.
+// LogoutHandler clears the session cookie and reports the logged-out status.
 func (a *AuthManager) LogoutHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		http.SetCookie(w, &http.Cookie{
-			Name:     SessionCookieName,
-			Value:    "",
-			Path:     "/",
-			MaxAge:   -1,
-			Expires:  time.Unix(0, 0),
-			HttpOnly: true,
-			SameSite: http.SameSiteLaxMode,
-			Secure:   secureCookie(r),
-		})
-		WriteJSON(w, http.StatusOK, map[string]bool{"authenticated": false})
+		a.ClearSessionCookie(w, r)
+		status := AuthStatusResponse{AuthEnabled: a.Enabled(), Authenticated: false}
+		if required, err := a.SetupRequired(r.Context()); err == nil {
+			status.SetupRequired = required
+		}
+		WriteJSON(w, http.StatusOK, status)
 	}
 }
 
@@ -232,33 +513,6 @@ func (a *AuthManager) checkPassword(candidate string) bool {
 		return bcrypt.CompareHashAndPassword([]byte(a.passwordHash), []byte(candidate)) == nil
 	}
 	return subtle.ConstantTimeCompare([]byte(candidate), []byte(a.password)) == 1
-}
-
-// validSessionToken verifies the signature and expiry of token, which has the
-// form "<unix expiry>.<hex HMAC-SHA256>".
-func (a *AuthManager) validSessionToken(token string, now time.Time) bool {
-	parts := strings.Split(token, ".")
-	if len(parts) != 2 {
-		return false
-	}
-
-	expiry, err := strconv.ParseInt(parts[0], 10, 64)
-	if err != nil {
-		return false
-	}
-
-	signature := a.sign(parts[0])
-	if !hmac.Equal([]byte(signature), []byte(parts[1])) {
-		return false
-	}
-
-	return expiry > now.Unix()
-}
-
-// sessionToken returns a signed token that expires at expiry.
-func (a *AuthManager) sessionToken(expiry time.Time) string {
-	expiryString := strconv.FormatInt(expiry.Unix(), 10)
-	return expiryString + "." + a.sign(expiryString)
 }
 
 // sign returns the lowercase hex HMAC-SHA256 of message.

@@ -269,6 +269,11 @@ var derivedSQLiteTables = map[string]bool{
 	"schema_migrations":       true, // migration bookkeeping
 	"prompt_overrides":        true, // SQLite-only settings; Postgres has no source rows
 	"api_tokens":              true, // SQLite-only API tokens; Postgres has no source rows
+	"app_settings":            true, // SQLite-only settings; Postgres has no source rows
+	"users":                   true, // SQLite-only accounts; Postgres has no source rows
+	"passkeys":                true, // SQLite-only credentials; Postgres has no source rows
+	"webauthn_challenges":     true, // ephemeral WebAuthn state; Postgres has no source rows
+	"device_auth_codes":       true, // ephemeral device codes; Postgres has no source rows
 }
 
 // sqliteOnlyColumns are columns the SQLite schema adds for local behavior and

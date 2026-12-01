@@ -221,6 +221,7 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 	wantVersions := []string{
 		"001_init.sql", "002_custom_topics.sql", "003_editions_and_coverage.sql",
 		"004_prompt_settings.sql", "005_read_it_later.sql", "006_feed_unsubscribe.sql",
+		"007_auth_passkeys_device_codes.sql",
 	}
 	if len(versions) != len(wantVersions) {
 		t.Fatalf("applied migrations = %v, want %v", versions, wantVersions)
@@ -238,6 +239,7 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 		"topics", "article_topics", "feedback", "article_scores", "jobs",
 		"editions", "edition_topic_briefs", "previous_coverage_cache",
 		"prompt_overrides", "api_tokens",
+		"app_settings", "users", "passkeys", "webauthn_challenges", "device_auth_codes",
 		"schema_migrations",
 	}
 	for _, table := range tables {
@@ -268,6 +270,9 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 		"idx_edition_topic_briefs_edition",
 		"idx_articles_saved_queue",
 		"idx_feeds_active",
+		"idx_passkeys_user",
+		"idx_webauthn_challenges_expires",
+		"idx_device_auth_codes_expires",
 	}
 	for _, index := range indexes {
 		if got := queryInt64(t, ctx, d,
@@ -576,7 +581,25 @@ func TestSchemaColumnInventory(t *testing.T) {
 		},
 		"previous_coverage_cache": {"target_type", "target_id", "embedding_model", "items_json", "generated_at"},
 		"prompt_overrides":        {"key", "prompt", "updated_at"},
-		"api_tokens":              {"id", "name", "token_prefix", "token_hash", "created_at", "last_used_at"},
+		"api_tokens":              {"id", "name", "token_prefix", "token_hash", "created_at", "last_used_at", "user_id"},
+		"app_settings":            {"key", "value", "updated_at"},
+		"users": {
+			"id", "username", "display_name", "password_hash", "role",
+			"session_version", "created_at", "updated_at",
+		},
+		"passkeys": {
+			"id", "user_id", "name", "credential_id", "public_key",
+			"attestation_type", "aaguid", "sign_count", "transports_json",
+			"backup_eligible", "backup_state", "created_at", "last_used_at",
+		},
+		"webauthn_challenges": {
+			"id", "kind", "user_id", "session_json", "expires_at", "created_at",
+		},
+		"device_auth_codes": {
+			"id", "device_code_hash", "user_code", "client_name", "status",
+			"approved_by_user_id", "poll_interval_sec", "last_polled_at",
+			"expires_at", "created_at", "updated_at",
+		},
 	}
 
 	for table, wantColumns := range want {

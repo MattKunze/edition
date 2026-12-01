@@ -28,6 +28,10 @@ var allEnvVars = []string{
 	"EDITION_DIM_THRESHOLD",
 	"EDITION_EMBED_BACKFILL",
 	"EDITION_TIMEZONE",
+	"EDITION_AUTH_DISABLED",
+	"EDITION_PUBLIC_URL",
+	"EDITION_RP_ID",
+	"EDITION_RP_ORIGINS",
 }
 
 func clearEnv(t *testing.T) {
@@ -90,10 +94,18 @@ func TestLoadDefaults(t *testing.T) {
 		"SessionSecret":   cfg.SessionSecret,
 		"APIToken":        cfg.APIToken,
 		"LunaRouteAPIKey": cfg.LunaRouteAPIKey,
+		"PublicURL":       cfg.PublicURL,
+		"RPID":            cfg.RPID,
 	} {
 		if got != "" {
 			t.Errorf("%s = %q, want empty", name, got)
 		}
+	}
+	if cfg.AuthDisabled {
+		t.Error("AuthDisabled = true, want false")
+	}
+	if len(cfg.RPOrigins) != 0 {
+		t.Errorf("RPOrigins = %v, want empty", cfg.RPOrigins)
 	}
 }
 
@@ -199,6 +211,7 @@ func TestLoadInvalidValues(t *testing.T) {
 		{name: "bad story threshold", env: "EDITION_STORY_DECIDE_THRESHOLD", value: "x", wantErr: "EDITION_STORY_DECIDE_THRESHOLD"},
 		{name: "bad topic threshold", env: "EDITION_TOPIC_DECIDE_THRESHOLD", value: "x", wantErr: "EDITION_TOPIC_DECIDE_THRESHOLD"},
 		{name: "bad dim threshold", env: "EDITION_DIM_THRESHOLD", value: "x", wantErr: "EDITION_DIM_THRESHOLD"},
+		{name: "bad auth disabled", env: "EDITION_AUTH_DISABLED", value: "maybe", wantErr: "EDITION_AUTH_DISABLED"},
 	}
 
 	for _, tt := range tests {
@@ -243,5 +256,54 @@ func TestLoadEmbedBackfillAndTimezoneDefaults(t *testing.T) {
 	}
 	if want := "America/New_York"; cfg.Timezone != want {
 		t.Errorf("Timezone = %q, want %q", cfg.Timezone, want)
+	}
+}
+
+func TestLoadAuthSettings(t *testing.T) {
+	clearEnv(t)
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() with no overrides: %v", err)
+	}
+	if cfg.AuthDisabled {
+		t.Error("AuthDisabled = true, want false by default")
+	}
+	if cfg.PublicURL != "" {
+		t.Errorf("PublicURL = %q, want empty by default", cfg.PublicURL)
+	}
+	if cfg.RPID != "" {
+		t.Errorf("RPID = %q, want empty by default", cfg.RPID)
+	}
+	if len(cfg.RPOrigins) != 0 {
+		t.Errorf("RPOrigins = %v, want empty by default", cfg.RPOrigins)
+	}
+
+	t.Setenv("EDITION_AUTH_DISABLED", "true")
+	t.Setenv("EDITION_PUBLIC_URL", "https://magic-kingdom.trout-rigel.ts.net/")
+	t.Setenv("EDITION_RP_ID", "magic-kingdom.trout-rigel.ts.net")
+	t.Setenv("EDITION_RP_ORIGINS", " https://a.example , https://b.example ,, ")
+
+	cfg, err = config.Load()
+	if err != nil {
+		t.Fatalf("Load() with auth overrides: %v", err)
+	}
+	if !cfg.AuthDisabled {
+		t.Error("AuthDisabled = false, want true")
+	}
+	if want := "https://magic-kingdom.trout-rigel.ts.net"; cfg.PublicURL != want {
+		t.Errorf("PublicURL = %q, want trimmed %q", cfg.PublicURL, want)
+	}
+	if want := "magic-kingdom.trout-rigel.ts.net"; cfg.RPID != want {
+		t.Errorf("RPID = %q, want %q", cfg.RPID, want)
+	}
+	wantOrigins := []string{"https://a.example", "https://b.example"}
+	if len(cfg.RPOrigins) != len(wantOrigins) {
+		t.Fatalf("RPOrigins = %v, want %v", cfg.RPOrigins, wantOrigins)
+	}
+	for i := range wantOrigins {
+		if cfg.RPOrigins[i] != wantOrigins[i] {
+			t.Errorf("RPOrigins[%d] = %q, want %q", i, cfg.RPOrigins[i], wantOrigins[i])
+		}
 	}
 }
