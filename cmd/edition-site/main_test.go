@@ -34,7 +34,7 @@ func fixture(t *testing.T) (root, out string) {
 	} {
 		put(t, filepath.Join(root, name), value)
 	}
-	for _, name := range []string{"edition-desktop.png", "edition-mobile.png", "edition-manage-feeds.png", "edition-custom-topics.png", "edition-reader-open.png", "edition-saved.png"} {
+	for _, name := range []string{"edition-front-page.png", "edition-desktop.png", "edition-mobile.png", "edition-manage-feeds.png", "edition-custom-topics.png", "edition-reader-open.png", "edition-saved.png"} {
 		put(t, filepath.Join(root, "docs/media", name), name)
 	}
 	return root, filepath.Join(root, "site/dist")
@@ -56,7 +56,7 @@ func TestBuildSite(t *testing.T) {
 	}
 	wantFiles := map[string]string{
 		"index.html": "", "setup/index.html": "", "docs/setup.md": guide, "llms.txt": "Agent instructions\r\n", "assets/css/style.css": "body {}",
-		"media/edition-desktop.png": "edition-desktop.png", "media/edition-mobile.png": "edition-mobile.png", "media/edition-manage-feeds.png": "edition-manage-feeds.png", "media/edition-custom-topics.png": "edition-custom-topics.png", "media/edition-reader-open.png": "edition-reader-open.png",
+		"media/edition-front-page.png": "edition-front-page.png", "media/edition-desktop.png": "edition-desktop.png", "media/edition-mobile.png": "edition-mobile.png", "media/edition-manage-feeds.png": "edition-manage-feeds.png", "media/edition-custom-topics.png": "edition-custom-topics.png", "media/edition-reader-open.png": "edition-reader-open.png",
 		"media/edition-saved.png": "edition-saved.png",
 	}
 	var got, want []string
@@ -81,7 +81,7 @@ func TestBuildSite(t *testing.T) {
 		t.Fatalf("published %v, want %v", got, want)
 	}
 	for path, parts := range map[string][]string{
-		"index.html":       {"Home page", `href="./llms.txt"`, "<title>Edition | Your feeds, read together</title>"},
+		"index.html":       {"Home page", `href="./llms.txt"`, "<title>Edition | Calm briefings from your RSS feeds</title>"},
 		"setup/index.html": {`href="../llms.txt"`, "<title>Set up Edition | Edition</title>", `<a href="#install">Install</a>`, `<a href="#install-1">Install</a>`, `<h2 id="install">Install</h2>`, `<h2 id="install-1">Install</h2>`, `&lt;feed&gt; &amp; more`},
 	} {
 		html := read(t, filepath.Join(out, path))
@@ -115,7 +115,7 @@ func TestBuildSite(t *testing.T) {
 }
 
 func TestMissingInput(t *testing.T) {
-	for _, path := range []string{"docs/setup.md", "llms.txt", "site/templates/layout.html", "site/templates/home.html", "site/templates/setup.html", "docs/media/edition-reader-open.png", "site/static"} {
+	for _, path := range []string{"docs/setup.md", "llms.txt", "site/templates/layout.html", "site/templates/home.html", "site/templates/setup.html", "docs/media/edition-front-page.png", "docs/media/edition-reader-open.png", "site/static"} {
 		t.Run(path, func(t *testing.T) {
 			root, out := fixture(t)
 			if err := os.RemoveAll(filepath.Join(root, path)); err != nil {

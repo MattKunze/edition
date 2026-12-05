@@ -99,7 +99,7 @@ func build(root, out string) error {
 		child, path string
 		data        page
 	}{
-		{"home.html", "index.html", page{Root: "./", Title: "Edition | Your feeds, read together", Description: "See how Edition brings related coverage from your feeds into one story."}},
+		{"home.html", "index.html", page{Root: "./", Title: "Edition | Calm briefings from your RSS feeds", Description: "A self-hosted RSS reader that groups overlapping posts into cited briefings, builds a dated front page, and stays fast online and offline."}},
 		{"setup.html", "setup/index.html", setup},
 	} {
 		templates := filepath.Join(root, "site/templates")
@@ -121,7 +121,7 @@ func build(root, out string) error {
 	if err := copyFile(filepath.Join(root, "llms.txt"), "llms.txt"); err != nil {
 		return err
 	}
-	for _, name := range []string{"edition-desktop.png", "edition-mobile.png", "edition-manage-feeds.png", "edition-custom-topics.png", "edition-reader-open.png", "edition-saved.png"} {
+	for _, name := range []string{"edition-front-page.png", "edition-desktop.png", "edition-mobile.png", "edition-manage-feeds.png", "edition-custom-topics.png", "edition-reader-open.png", "edition-saved.png"} {
 		if err := copyFile(filepath.Join(root, "docs/media", name), filepath.Join("media", name)); err != nil {
 			return err
 		}
