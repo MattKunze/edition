@@ -1,5 +1,7 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
 @theme {
   --color-canvas: #fcfdfd;
   --color-surface: #f6f7f9;
@@ -18,6 +20,21 @@
   --color-amber-save: #b45309;
   --color-crimson: #c2272d;
 
+  /* Semantic fills, alert surfaces, scrims, and toasts. */
+  --color-cobalt-fill: #1d4ed8;
+  --color-cobalt-fill-hover: #1e40af;
+  --color-crimson-fill: #dc2626;
+  --color-crimson-fill-hover: #b91c1c;
+  --color-crimson-soft: #fef2f2;
+  --color-crimson-soft-hover: #fee2e2;
+  --color-crimson-border: #fecaca;
+  --color-amber-soft: #fffbeb;
+  --color-amber-ink: #92400e;
+  --color-emerald: #047857;
+  --color-scrim: rgba(17, 19, 24, 0.35);
+  --color-toast-bg: #111318;
+  --color-toast-ink: #ffffff;
+
   --font-sans:
     "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
     "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -26,10 +43,55 @@
 }
 
 :root {
+  color-scheme: light;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
+}
+
+/* Editorial dark palette. Every text/surface pair holds at least 5.0:1 contrast. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-canvas: #111419;
+  --color-surface: #181c23;
+  --color-surface-hover: #212731;
+  --color-surface-read: #151920;
+  --color-sidebar: #14181f;
+  --color-border: #28303d;
+  --color-border-subtle: #1f2631;
+  --color-ink: #eef2f6;
+  --color-prose: #d4dce6;
+  --color-muted: #9aa6b8;
+  --color-subtle: #8a97ab;
+  --color-cobalt: #60a5fa;
+  --color-cobalt-hover: #93c5fd;
+  --color-cobalt-soft: #17253d;
+  --color-cobalt-fill: #2563eb;
+  --color-cobalt-fill-hover: #1d4ed8;
+  --color-amber-save: #d97706;
+  --color-amber-soft: #2b2011;
+  --color-amber-ink: #fbbf24;
+  --color-crimson: #f87171;
+  --color-crimson-fill: #dc2626;
+  --color-crimson-fill-hover: #b91c1c;
+  --color-crimson-soft: #2d171a;
+  --color-crimson-soft-hover: #3b1d22;
+  --color-crimson-border: #5c282e;
+  --color-emerald: #34d399;
+  --color-scrim: rgba(3, 6, 12, 0.68);
+  --color-toast-bg: #232a36;
+  --color-toast-ink: #eef2f6;
+}
+
+/* Paint a dark canvas before the theme script runs, or when JS is unavailable.
+   Explicit light mode opts out, so a dark OS never overrides the user's choice. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --color-canvas: #111419;
+    --color-ink: #eef2f6;
+  }
 }
 
 html,
@@ -382,6 +444,101 @@ button:active .edition-glass-orb {
   background: linear-gradient(160deg, rgba(255, 255, 255, 0.95), rgba(205, 229, 245, 0.8));
   box-shadow: inset 0 1px 0 #ffffff, 0 1px 3px rgba(18, 60, 92, 0.12);
   color: #095687;
+}
+
+/* Smoked Liquid Glass chrome for editorial dark mode. */
+:root[data-theme="dark"] .edition-glass-bar {
+  background: linear-gradient(155deg, rgba(22, 27, 35, 0.90), rgba(16, 20, 27, 0.86));
+  border-bottom-color: rgba(148, 178, 206, 0.16);
+}
+
+:root[data-theme="dark"] .edition-glass-orb {
+  background: linear-gradient(145deg, rgba(36, 44, 56, 0.90), rgba(24, 30, 39, 0.78));
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.11), inset 0 -1px 1px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.35);
+  color: #c6d9e8;
+}
+
+:root[data-theme="dark"] button:active .edition-glass-orb {
+  background: linear-gradient(145deg, rgba(44, 53, 66, 0.94), rgba(30, 37, 47, 0.84));
+}
+
+:root[data-theme="dark"] .edition-collapse-btn {
+  background: linear-gradient(145deg, rgba(36, 44, 56, 0.90), rgba(24, 30, 39, 0.78));
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.11), inset 0 -1px 1px rgba(0, 0, 0, 0.35), 0 2px 6px rgba(0, 0, 0, 0.35);
+  color: #c6d9e8;
+}
+
+:root[data-theme="dark"] .edition-glass-segment::before {
+  background: rgba(12, 16, 22, 0.55);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme="dark"] .edition-glass-segment-btn {
+  color: #9eb3c7;
+}
+
+:root[data-theme="dark"] .edition-glass-segment-btn[aria-pressed="true"] {
+  color: #eef5fc;
+}
+
+:root[data-theme="dark"] .edition-glass-segment-btn[aria-pressed="true"]::before {
+  background: linear-gradient(rgba(48, 59, 75, 0.96), rgba(34, 42, 54, 0.94));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+:root[data-theme="dark"] .edition-glass-popover {
+  background: linear-gradient(155deg, rgba(28, 34, 44, 0.96), rgba(20, 25, 33, 0.94));
+  border-color: rgba(148, 178, 206, 0.20);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-theme="dark"] .edition-action-strip::before {
+  background: linear-gradient(100deg, #1b222c, #202834 60%, #1a212b);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+:root[data-theme="dark"] .edition-action-btn {
+  color: #9fb4c7;
+}
+
+:root[data-theme="dark"] .edition-action-btn-active-blue {
+  color: #7cc4fa;
+}
+
+:root[data-theme="dark"] .edition-action-btn-active-blue::before {
+  background: linear-gradient(160deg, rgba(37, 74, 118, 0.85), rgba(24, 51, 86, 0.85));
+  box-shadow: inset 0 1px 0 rgba(147, 197, 253, 0.25);
+}
+
+:root[data-theme="dark"] .edition-action-btn-active-amber {
+  color: #fbbf24;
+}
+
+:root[data-theme="dark"] .edition-action-btn-active-amber::before {
+  background: linear-gradient(160deg, rgba(96, 62, 18, 0.85), rgba(66, 42, 12, 0.88));
+  box-shadow: inset 0 1px 0 rgba(251, 191, 36, 0.22);
+}
+
+:root[data-theme="dark"] .edition-duo-dock {
+  background: linear-gradient(130deg, rgba(36, 44, 56, 0.92) 0%, rgba(25, 31, 41, 0.86) 40%, rgba(19, 24, 32, 0.88) 100%);
+  border: 0.75px solid rgba(176, 204, 228, 0.18);
+  box-shadow: inset 1px 1px 2px rgba(255, 255, 255, 0.12), inset -1px -1px 2px rgba(0, 0, 0, 0.42), 0 8px 22px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+:root[data-theme="dark"] .edition-duo-dock-btn {
+  color: #9db3c7;
+}
+
+:root[data-theme="dark"] .edition-duo-dock-btn[data-active="true"] {
+  color: #7cc4fa;
+  background: linear-gradient(155deg, rgba(37, 74, 118, 0.88), rgba(24, 51, 86, 0.82));
+  box-shadow: inset 0 1px 1px rgba(147, 197, 253, 0.22), 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+:root[data-theme="dark"] .edition-mobile-tab-active {
+  background: linear-gradient(160deg, rgba(37, 74, 118, 0.86), rgba(24, 51, 86, 0.8));
+  box-shadow: inset 0 1px 0 rgba(147, 197, 253, 0.22), 0 1px 3px rgba(0, 0, 0, 0.3);
+  color: #7cc4fa;
 }
 
 /* iPhone Duo cover screen PWA: vertical tab rail inside the physical safe-area gutter. */
@@ -747,6 +904,11 @@ body {
 [data-read='true'] .edition-prose img {
   filter: grayscale(1);
   opacity: 0.65;
+}
+
+:root[data-theme="dark"] [data-read='true'] .edition-prose img {
+  filter: grayscale(1);
+  opacity: 0.55;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -21,6 +21,7 @@ const CUSTOM: UxSettings = {
   swipeLeftAction: 'off',
   duoGutterMode: 'bottom',
   textSize: 'large',
+  theme: 'dark',
 }
 
 describe('uxSettings storage', () => {
@@ -89,6 +90,46 @@ describe('uxSettings storage', () => {
       cardView: 'compact',
       collapseSources: 'always',
     })
+  })
+
+  it('defaults the theme preference to system', () => {
+    expect(DEFAULT_UX_SETTINGS.theme).toBe('system')
+    expect(loadUxSettings().theme).toBe('system')
+  })
+
+  it.each(['system', 'light', 'dark'] as const)(
+    'loads the stored %s theme preference',
+    (theme) => {
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ ...DEFAULT_UX_SETTINGS, theme }),
+      )
+
+      expect(loadUxSettings().theme).toBe(theme)
+    },
+  )
+
+  it.each(['system', 'light', 'dark'] as const)(
+    'saves and reloads the %s theme preference',
+    (theme) => {
+      saveUxSettings({ ...DEFAULT_UX_SETTINGS, theme })
+
+      expect(loadUxSettings().theme).toBe(theme)
+    },
+  )
+
+  it('coerces an invalid stored theme preference to system', () => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ theme: 'sepia' }))
+
+    expect(loadUxSettings().theme).toBe('system')
+  })
+
+  it('defaults the theme to system for stored settings written before theme existed', () => {
+    const legacy: Partial<UxSettings> = { ...DEFAULT_UX_SETTINGS }
+    delete legacy.theme
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(legacy))
+
+    expect(loadUxSettings()).toEqual(DEFAULT_UX_SETTINGS)
   })
 
   it('survives a throwing localStorage when reading and writing', () => {
@@ -169,6 +210,22 @@ describe('useUxSettings', () => {
 
     expect(result.current.settings).toEqual(DEFAULT_UX_SETTINGS)
     expect(loadUxSettings()).toEqual(DEFAULT_UX_SETTINGS)
+  })
+
+  it('updates the theme preference and restores system on reset', () => {
+    const { result } = renderHook(() => useUxSettings())
+
+    act(() => result.current.updateSettings({ theme: 'dark' }))
+    expect(result.current.settings.theme).toBe('dark')
+    expect(loadUxSettings().theme).toBe('dark')
+
+    act(() => result.current.updateSettings({ theme: 'light' }))
+    expect(result.current.settings.theme).toBe('light')
+    expect(loadUxSettings().theme).toBe('light')
+
+    act(() => result.current.resetSettings())
+    expect(result.current.settings.theme).toBe('system')
+    expect(loadUxSettings().theme).toBe('system')
   })
 
   it('picks up settings written by another tab and ignores unrelated keys', () => {

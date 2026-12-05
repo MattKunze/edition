@@ -6,7 +6,42 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#ffffff" />
+    <meta name="theme-color" content="#fcfdfd" />
+    <script>
+      (() => {
+        try {
+          let theme = 'system'
+          try {
+            const raw = window.localStorage.getItem('edition.uxSettings.v1')
+            const parsed = raw ? JSON.parse(raw) : null
+            if (parsed && ['system', 'light', 'dark'].indexOf(parsed.theme) !== -1) {
+              theme = parsed.theme
+            }
+          } catch {
+            // Blocked or malformed storage falls back to the system preference.
+          }
+          let systemDark = false
+          try {
+            systemDark = Boolean(
+              window.matchMedia &&
+                window.matchMedia('(prefers-color-scheme: dark)').matches,
+            )
+          } catch {
+            // No matchMedia support means light until the app hydrates.
+          }
+          const isDark = theme === 'dark' || (theme === 'system' && systemDark)
+          const root = document.documentElement
+          root.dataset.theme = isDark ? 'dark' : 'light'
+          root.dataset.themePreference = theme
+          root.classList.toggle('dark', isDark)
+          root.style.colorScheme = isDark ? 'dark' : 'light'
+          const meta = document.querySelector('meta[name="theme-color"]')
+          if (meta) meta.setAttribute('content', isDark ? '#111419' : '#fcfdfd')
+        } catch {
+          // Pre-paint theming must never block the app from starting.
+        }
+      })()
+    </script>
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />

@@ -5,6 +5,7 @@ export type DuoGutterPreference = 'auto' | 'right' | 'left' | 'bottom'
 export type TextSizePreference = 'standard' | 'large'
 export type CardViewPreference = 'auto' | 'compact' | 'full'
 export type CollapseSourcesPreference = 'mobile' | 'always' | 'never'
+export type ThemePreference = 'system' | 'light' | 'dark'
 
 export interface UxSettings {
   autoMarkReadOnScroll: boolean
@@ -14,6 +15,7 @@ export interface UxSettings {
   swipeLeftAction: SwipeAction
   duoGutterMode: DuoGutterPreference
   textSize: TextSizePreference
+  theme: ThemePreference
 }
 
 export const STORAGE_KEY = 'edition.uxSettings.v1'
@@ -26,6 +28,7 @@ export const DEFAULT_UX_SETTINGS: UxSettings = {
   swipeLeftAction: 'save',
   duoGutterMode: 'auto',
   textSize: 'standard',
+  theme: 'system',
 }
 
 const SWIPE_ACTIONS: readonly SwipeAction[] = ['read', 'save', 'mute', 'off']
@@ -33,6 +36,7 @@ const DUO_GUTTER_MODES: readonly DuoGutterPreference[] = ['auto', 'right', 'left
 const TEXT_SIZES: readonly TextSizePreference[] = ['standard', 'large']
 const CARD_VIEWS: readonly CardViewPreference[] = ['auto', 'compact', 'full']
 const COLLAPSE_SOURCES: readonly CollapseSourcesPreference[] = ['mobile', 'always', 'never']
+const THEMES: readonly ThemePreference[] = ['system', 'light', 'dark']
 
 export function isCompactCardView(cardView: CardViewPreference, isMobileViewport: boolean): boolean {
   return cardView === 'compact' || (cardView === 'auto' && isMobileViewport)
@@ -68,6 +72,7 @@ function coerceUxSettings(value: unknown): UxSettings {
     swipeLeftAction: pick(raw.swipeLeftAction, SWIPE_ACTIONS, d.swipeLeftAction),
     duoGutterMode: pick(raw.duoGutterMode, DUO_GUTTER_MODES, d.duoGutterMode),
     textSize: pick(raw.textSize, TEXT_SIZES, d.textSize),
+    theme: pick(raw.theme, THEMES, d.theme),
   }
 }
 
