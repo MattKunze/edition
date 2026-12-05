@@ -117,9 +117,9 @@ body:has(.guide) .mast { border-bottom-color: var(--border); background: rgba(25
 }
 .hero-inner { display: flex; flex-direction: column; align-items: center; text-align: center; }
 .hero h1 {
-  max-width: 16ch;
-  font-size: clamp(2.85rem, 5.9vw, 4.85rem);
-  line-height: 0.99;
+  max-width: 20ch;
+  font-size: clamp(2.65rem, 5.4vw, 4.65rem);
+  line-height: 1.01;
   letter-spacing: -0.038em;
 }
 .hero-copy {
@@ -503,7 +503,7 @@ kbd {
 .guide-files a:hover { text-decoration: underline; }
 
 @media (max-width: 960px) {
-  .nav-wide { display: none; }
+  .mast nav a.nav-wide { display: none; }
   .section-head, .split-editorial, .split-mobile, .install-inner, .guide { grid-template-columns: minmax(0, 1fr); }
   .section-head { gap: 0.9rem; }
   .pillar-grid { grid-template-columns: minmax(0, 1fr); }
