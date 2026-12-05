@@ -1958,7 +1958,7 @@ function Reader({
               type="button"
               aria-label="Dismiss notification"
               onClick={store.dismissToast}
-              className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base leading-none text-subtle transition-colors hover:text-toast-ink"
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base leading-none text-toast-ink/70 transition-colors hover:text-toast-ink"
             >
               ×
             </button>
