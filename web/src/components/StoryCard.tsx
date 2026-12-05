@@ -204,7 +204,7 @@ function swipeTray(
       }
     case 'save':
       return {
-        armedClass: 'bg-amber-save text-white',
+        armedClass: 'bg-amber-save text-white dark:text-canvas',
         idleClass: 'bg-amber-save/10 text-amber-save',
         label: state.isSaved ? 'Unsave' : 'Save',
         icon: <IconBookmark filled={!state.isSaved} className="h-4 w-4" />,

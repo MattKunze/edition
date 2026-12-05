@@ -4,7 +4,7 @@
 // - Flushes the offline outbox on Background Sync and pulls /api/sync deltas on Periodic Sync
 // Intentionally implements zero Push or Notification APIs.
 
-const SHELL_CACHE = 'edition-shell-v2'
+const SHELL_CACHE = 'edition-shell-v3'
 const ASSET_CACHE = 'edition-assets-v2'
 const FONT_CACHE = 'edition-fonts-v1'
 const API_CACHE = 'edition-api-v3'

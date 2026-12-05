@@ -2055,6 +2055,57 @@ describe('App', () => {
     expect(document.documentElement.dataset.themePreference).toBe('system')
   })
 
+  it('TestStorageEventFromAnotherTabReappliesStoredTheme', async () => {
+    installThemeMatchMedia(false)
+    await renderLoadedApp()
+
+    expectResolvedTheme('light')
+    expect(document.documentElement.dataset.themePreference).toBe('system')
+
+    const stored = JSON.stringify({ theme: 'dark' })
+    act(() => {
+      window.localStorage.setItem('edition.uxSettings.v1', stored)
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'edition.uxSettings.v1',
+          newValue: stored,
+        }),
+      )
+    })
+
+    expectResolvedTheme('dark')
+    expect(document.documentElement.dataset.themePreference).toBe('dark')
+  })
+
+  it('TestResetToDefaultsRestoresSystemThemeWhenOsPrefersDark', async () => {
+    installThemeMatchMedia(true)
+    await renderLoadedApp()
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByRole('button', {
+        name: 'Settings',
+      }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Reading & UX settings',
+    })
+    const themeGroup = within(dialog).getByRole('group', { name: 'Theme' })
+
+    fireEvent.click(within(themeGroup).getByRole('button', { name: 'Light' }))
+    expectResolvedTheme('light')
+    expect(document.documentElement.dataset.themePreference).toBe('light')
+
+    fireEvent.click(
+      within(dialog).getByRole('button', { name: 'Reset to defaults' }),
+    )
+
+    expectResolvedTheme('dark')
+    expect(document.documentElement.dataset.themePreference).toBe('system')
+    expect(
+      JSON.parse(window.localStorage.getItem('edition.uxSettings.v1') ?? '{}'),
+    ).toMatchObject({ theme: 'system' })
+  })
+
   it('TestMobileCollapseSourcesNeverKeepsClusterSourcesExpanded', async () => {
     installMatchMedia(true)
     window.localStorage.setItem(

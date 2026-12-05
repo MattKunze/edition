@@ -61,7 +61,7 @@ export function SaveUrlBar({ isOffline = false, onSaveUrl }: SaveUrlBarProps): J
 
   return (
     <section aria-label="Save a URL" className="mx-auto w-full min-w-0 max-w-[780px] safe-px-stream pt-3 pb-2">
-      <form noValidate onSubmit={handleSubmit} className="min-w-0 rounded-xl border border-border bg-surface/40 p-2 shadow-[0_1px_2px_rgba(17,19,24,0.04)] sm:p-2.5">
+      <form noValidate onSubmit={handleSubmit} className="min-w-0 rounded-xl border border-border bg-surface/40 p-2 shadow-[0_1px_2px_rgba(17,19,24,0.04)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)] sm:p-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <input type="url" aria-label="Save URL" placeholder="Paste a URL to read later..." value={url}
             disabled={pending || isOffline}

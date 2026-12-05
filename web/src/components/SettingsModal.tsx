@@ -130,7 +130,7 @@ function SwitchRow({
         className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[36px] sm:min-w-[36px]"
       >
         <span aria-hidden="true" className={`relative inline-flex h-6 w-10 items-center rounded-full transition-colors duration-150 ${checked ? 'bg-cobalt-fill' : 'bg-border'}`}>
-          <span className={`inline-block h-[18px] w-[18px] rounded-full bg-white shadow transition-transform duration-150 ${checked ? 'translate-x-[20px]' : 'translate-x-[3px]'}`} />
+          <span className={`inline-block h-[18px] w-[18px] rounded-full bg-canvas dark:bg-ink shadow transition-transform duration-150 ${checked ? 'translate-x-[20px]' : 'translate-x-[3px]'}`} />
         </span>
       </button>
     </div>

@@ -609,7 +609,7 @@ export function FeedManagerModal({
       dropActive
         ? 'bg-cobalt-soft font-medium text-cobalt ring-1 ring-inset ring-blue-300 dark:ring-cobalt/45'
         : selected
-          ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.06)] ring-1 ring-border/80'
+          ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.06)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)] ring-1 ring-border/80'
           : 'text-prose hover:bg-surface-hover hover:text-ink'
     }`
 

@@ -87,7 +87,7 @@ function groupFeeds(feeds: SidebarFeed[], categories: Category[]): FeedGroup[] {
 const rowBase =
   'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
 const rowSelected =
-  'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.06)] ring-1 ring-border/80'
+  'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.06)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)] ring-1 ring-border/80'
 const rowIdle = 'text-prose hover:bg-surface-hover hover:text-ink'
 
 const feedbackBase =
@@ -423,7 +423,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={onAddFeed}
-            className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-border bg-canvas px-3 text-[13px] font-medium text-prose shadow-[0_1px_2px_rgba(17,19,24,0.04)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[36px]"
+            className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-border bg-canvas px-3 text-[13px] font-medium text-prose shadow-[0_1px_2px_rgba(17,19,24,0.04)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[36px]"
           >
             Manage feeds
           </button>
@@ -431,7 +431,7 @@ export function Sidebar({
             <button
               type="button"
               onClick={onOpenSettings}
-              className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-[13px] font-medium text-muted shadow-[0_1px_2px_rgba(17,19,24,0.04)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[36px]"
+              className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-[13px] font-medium text-muted shadow-[0_1px_2px_rgba(17,19,24,0.04)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[36px]"
             >
               <IconSettings className="h-3.5 w-3.5 shrink-0" />
               Settings

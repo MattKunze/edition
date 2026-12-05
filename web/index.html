@@ -35,8 +35,18 @@
           root.dataset.themePreference = theme
           root.classList.toggle('dark', isDark)
           root.style.colorScheme = isDark ? 'dark' : 'light'
-          const meta = document.querySelector('meta[name="theme-color"]')
-          if (meta) meta.setAttribute('content', isDark ? '#111419' : '#fcfdfd')
+          const content = isDark ? '#111419' : '#fcfdfd'
+          const metas = document.querySelectorAll(
+            'meta[name="theme-color"]:not([media])',
+          )
+          if (metas.length === 0) {
+            const meta = document.createElement('meta')
+            meta.setAttribute('name', 'theme-color')
+            meta.setAttribute('content', content)
+            document.head.appendChild(meta)
+          } else {
+            for (const meta of metas) meta.setAttribute('content', content)
+          }
         } catch {
           // Pre-paint theming must never block the app from starting.
         }

@@ -25,6 +25,10 @@ describe('service worker security hygiene', () => {
     expect(swSource).toContain("const API_CACHE = 'edition-api-v3'")
   })
 
+  it('bumps the shell cache to v3 so pre-dark-mode HTML is evicted on activate', () => {
+    expect(swSource).toContain("const SHELL_CACHE = 'edition-shell-v3'")
+  })
+
   it('never caches /api/settings/ responses in CacheStorage', () => {
     expect(swSource).toContain(
       "!url.pathname.startsWith('/api/settings/')",

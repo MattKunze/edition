@@ -371,4 +371,55 @@ describe('index.html pre-paint script', () => {
 
     expectThemeApplied('system', 'light')
   })
+
+  it('applies light without throwing when matchMedia is unavailable', () => {
+    vi.stubGlobal('matchMedia', undefined)
+
+    expect(() => runPrePaintScript()).not.toThrow()
+
+    expectThemeApplied('system', 'light')
+  })
+
+  it('falls back to the system appearance for an unknown stored theme value', () => {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ theme: 'neon' }))
+    stubMatchMedia(createMediaQuery(true))
+
+    expect(() => runPrePaintScript()).not.toThrow()
+
+    expectThemeApplied('system', 'dark')
+  })
+
+  it('leaves media-scoped theme-color metas untouched and creates or updates the canonical non-media meta', () => {
+    document.head.innerHTML =
+      '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />'
+    stubMatchMedia(createMediaQuery(true))
+
+    expect(() => runPrePaintScript()).not.toThrow()
+
+    const created = document.querySelectorAll<HTMLMetaElement>(
+      'meta[name="theme-color"]:not([media])',
+    )
+    expect(created).toHaveLength(1)
+    expect(created[0].getAttribute('content')).toBe(DARK_THEME_COLOR)
+    expect(
+      document
+        .querySelector('meta[name="theme-color"][media]')
+        ?.getAttribute('content'),
+    ).toBe('#ffffff')
+
+    stubMatchMedia(createMediaQuery(false))
+
+    expect(() => runPrePaintScript()).not.toThrow()
+
+    const updated = document.querySelectorAll<HTMLMetaElement>(
+      'meta[name="theme-color"]:not([media])',
+    )
+    expect(updated).toHaveLength(1)
+    expect(updated[0].getAttribute('content')).toBe(LIGHT_THEME_COLOR)
+    expect(
+      document
+        .querySelector('meta[name="theme-color"][media]')
+        ?.getAttribute('content'),
+    ).toBe('#ffffff')
+  })
 })
