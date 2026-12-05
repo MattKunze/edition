@@ -370,3 +370,40 @@ func TestAuthServiceGetUserAndPasskeyCount(t *testing.T) {
 		t.Errorf("GetUserByUsername(unknown) error = %v, want ErrNotFound", err)
 	}
 }
+
+func TestAuthServicePasskeyCount(t *testing.T) {
+	ctx := context.Background()
+	d := db.NewTestDB(t)
+	svc := service.NewAuthService(d)
+
+	count, err := svc.PasskeyCount(ctx)
+	if err != nil {
+		t.Fatalf("PasskeyCount with no passkeys: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("PasskeyCount with no passkeys = %d, want 0", count)
+	}
+
+	owner, err := svc.SetupOwner(ctx, "jesse", "correct-horse")
+	if err != nil {
+		t.Fatalf("SetupOwner: %v", err)
+	}
+	for i := 1; i <= 2; i++ {
+		if _, err := d.Exec(ctx, `
+			INSERT INTO passkeys (user_id, name, credential_id, public_key)
+			VALUES (?, ?, ?, ?)`,
+			owner.ID, fmt.Sprintf("key-%d", i),
+			[]byte(fmt.Sprintf("credential-%d", i)),
+			[]byte(fmt.Sprintf("public-key-%d", i))); err != nil {
+			t.Fatalf("insert passkey %d: %v", i, err)
+		}
+	}
+
+	count, err = svc.PasskeyCount(ctx)
+	if err != nil {
+		t.Fatalf("PasskeyCount: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("PasskeyCount with two enrolled passkeys = %d, want 2", count)
+	}
+}

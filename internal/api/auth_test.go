@@ -626,14 +626,15 @@ func decodeJSON(t *testing.T, rr *httptest.ResponseRecorder, v any) {
 }
 
 type fakeAuthStore struct {
-	mu           sync.Mutex
-	users        map[int64]*api.AuthUser
-	byName       map[string]int64
-	passwords    map[int64]string
-	lastUsername string
-	countErr     error
-	lookupErr    error
-	authErr      error
+	mu              sync.Mutex
+	users           map[int64]*api.AuthUser
+	byName          map[string]int64
+	passwords       map[int64]string
+	lastUsername    string
+	countErr        error
+	lookupErr       error
+	authErr         error
+	passkeyCountErr error
 }
 
 func newFakeAuthStore() *fakeAuthStore {
@@ -678,6 +679,19 @@ func (s *fakeAuthStore) UserCount(ctx context.Context) (int, error) {
 		return 0, s.countErr
 	}
 	return len(s.users), nil
+}
+
+func (s *fakeAuthStore) PasskeyCount(ctx context.Context) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.passkeyCountErr != nil {
+		return 0, s.passkeyCountErr
+	}
+	total := 0
+	for _, user := range s.users {
+		total += user.PasskeyCount
+	}
+	return total, nil
 }
 
 func (s *fakeAuthStore) GetUserByID(ctx context.Context, id int64) (*api.AuthUser, error) {
@@ -847,6 +861,9 @@ func TestAuthDBUserPasswordLoginAndSession(t *testing.T) {
 	if !status.PasskeysEnabled {
 		t.Fatal("passkeys_enabled = false, want true for DB-user auth")
 	}
+	if status.PasskeyCount != 2 {
+		t.Fatalf("status before login passkey_count = %d, want 2", status.PasskeyCount)
+	}
 
 	rr := postLogin(t, auth, `{"username":"Jesse","password":"hunter2"}`)
 	assertStatus(t, rr, http.StatusOK)
@@ -893,6 +910,57 @@ func TestAuthDBUserPasswordLoginAndSession(t *testing.T) {
 	if !status.Authenticated || status.AuthMethod != "password" || status.Username != "jesse" || status.PasskeyCount != 2 {
 		t.Fatalf("status with session = %+v, want authenticated password jesse with 2 passkeys", status)
 	}
+
+	t.Run("logout reports passkey availability", func(t *testing.T) {
+		rr := httptest.NewRecorder()
+		auth.LogoutHandler()(rr, httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil))
+		assertStatus(t, rr, http.StatusOK)
+
+		var body api.AuthStatusResponse
+		decodeJSON(t, rr, &body)
+		if body.Authenticated || !body.PasskeysEnabled || body.PasskeyCount != 2 {
+			t.Fatalf("logout body = %+v, want logged out with passkeys_enabled true and passkey_count 2", body)
+		}
+	})
+
+	t.Run("passkey count error returns 500", func(t *testing.T) {
+		store.mu.Lock()
+		store.passkeyCountErr = errors.New("count passkeys failed")
+		store.mu.Unlock()
+		t.Cleanup(func() {
+			store.mu.Lock()
+			store.passkeyCountErr = nil
+			store.mu.Unlock()
+		})
+
+		rr := httptest.NewRecorder()
+		auth.StatusHandler()(rr, httptest.NewRequest(http.MethodGet, "/api/auth/status", nil))
+		assertStatus(t, rr, http.StatusInternalServerError)
+	})
+
+	t.Run("logout still succeeds when passkey count fails", func(t *testing.T) {
+		store.mu.Lock()
+		store.passkeyCountErr = errors.New("count passkeys failed")
+		store.mu.Unlock()
+		t.Cleanup(func() {
+			store.mu.Lock()
+			store.passkeyCountErr = nil
+			store.mu.Unlock()
+		})
+
+		rr := httptest.NewRecorder()
+		auth.LogoutHandler()(rr, httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil))
+		assertStatus(t, rr, http.StatusOK)
+
+		var body api.AuthStatusResponse
+		decodeJSON(t, rr, &body)
+		if !body.AuthEnabled || body.Authenticated {
+			t.Fatalf("logout body = %+v, want auth_enabled true and authenticated false", body)
+		}
+		if cleared := sessionCookie(t, rr); cleared.MaxAge >= 0 {
+			t.Fatalf("cleared cookie MaxAge = %d, want < 0", cleared.MaxAge)
+		}
+	})
 
 	t.Run("invalid database credentials", func(t *testing.T) {
 		rr := postLogin(t, auth, `{"username":"Jesse","password":"wrong"}`)

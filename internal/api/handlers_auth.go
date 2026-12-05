@@ -139,9 +139,9 @@ func (h *handlers) logoutAll(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.auth.ClearSessionCookie(w, r)
-	status := AuthStatusResponse{AuthEnabled: h.auth.Enabled(), Authenticated: false}
-	if required, err := h.auth.SetupRequired(r.Context()); err == nil {
-		status.SetupRequired = required
+	status, err := h.auth.LoggedOutStatus(r)
+	if err != nil {
+		status = AuthStatusResponse{AuthEnabled: h.auth.Enabled(), Authenticated: false}
 	}
 	WriteJSON(w, http.StatusOK, status)
 }

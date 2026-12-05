@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -533,4 +534,42 @@ func TestAppAuthDisabledPassThrough(t *testing.T) {
 	response, payload = appAuthRequest(t, &http.Client{}, http.MethodPost, server.URL+"/api/settings/tokens",
 		map[string]string{"name": "cli"}, nil, "")
 	appAuthWantStatus(t, response, payload, http.StatusCreated)
+}
+
+func TestAppUnauthenticatedStatusReportsPasskeyCount(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "edition.db")
+	application, err := New(ctx, appAuthConfig(path))
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	server := httptest.NewServer(application.Handler)
+	t.Cleanup(func() {
+		server.Close()
+		application.DB.Close()
+	})
+
+	appAuthSetupOwner(t, appAuthClient(t), server.URL)
+	user, err := application.AuthService.GetUserByUsername(ctx, "jesse")
+	if err != nil {
+		t.Fatalf("GetUserByUsername: %v", err)
+	}
+	for i := 1; i <= 2; i++ {
+		if _, err := application.DB.Exec(ctx, `
+			INSERT INTO passkeys (user_id, name, credential_id, public_key)
+			VALUES (?, ?, ?, ?)`,
+			user.ID, fmt.Sprintf("key-%d", i),
+			[]byte(fmt.Sprintf("credential-%d", i)),
+			[]byte(fmt.Sprintf("public-key-%d", i))); err != nil {
+			t.Fatalf("insert passkey %d: %v", i, err)
+		}
+	}
+
+	response, payload := appAuthRequest(t, &http.Client{}, http.MethodGet, server.URL+"/api/auth/status", nil, nil, "")
+	appAuthWantStatus(t, response, payload, http.StatusOK)
+	var status api.AuthStatusResponse
+	appAuthDecode(t, payload, &status)
+	if status.Authenticated || !status.PasskeysEnabled || status.PasskeyCount != 2 {
+		t.Fatalf("unauthenticated status = %+v, want authenticated false, passkeys_enabled true, passkey_count 2", status)
+	}
 }

@@ -52,6 +52,7 @@ type AuthUser struct {
 // AuthStore backs AuthManager with SQLite users and passkey counts.
 type AuthStore interface {
 	UserCount(ctx context.Context) (int, error)
+	PasskeyCount(ctx context.Context) (int, error)
 	GetUserByID(ctx context.Context, id int64) (*AuthUser, error)
 	AuthenticatePassword(ctx context.Context, username, password string) (*AuthUser, error)
 }
@@ -392,8 +393,10 @@ func (a *AuthManager) StatusHandler() http.HandlerFunc {
 	}
 }
 
-// status builds the full auth status body for a request.
-func (a *AuthManager) status(r *http.Request) (AuthStatusResponse, error) {
+// LoggedOutStatus builds the auth status body shared by signed-out responses.
+// It reports enrolled passkeys so the login screen can offer passkey sign-in
+// before any user authenticates.
+func (a *AuthManager) LoggedOutStatus(r *http.Request) (AuthStatusResponse, error) {
 	mode, err := a.mode(r.Context())
 	if err != nil {
 		return AuthStatusResponse{}, err
@@ -404,6 +407,22 @@ func (a *AuthManager) status(r *http.Request) (AuthStatusResponse, error) {
 	}
 	if a.passkeys != nil && (mode.dbUserMode || mode.setupRequired) {
 		status.PasskeysEnabled = a.passkeys(r)
+	}
+	if mode.dbUserMode && a.authStore != nil {
+		count, err := a.authStore.PasskeyCount(r.Context())
+		if err != nil {
+			return AuthStatusResponse{}, err
+		}
+		status.PasskeyCount = count
+	}
+	return status, nil
+}
+
+// status builds the full auth status body for a request.
+func (a *AuthManager) status(r *http.Request) (AuthStatusResponse, error) {
+	status, err := a.LoggedOutStatus(r)
+	if err != nil {
+		return AuthStatusResponse{}, err
 	}
 	if !a.Enabled() {
 		status.Authenticated = true
@@ -500,9 +519,9 @@ func (a *AuthManager) LogoutHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		a.ClearSessionCookie(w, r)
-		status := AuthStatusResponse{AuthEnabled: a.Enabled(), Authenticated: false}
-		if required, err := a.SetupRequired(r.Context()); err == nil {
-			status.SetupRequired = required
+		status, err := a.LoggedOutStatus(r)
+		if err != nil {
+			status = AuthStatusResponse{AuthEnabled: a.Enabled(), Authenticated: false}
 		}
 		WriteJSON(w, http.StatusOK, status)
 	}

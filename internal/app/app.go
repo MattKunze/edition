@@ -356,6 +356,11 @@ func (a authStoreAdapter) UserCount(ctx context.Context) (int, error) {
 	return a.auth.UserCount(ctx)
 }
 
+// PasskeyCount reports how many passkeys are enrolled across all users.
+func (a authStoreAdapter) PasskeyCount(ctx context.Context) (int, error) {
+	return a.auth.PasskeyCount(ctx)
+}
+
 // GetUserByID loads one user for session status; a missing user is not an
 // error so a stale cookie just reports unauthenticated.
 func (a authStoreAdapter) GetUserByID(ctx context.Context, id int64) (*api.AuthUser, error) {

@@ -51,6 +51,10 @@ func (s authTestStore) UserCount(ctx context.Context) (int, error) {
 	return s.auth.UserCount(ctx)
 }
 
+func (s authTestStore) PasskeyCount(ctx context.Context) (int, error) {
+	return s.auth.PasskeyCount(ctx)
+}
+
 func (s authTestStore) GetUserByID(ctx context.Context, id int64) (*api.AuthUser, error) {
 	user, err := s.auth.GetUserByID(ctx, id)
 	if errors.Is(err, service.ErrNotFound) {
@@ -560,9 +564,34 @@ func TestPasskeyHTTPFlow(t *testing.T) {
 		t.Fatalf("upgraded session claims = %+v (ok=%v), want passkey user %d", claims, ok, user.ID)
 	}
 
+	// Signed out, status still advertises the enrolled passkey so the login
+	// screen can offer passkey sign-in.
+	response, payload = authTestRequest(t, &http.Client{}, http.MethodGet, srv.url("/api/auth/status"), nil, nil, "")
+	authTestWantStatus(t, response, payload, http.StatusOK)
+	var signedOut api.AuthStatusResponse
+	authTestDecode(t, payload, &signedOut)
+	if signedOut.Authenticated || !signedOut.PasskeysEnabled || signedOut.PasskeyCount != 1 {
+		t.Fatalf("unauthenticated status = %+v, want authenticated false, passkeys_enabled true, passkey_count 1", signedOut)
+	}
+
+	// Signing out everywhere reports the same availability.
+	response, payload = authTestRequest(t, &http.Client{}, http.MethodPost, srv.url("/api/auth/logout-all"), nil, upgradedCookie, "")
+	authTestWantStatus(t, response, payload, http.StatusOK)
+	var loggedOut api.AuthStatusResponse
+	authTestDecode(t, payload, &loggedOut)
+	if loggedOut.Authenticated || !loggedOut.PasskeysEnabled || loggedOut.PasskeyCount != 1 {
+		t.Fatalf("logout-all status = %+v, want authenticated false, passkeys_enabled true, passkey_count 1", loggedOut)
+	}
+
+	// logout-all invalidated every session, so sign back in to continue.
+	response, payload = authTestRequest(t, &http.Client{}, http.MethodPost, srv.url("/api/auth/login"),
+		map[string]string{"password": authTestPassword}, nil, "")
+	authTestWantStatus(t, response, payload, http.StatusOK)
+	sessionCookie := authTestSessionCookie(t, response)
+
 	// Listing never leaks key material.
 	response, payload = authTestRequest(t, &http.Client{}, http.MethodGet, srv.url("/api/settings/passkeys"),
-		nil, upgradedCookie, "")
+		nil, sessionCookie, "")
 	authTestWantStatus(t, response, payload, http.StatusOK)
 	var listed struct {
 		Passkeys []model.Passkey `json:"passkeys"`
@@ -579,7 +608,7 @@ func TestPasskeyHTTPFlow(t *testing.T) {
 
 	// A challenge is single use.
 	response, payload = authTestRequest(t, &http.Client{}, http.MethodPost, srv.url("/api/auth/passkey/register/finish"),
-		finishRequest, upgradedCookie, "")
+		finishRequest, sessionCookie, "")
 	authTestWantStatus(t, response, payload, http.StatusUnauthorized)
 
 	// Discoverable login with a real assertion.
@@ -625,6 +654,13 @@ func TestPasskeyHTTPFlow(t *testing.T) {
 	response, payload = authTestRequest(t, &http.Client{}, http.MethodDelete,
 		srv.url(fmt.Sprintf("/api/settings/passkeys/%d", finished.Passkey.ID)), nil, loginCookie, "")
 	authTestWantStatus(t, response, payload, http.StatusNoContent)
+	response, payload = authTestRequest(t, &http.Client{}, http.MethodGet, srv.url("/api/auth/status"), nil, nil, "")
+	authTestWantStatus(t, response, payload, http.StatusOK)
+	var afterDelete api.AuthStatusResponse
+	authTestDecode(t, payload, &afterDelete)
+	if afterDelete.PasskeyCount != 0 {
+		t.Fatalf("unauthenticated status passkey_count after delete = %d, want 0", afterDelete.PasskeyCount)
+	}
 	response, payload = authTestRequest(t, &http.Client{}, http.MethodDelete,
 		srv.url(fmt.Sprintf("/api/settings/passkeys/%d", finished.Passkey.ID)), nil, loginCookie, "")
 	authTestWantStatus(t, response, payload, http.StatusNotFound)
@@ -1057,6 +1093,44 @@ func TestPasskeySettingsWithoutAuth(t *testing.T) {
 	response, payload = authTestRequest(t, &http.Client{}, http.MethodPost, srv.url("/api/auth/passkey/register/begin"),
 		map[string]any{}, nil, "")
 	authTestWantStatus(t, response, payload, http.StatusBadRequest)
+}
+
+func TestLogoutAllFallsBackWhenPasskeyCountFails(t *testing.T) {
+	store := newFakeAuthStore()
+	store.addUser(api.AuthUser{ID: 1, Username: "jesse", SessionVersion: 1, PasskeyCount: 1}, "hunter2")
+	store.mu.Lock()
+	store.passkeyCountErr = errors.New("count passkeys failed")
+	store.mu.Unlock()
+
+	auth, err := api.NewAuthManager("", "", "logout-all-fallback-secret")
+	if err != nil {
+		t.Fatalf("NewAuthManager: %v", err)
+	}
+	auth = auth.WithAuthStore(store).WithPasskeysEnabled(func(r *http.Request) bool { return true })
+
+	router := api.NewRouter(api.RouterDeps{
+		Auth:  auth,
+		SPAFS: fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte(apiTestIndexHTML)}},
+	})
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+
+	response, payload := authTestRequest(t, &http.Client{}, http.MethodPost, server.URL+"/api/auth/login",
+		map[string]string{"username": "jesse", "password": "hunter2"}, nil, "")
+	authTestWantStatus(t, response, payload, http.StatusOK)
+	sessionCookie := authTestSessionCookie(t, response)
+
+	response, payload = authTestRequest(t, &http.Client{}, http.MethodPost, server.URL+"/api/auth/logout-all",
+		nil, sessionCookie, "")
+	authTestWantStatus(t, response, payload, http.StatusOK)
+	var body api.AuthStatusResponse
+	authTestDecode(t, payload, &body)
+	if !body.AuthEnabled || body.Authenticated {
+		t.Fatalf("logout-all body = %+v, want auth_enabled true and authenticated false", body)
+	}
+	if cleared := authTestSessionCookie(t, response); cleared.MaxAge >= 0 {
+		t.Fatalf("logout-all cookie MaxAge = %d, want < 0", cleared.MaxAge)
+	}
 }
 
 func TestDeviceTokenRateLimit(t *testing.T) {

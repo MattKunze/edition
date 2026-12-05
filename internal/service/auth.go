@@ -80,6 +80,15 @@ func (s *AuthService) UserCount(ctx context.Context) (int, error) {
 	return countUsers(ctx, s.db)
 }
 
+// PasskeyCount returns the number of enrolled passkeys across all users.
+func (s *AuthService) PasskeyCount(ctx context.Context) (int, error) {
+	var count int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM passkeys`).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count passkeys: %w", err)
+	}
+	return count, nil
+}
+
 // GetUserByID returns the user with id, or ErrNotFound.
 func (s *AuthService) GetUserByID(ctx context.Context, id int64) (*model.User, error) {
 	user, _, err := s.getUser(ctx, s.db, `WHERE id = ?`, id)
