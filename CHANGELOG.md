@@ -7,7 +7,6 @@ All notable user-facing changes to Edition are documented here. **Settings -> Re
 ### Added
 - **Release notes in Settings:** Read Edition's changelog directly inside **Settings -> Releases**, bundled into the app so it works offline too.
 - **Dark mode and Match-device mode:** Added a WCAG AA+ editorial dark palette, smoked Liquid Glass mobile chrome, zero-flash pre-paint boot, dynamic `<meta name="theme-color">` updates, and a **Theme** selector (`Match device`, `Light`, `Dark`) under **Settings -> Appearance**.
-- **Agent changelog workflow:** Added repo-level `AGENTS.md` instructions so future changes keep `CHANGELOG.md` up to date automatically.
 
 ### Changed
 - **Public site refresh:** Updated the Edition marketing site templates, bundled Inter typography, and refreshed live product captures.
@@ -22,6 +21,7 @@ All notable user-facing changes to Edition are documented here. **Settings -> Re
 - **WebAuthn passkeys:** Enroll Face ID, Touch ID, or password-manager passkeys right after any non-passkey login, sign in with one tap over HTTPS, and manage passkeys, passwords, or **Sign out everywhere** under **Settings -> Account**.
 - **RFC 8628 device-code auth for API clients:** CLI tools and scripts can request a short code via `POST /api/auth/device/start`, send you to `/device?code=...` for browser approval, and receive a revocable Bearer API token without pasting passwords.
 - **Per-IP rate limiting and privilege separation:** Added sliding-window rate limits on login, passkey, and device-code routes, and restricted account, token, and passkey management to browser sessions (`403` for Bearer tokens).
+- **Tailscale HTTPS serving:** Added `EDITION_PUBLIC_URL` support so Edition runs cleanly behind `tailscale serve --https=443` with Secure Context WebAuthn origins and `Secure` session cookies.
 
 ### Changed
 - **Offline cache hygiene:** Bumped the Service Worker API cache to `v3`, excluded `/api/settings/` and `/device` navigations from caching, and made logout unconditionally clear IndexedDB, Cache Storage, and in-flight syncs even when offline.
@@ -46,7 +46,6 @@ All notable user-facing changes to Edition are documented here. **Settings -> Re
 ### Changed
 - **Pure-Go SQLite single-container architecture:** Migrated Edition off PostgreSQL 17 and `pgvector` to a single pure-Go SQLite (`modernc.org/sqlite`, `CGO_ENABLED=0`) container with WAL mode, FTS5 search, an in-memory int8 vector index with float32 rerank, and a `cmd/pg2sqlite` migration tool.
 - **Topic streams default to Unread:** Opening a topic cluster now defaults to unread stories instead of showing all stories.
-- **Security maintenance:** Upgraded `vitest` to `5.1.2` to clear all Dependabot advisories.
 
 ## 2026-11-28: Custom Prompt Topics, Offline-First PWA, and Mobile Redesign
 

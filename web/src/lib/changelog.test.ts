@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  RAW_CHANGELOG,
   RELEASE_NOTES,
   parseChangelog,
   parseInlineFormatting,
+  validateChangelog,
   type ReleaseNoteEntry,
 } from './changelog'
 
@@ -167,13 +169,48 @@ describe('parseChangelog', () => {
     ])
   })
 
+  it('joins wrapped continuation lines onto the current bullet item', () => {
+    const entries = parseChangelog(
+      '## 2026-12-05: Wrapped release\n\n### Added\n- **Long item:** first line\n  second line with `code`\n- Second bullet\n',
+    )
+
+    expect(entries[0].sections[0].items).toEqual([
+      [
+        { kind: 'strong', text: 'Long item:' },
+        { kind: 'text', text: ' first line second line with ' },
+        { kind: 'code', text: 'code' },
+      ],
+      [{ kind: 'text', text: 'Second bullet' }],
+    ])
+  })
+
   it('returns no entries when the markdown has no release headings', () => {
     expect(parseChangelog('# Changelog\n\nIntro only.\n')).toEqual([])
   })
 })
 
+describe('validateChangelog', () => {
+  it('flags non-dated release headings like ## Unreleased and orphaned bullets', () => {
+    const errors = validateChangelog(
+      '# Changelog\n\n## Unreleased\n\n### Added\n- Hidden item\n\n## 2026-12-05: Valid\n\n### Added\n- Shown item\n',
+    )
+
+    expect(errors.length).toBeGreaterThanOrEqual(1)
+    expect(errors[0]).toMatch(/Unreleased/)
+  })
+
+  it('accepts properly dated reverse-chronological markdown', () => {
+    expect(
+      validateChangelog(
+        '# Changelog\n\nIntro line.\n\n## 2026-12-05: New\n\n### Added\n- Item\n',
+      ),
+    ).toEqual([])
+  })
+})
+
 describe('RELEASE_NOTES contract with the repository CHANGELOG.md', () => {
-  it('parses at least six dated releases in newest-first order', () => {
+  it('parses at least six dated releases in newest-first order with no format errors', () => {
+    expect(validateChangelog(RAW_CHANGELOG)).toEqual([])
     expect(RELEASE_NOTES.length).toBeGreaterThanOrEqual(6)
 
     for (const entry of RELEASE_NOTES) {
@@ -195,7 +232,7 @@ describe('RELEASE_NOTES contract with the repository CHANGELOG.md', () => {
       )
     }
 
-    expect(RELEASE_NOTES[0].date).toBe('2026-12-05')
+    expect(RELEASE_NOTES[0].date >= '2026-12-05').toBe(true)
     expect(RELEASE_NOTES[RELEASE_NOTES.length - 1].date).toBe('2026-11-27')
   })
 })

@@ -659,7 +659,7 @@ export function SettingsModal({
         {showTabs ? (
           <div className="shrink-0 border-b border-border bg-surface/40 px-4 py-2 sm:px-5">
             <div role="tablist" aria-label="Settings sections"
-              className="flex items-center gap-0.5 rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80 sm:gap-1">
+              className="no-scrollbar flex items-center gap-0.5 overflow-x-auto rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80 sm:gap-1">
               {visibleTabs.map((tab) => (
                 <button key={tab} type="button" role="tab" id={TAB_IDS[tab]} aria-selected={activeTab === tab}
                   aria-controls={PANEL_IDS[tab]}
@@ -856,7 +856,7 @@ export function SettingsModal({
                                 segment.kind === 'strong' ? (
                                   <strong key={segmentIndex} className="font-semibold text-ink">{segment.text}</strong>
                                 ) : segment.kind === 'code' ? (
-                                  <code key={segmentIndex} className="rounded bg-surface px-1 py-0.5 font-mono text-[12px] text-ink">{segment.text}</code>
+                                  <code key={segmentIndex} className="rounded border border-border bg-canvas px-1.5 py-0.5 font-mono text-[12px] text-ink">{segment.text}</code>
                                 ) : (
                                   <span key={segmentIndex}>{segment.text}</span>
                                 ),

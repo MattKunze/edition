@@ -7,7 +7,7 @@ Edition is a single-user, self-hosted editorial feed reader written in Go (pure-
 Edition renders **Settings -> Releases** directly from the repository root `CHANGELOG.md` (bundled offline via Vite `?raw` import). Keep `CHANGELOG.md` updated as you work:
 
 - **When to add an entry:** Add a concise bullet whenever you ship a user-facing feature, UI or UX change, CLI command, configuration change, or bugfix. Skip pure internal refactors, test-only tweaks, and WIP checkpoints.
-- **Where to put it:** Add bullets under the top `## YYYY-MM-DD: Short title` section if today's date already has a heading, or add a new dated heading at the top of `CHANGELOG.md` (strictly newest date first).
+- **Where to put it:** Add bullets under the top `## YYYY-MM-DD: Short title` section if today's date already has a heading, or add a new dated heading at the top of `CHANGELOG.md` (strictly newest date first). Always use a dated heading rather than `## Unreleased`; `changelog.test.ts` rejects non-dated `##` headings so entries cannot be silently hidden from the UI.
 - **Required format (parsed by `web/src/lib/changelog.ts`):**
   ```markdown
   ## YYYY-MM-DD: Short release title
