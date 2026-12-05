@@ -1,39 +1,47 @@
 # Edition
 
-Edition is a fast, self-hosted, single-user RSS and Atom feed reader designed as an attention firewall. It groups coverage of the same story into neutral multi-source briefings, organizes your subscriptions into auto-discovered and prompt-defined topic streams, and learns what you want more or less of without hiding your chronological history.
+Edition is a fast, self-hosted, single-user RSS and Atom feed reader built to make heavy subscription lists calm and scannable. It turns overlapping coverage of the same event into one neutral, cited briefing, builds a dated Front Page across your topics, lets you tune what rises or stays quiet while keeping chronological history intact, and includes built-in Read It Later and full offline PWA sync.
 
 Built as a single static Go binary with an embedded React and TypeScript web app, backed by pure-Go SQLite in WAL mode, FTS5 full-text search, and an in-process vector index.
 
 [Tour Edition](https://obra.github.io/edition/) · [Set up Edition and read your first feed](docs/setup.md) · [Install with an agent](llms.txt)
 
-![Edition desktop reading stream](docs/media/edition-desktop.png)
+![Edition Front Page dated briefing](docs/media/edition-front-page.png)
 
-> **Promo video:** Watch [`docs/media/edition-promo.mp4`](docs/media/edition-promo.mp4) (script in [`docs/promo/script.md`](docs/promo/script.md)).
+> **Earlier video preview:** [`docs/media/edition-promo.mp4`](docs/media/edition-promo.mp4) (script in [`docs/promo/script.md`](docs/promo/script.md)) was recorded before the dated Front Page, Previous Coverage, Read It Later, passkey auth, and mobile PWA redesign.
 
 ## What Edition does
 
-- **Story clustering with neutral overviews:** Multiple posts covering the same news event collapse into one story card with a concise, neutral briefing, inline source links, a right-floated lead image, and nested 3-line source briefs underneath.
-- **Auto-discovered and custom prompt-driven topics:** Edition discovers recurring themes across your feeds automatically and lets you define your own topic streams with a **name** and a **clustering prompt**. New custom topics immediately scan the last 14 days of posts in the background and classify incoming articles continuously.
-- **Ranked or chronological feeds:** Use `+` to boost coverage and `-` to dim it. Dimmed items stay unread and remain visible when you switch to chronological order.
-- **Read It Later:** Paste a public article URL into **Saved** and add an optional note. Saved articles and feed bookmarks share a queue, newest save first. Switch between **All** and **Unread**. No AI key is required.
-- **Readability hydration:** Short or truncated RSS items are automatically fetched and extracted with readability so opening any source defaults to clean, full-text prose (with a one-click toggle back to raw feed HTML).
-- **Keyboard-first desktop, swipe-friendly mobile:** Smart-paging `j`/`k` navigation, `n`/`p` story jumping, `→`/`←` inline source expansion, and the `g t` quick switcher. On phones, swipe right to mark read or left to save; change either gesture in Settings.
-- **Category-organized feed management:** Two-pane feed directory with category grouping, drag-and-drop recategorization, inline name/URL/category editing, an **Issues** view for failing feeds, and OPML 2.0 import and export.
-- **FreshRSS migration:** Back-import years of feeds, categories, articles, read state, and saved favorites directly from a FreshRSS SQLite database.
+- **Dated Front Page editions:** Periodic morning, afternoon, and evening editions summarize what happened across your feeds, followed by sourced briefs for each active topic with inline links and a picker for past editions.
+- **Multi-source story briefings with Previous Coverage:** Overlapping posts covering the same event collapse into one story card with a concise neutral summary, inline source links, a floated lead image, nested 3-line source briefs underneath, and an expandable **Previous coverage** panel that searches your archive semantically for earlier reporting on the same topic, company, or product.
+- **Auto-discovered and custom prompt-driven topics:** Edition discovers recurring themes across your feeds automatically and lets you create custom topic streams with a **name** and a **clustering prompt**, including live **Preview matches** against recent posts before saving. All summarization and clustering prompts are editable in Settings.
+- **Ranked streams with honest chronology:** Mark posts, stories, or topics **More** (`+`) or **Less** (`-`). Downvoted stories collapse to a quiet one-line muted strip without being marked read, and every stream switches between Ranked and Chronological order anytime.
+- **Built-in Read It Later:** Paste any public article URL into **Saved** with an optional note, or capture links via the browser bookmarklet, iOS Share Sheet Shortcut, or API. Saved items stay isolated from your RSS firehose and **Mark all as read**, with **Unread** and **All** views and zero AI key required.
+- **Readability extraction:** Short or truncated RSS items and saved links are extracted into clean readable HTML so opening any source defaults to full-text prose (with one click back to raw feed HTML or the original publisher).
+- **Offline-first PWA and fast keyboard navigation:** Desktop gives you Google Reader keyboard speed (`j`/`k` smart paging, `n`/`p` story jumping, `→`/`←` inline source expansion, `g t` quick switcher, `/` search). A background Web Worker syncs your Front Page, streams, hydrated articles, and saved queue into IndexedDB for instant offline reading on phones, tablets, and iPhone Duo, with configurable swipe gestures and zero push notifications.
+- **Category-organized feed management and FreshRSS migration:** Two-pane feed directory with drag-and-drop recategorization, inline name/URL/category editing, an **Issues** view for failing feeds, non-destructive unsubscribe, OPML 2.0 import and export, and full FreshRSS SQLite history import.
+- **Passkeys, password onboarding, and device login:** First-run browser onboarding protects your instance by default, offers WebAuthn passkeys over HTTPS or `localhost`, and supports RFC 8628 device-code login (`/device`) plus hashed Bearer tokens for CLI tools and Shortcuts.
 
 ## Screenshots
 
 <table>
   <tr>
-    <td width="68%">
-      <img src="docs/media/edition-custom-topics.png" alt="Custom prompt-driven topics modal" />
+    <td colspan="2">
+      <img src="docs/media/edition-desktop.png" alt="Multi-source story briefing with inline source citations" />
       <br />
-      <sub>Define custom topic streams with a name and natural-language clustering prompt.</sub>
+      <sub>Multi-source story briefing combining five overlapping reports into one cited summary.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="68%">
+      <img src="docs/media/edition-custom-topics.png" alt="Manage topics dialog with custom prompt and live preview matches" />
+      <br />
+      <sub>Define custom topic streams in plain English and preview matching posts before saving.</sub>
     </td>
     <td width="32%">
-      <img src="docs/media/edition-mobile.png" alt="Edition mobile view" />
+      <img src="docs/media/edition-mobile.png" alt="Edition mobile Front Page view" />
       <br />
-      <sub>Mobile reading sheet with underlined topic tabs and swipe triage.</sub>
+      <sub>Mobile Front Page PWA with bottom tab navigation and offline sync.</sub>
     </td>
   </tr>
   <tr>
@@ -47,7 +55,7 @@ Built as a single static Go binary with an embedded React and TypeScript web app
 
 ## Architecture
 
-Edition runs a SQLite-backed job queue inside the server process. A serialized single writer and concurrent readers share one WAL-mode database file. Incoming articles flow through hydration, embedding, event clustering, neutral overview generation, topic classification, and affinity ranking:
+Edition runs a SQLite-backed job queue inside the server process. A serialized single writer and concurrent readers share one WAL-mode database file. Incoming articles flow through readability extraction, embedding, event clustering, neutral briefing generation, topic classification, dated Front Page synthesis, and affinity ranking:
 
 ```mermaid
 flowchart LR
@@ -55,21 +63,24 @@ flowchart LR
   Poller --> Hydrator["Readability Hydrator"]
   Hydrator --> Embedder["Embedder, emb-qwen3"]
   Embedder --> Story["Story Clusterer, link + vector + System One"]
-  Story --> Overview["Neutral Overview LLM, deepseek-4.1-flash-background"]
+  Story --> Overview["Neutral Briefing LLM, deepseek-4.1-flash-background"]
   Embedder --> Topics["Topic Classifier, auto + custom prompts"]
+  Story --> Editions["Dated Front Page Editions"]
+  Topics --> Editions
   Story --> Ranker["Affinity Ranker & Soft Dimming"]
   Topics --> Ranker
-  Ranker --> API["Go HTTP API & Embedded React SPA"]
+  Ranker --> API["Go HTTP API & Embedded React PWA"]
+  Editions --> API
 ```
 
-- **Storage:** Pure-Go SQLite (`modernc.org/sqlite`, `CGO_ENABLED=0`) in WAL mode with a serialized single writer and concurrent readers. FTS5 full-text search covers article search, and an in-process int8-quantized vector index with exact float32 reranking covers embedding similarity. Everything lives in one file, `edition.db`, so no external database server is needed. Back up by stopping Edition and copying that file.
-- **AI pipeline:** Uses LunaRoute (`https://gw.lunaroute.com/v1`) for embeddings (`/v1/embeddings`), fast calibrated yes/no decisions (`/v1/systemone`, e.g., `djev` or `pplx-decider-v1.3`), and structured JSON generation (`/v1/responses`, e.g., `deepseek-4.1-flash-background`). All models are runtime-configurable through environment variables.
+- **Storage:** Pure-Go SQLite (`modernc.org/sqlite`, `CGO_ENABLED=0`) in WAL mode with a serialized single writer and concurrent readers. FTS5 full-text search covers article search, and an in-process int8-quantized vector index with exact float32 reranking covers embedding similarity and archive Previous Coverage. Everything lives in one file, `edition.db`, with no external database server. Back up by stopping Edition and copying that file.
+- **AI pipeline:** Uses LunaRoute (`https://gw.lunaroute.com/v1`) for embeddings (`/v1/embeddings`), fast calibrated yes/no decisions (`/v1/systemone`, e.g., `djev` or `pplx-decider-v1.3`), and structured JSON generation (`/v1/responses`, e.g., `deepseek-4.1-flash-background`). All models are runtime-configurable through environment variables, and AI stays cleanly paused when no key is set.
 
 ## Quick start (Docker Compose)
 
-[Follow the setup tutorial](docs/setup.md) to start a local reader, check `/api/health`, and subscribe to your first feed. The stock Compose file listens on every host interface with login off. The tutorial binds it to `127.0.0.1` before first launch and keeps your database in the `edition_data` volume.
+[Follow the setup tutorial](docs/setup.md) to start a local reader, check `/api/health`, create your account, and subscribe to your first feed. The stock Compose file listens on every host interface (`0.0.0.0`) with first-run account onboarding enabled by default; the tutorial binds it to `127.0.0.1` before first launch and keeps your database in the `edition_data` volume.
 
-An agent can follow [`llms.txt`](llms.txt) on your behalf. Feed reading works without a LunaRoute key. Add one if you want generated briefings and topic classification.
+An agent can follow [`llms.txt`](llms.txt) on your behalf. Feed reading and Read It Later work without a LunaRoute key. Add one whenever you want Front Page editions, generated story briefings, topic discovery, and Previous Coverage.
 
 ## Configuration
 
@@ -78,15 +89,19 @@ See [`.env.example`](.env.example) for the complete list. Key environment variab
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `EDITION_DB_PATH` | `edition.db` | SQLite database file (`/data/edition.db` under Docker Compose) |
-| `EDITION_ADDR` | `:8080` | HTTP listen address |
+| `EDITION_ADDR` | `:8080` | HTTP listen address inside the container |
 | `EDITION_PORT` | `8080` | Host port exposed by `compose.yaml` |
-| `EDITION_PASSWORD` / `EDITION_PASSWORD_HASH` | *(empty)* | Optional single-user login password or bcrypt hash |
-| `EDITION_SESSION_SECRET` | *(random per boot)* | Secret for signing session cookies |
+| `EDITION_AUTH_DISABLED` | `false` | Disable login explicitly (local development or tests only) |
+| `EDITION_PUBLIC_URL` | *(empty)* | Canonical external HTTPS origin for WebAuthn passkeys and device login URIs |
+| `EDITION_RP_ID` / `EDITION_RP_ORIGINS` | *(derived from `EDITION_PUBLIC_URL`)* | Optional WebAuthn Relying Party overrides |
+| `EDITION_PASSWORD` / `EDITION_PASSWORD_HASH` | *(empty)* | Optional env-only password override (skipped when using first-run DB onboarding) |
+| `EDITION_SESSION_SECRET` | *(auto-generated and stored in SQLite)* | Secret for signing session cookies |
+| `EDITION_API_TOKEN` | *(empty)* | Optional static Bearer API token (in addition to tokens created in Settings) |
 | `LUNAROUTE_BASE_URL` | `https://gw.lunaroute.com/v1` | AI gateway base URL |
 | `LUNAROUTE_API_KEY` | *(empty)* | API key (AI jobs pause cleanly when unset) |
 | `EDITION_EMBED_MODEL` | `emb-qwen3` | Embedding model for vectors |
 | `EDITION_DECIDER_MODEL` | `pplx-decider-v1.3` | Decision model (`djev`, `pplx-decider-v1.3`, or `clairic-flash`) |
-| `EDITION_LLM_MODEL` | `deepseek-4.1-flash-background` | Full LLM for neutral overviews and topic naming |
+| `EDITION_LLM_MODEL` | `deepseek-4.1-flash-background` | Full LLM for briefings, editions, and topic naming |
 | `EDITION_ALLOW_PRIVATE_FEEDS` | `false` | Allow feed fetches that resolve to private or loopback IP addresses (local testing only) |
 | `EDITION_POLLER_WORKERS` | `8` | Concurrent feed poll workers |
 | `EDITION_CLUSTER_WINDOW_DAYS` | `30` | Lookback window in days for automatic topic discovery |
@@ -107,16 +122,18 @@ From a fresh checkout, run `npm --prefix web ci` and `make build`. For example:
 ./edition recluster --days 30
 ./edition cluster-eval --out ./eval-report --days 7 --embed emb-qwen3 --deciders djev,pplx-decider-v1.3
 ./edition embed-backfill --batch-size 64
+./edition reset-password
 ```
 
 - **`import-freshrss`**: Imports categories, feeds, articles, read state, and starred favorites from a FreshRSS SQLite database, then enqueues embedding and clustering jobs for recent entries.
 - **`recluster`**: Re-runs story clustering and/or topic discovery across the specified lookback window.
 - **`cluster-eval`**: Benchmarks embedding and decision model combinations against your real imported feeds and writes an HTML comparison report.
 - **`embed-backfill`**: Embeds historical articles that are missing an embedding for the configured model, newest first.
+- **`reset-password`**: Resets a database user's password locally and invalidates existing sessions.
 
 ### Migrating from PostgreSQL
 
-An existing PostgreSQL Edition database can be copied into SQLite with the `pg2sqlite` command. The Postgres connection is read-only:
+An existing PostgreSQL Edition database can be copied into SQLite with `pg2sqlite`. The Postgres connection is read-only:
 
 ```bash
 go run ./cmd/pg2sqlite --pg 'postgres://edition:edition@127.0.0.1:55432/edition?sslmode=disable' --sqlite edition.db
@@ -134,11 +151,11 @@ The migrator preserves primary keys, rebuilds FTS and vector statistics, verifie
 | `o` / `Enter` | Toggle focused item or fold a cluster's sources list |
 | `m` | Toggle read / unread |
 | `s` | Save or unsave an article. Unsaving a manually captured page removes its local copy. |
-| `+` / `-` | Mark "Into this" or softly dim ("Not into this") |
+| `+` / `-` | Mark "More like this" or softly dim ("Less like this") |
 | `v` | Open original article in a new tab |
 | `r` | Toggle Ranked / Chronological order |
 | `Shift+A` | Mark all read in All Unread, a feed, or a topic |
-| `g a` / `g s` | Jump to All Unread / Saved |
+| `g h` / `g a` / `g s` | Jump to Front Page / All Unread / Saved |
 | `g t` | Open quick topic and feed switcher |
 | `/` | Focus search |
 | `?` | Show keyboard shortcuts |
@@ -173,4 +190,4 @@ Open `http://127.0.0.1:8417/`. The site builds `/setup/` from [`docs/setup.md`](
 
 ## License
 
-MIT. The marketing site's [asset credits](site/static/CREDITS.md) list the licenses for the cover photograph and typeface.
+MIT. The marketing site's [asset credits](site/static/CREDITS.md) list the licenses for the self-hosted typefaces and product captures.

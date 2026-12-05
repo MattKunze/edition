@@ -8,19 +8,24 @@ web
 
 ## Users
 
-Edition is for one reader who chooses their own RSS and Atom subscriptions. That reader can run the software themselves or ask an agent to install it on their machine.
+Edition is for one reader who subscribes to dozens or hundreds of RSS and Atom feeds and wants to stay caught up without drowning in duplicate posts. Readers host Edition themselves via Docker Compose or hand `llms.txt` to an agent to set up a local instance.
 
 ## Product purpose
 
-Help a reader understand what happened across their subscriptions and decide which original stories deserve a closer look. A burst of reporting on one event can become one briefing with links to the individual sources.
+Turn noisy, overlapping RSS and Atom subscriptions into a calm daily Front Page and a fast, keyboard-driven reading stream you control. Overlapping reports on the same event collapse into one concise, cited briefing with links to every original source.
 
 ## Capabilities and constraints
 
-- The Front Page and topic streams give readers different ways into the same subscriptions. Readers can define a topic in their own words.
-- Feedback changes what gets attention. Chronological order remains available. Original source links stay with the coverage.
-- The Go application serves a desktop and mobile web reader. It stores a single user's collection in SQLite. There is no hosted account to create.
-- Reading feeds and using the AI features have different requirements. AI processing needs a configured LunaRoute key and sends information to that service. Installing Edition does not provision a key.
+- **Dated Front Page editions:** Periodic morning, afternoon, and evening editions summarize what happened across your feeds alongside well-sourced per-topic briefs and past-edition browsing.
+- **Multi-source story briefings and Previous Coverage:** Related posts collapse into one neutral summary with inline citations, nested 3-line source briefs, inline full-text readability extraction, and an expandable Previous Coverage timeline drawn semantically from your archive.
+- **Topics and custom prompts:** Edition auto-discovers high-level topics, supports custom plain-English topic streams with live match previews, and exposes summarization and clustering prompts for editing in Settings.
+- **Honest tuning and chronology:** Mark posts, stories, or topics More or Less. Downvoted items collapse to a quiet one-line muted strip without being marked read, and every stream toggles between Ranked and Chronological order anytime.
+- **Built-in Read It Later:** Save public web URLs with optional notes from the web UI, a desktop bookmarklet, an iOS Share Sheet Shortcut, or Bearer token APIs, kept separate from the RSS firehose.
+- **Offline-first PWA:** Background Web Worker delta sync into IndexedDB makes desktop, tablet, mobile, and iPhone Duo reading fast and available offline, with configurable swipe gestures and zero push notifications.
+- **Self-hosted Go + SQLite:** Single static binary and single SQLite file (`edition.db`) with FreshRSS and OPML 2.0 import, first-run account onboarding, WebAuthn passkeys, and RFC 8628 device-code login for CLI tools.
+- **Optional AI:** RSS reading and Read It Later need no API key. Generated Front Pages, briefings, topics, and Previous Coverage use a configured LunaRoute key.
+- **Explicitly not shipped:** Twitter/X and Threads link imports are not built and must not be promised.
 
 ## Evidence on hand
 
-`docs/media/edition-desktop.png` captures two publications covering a Leica firmware release. Neighboring captures show the expanded reader, topic creation, feed management, and a phone view. Use the actual captures for demonstrations. Use `compose.yaml`, `.env.example`, the current reader, and the health API to verify setup instructions.
+All seven screenshots in `docs/media/` (`edition-front-page.png`, `edition-desktop.png`, `edition-reader-open.png`, `edition-custom-topics.png`, `edition-manage-feeds.png`, `edition-saved.png`, `edition-mobile.png`) are real 2x retina captures from an isolated Edition instance running on curated public RSS feeds via `edition-capture-screenshots`. Verify setup instructions against `compose.yaml`, `.env.example`, `internal/config/config.go`, `internal/api/router.go`, and `/api/health`.

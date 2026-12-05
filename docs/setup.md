@@ -1,12 +1,12 @@
 # Set up Edition and read your first feed
 
-Install Edition on the computer where you'll read it. You'll need Git, Docker with the Compose plugin, and an internet connection. Docker builds the reader and runs its SQLite database; you don't need Go, Node.js, a database server, or an AI account.
+Install Edition on the computer where you read. You need Git, Docker with the Compose plugin, and an internet connection. Docker builds the Go server and runs its embedded SQLite database; you do not need Go, Node.js, a separate database server, or an AI account.
 
-Prefer to hand this to an agent? Give it the [installation runbook](../llms.txt). The [Edition source](https://github.com/obra/edition) includes the Compose file and configuration reference.
+Prefer to hand installation to an agent? Give it the [agent runbook](../llms.txt). The [Edition repository](https://github.com/obra/edition) holds the Compose file, source code, and full configuration reference.
 
 ## Get a fresh copy
 
-Start Docker on this computer and use its local Docker context. Choose a new directory with an unused Compose project name (`edition-local` below). Use a shell without `COMPOSE_*`, `EDITION_*`, or `LUNAROUTE_*` overrides from another project. If you already run Edition, leave its checkout, `.env`, port, and volume alone. In a terminal, run:
+Start Docker on this computer and confirm you are using its local context. Pick a new directory with an unused Compose project name (`edition-local` below), and start in a shell without `COMPOSE_*`, `EDITION_*`, or `LUNAROUTE_*` overrides from another project. If you already run Edition, leave its checkout, `.env`, port, and volume alone.
 
 ```sh
 docker compose version &&
@@ -18,25 +18,27 @@ Continue only after the clone succeeds. Run the remaining commands from that new
 
 ## Keep the reader on this computer
 
-The supplied `compose.yaml` publishes on **all network interfaces**. Login is off by default. Before starting Edition, edit `compose.yaml`: under `services.edition.ports`, **replace** the line containing `0.0.0.0` with this one. Keep it as the only port mapping:
+The stock `compose.yaml` publishes port `8080` on **all network interfaces** (`0.0.0.0`). Before starting Edition for local-only use, edit `compose.yaml`: under `services.edition.ports`, replace the line containing `0.0.0.0` with this loopback mapping and keep it as the only port entry:
 
 ```yaml
       - "127.0.0.1:${EDITION_PORT:-8080}:8080"
 ```
 
-Leave `EDITION_ADDR` alone: it controls the listener inside the container. If another service uses host port 8080, set `EDITION_PORT` to a free port in `.env` and substitute that port in the URLs below.
+Leave `EDITION_ADDR` alone: it controls the listener inside the container. If another service already uses host port `8080`, set `EDITION_PORT` to a free port in `.env` and substitute that port in the URLs below.
+
+If you plan to serve Edition across a private network or Tailscale tailnet, put an HTTPS reverse proxy (such as `tailscale serve`) in front of `127.0.0.1:8080` and set `EDITION_PUBLIC_URL=https://your-host.example` in `.env` so passkeys and mobile PWA sync work over HTTPS.
 
 ## Choose whether to use AI
 
-Create a private configuration file only if one doesn't exist:
+Create a private `.env` file only if one does not exist:
 
 ```sh
 (umask 077; test -e .env || cp .env.example .env)
 ```
 
-Reading feeds and saving links need no key. Leave `LUNAROUTE_API_KEY` empty in `.env` and unset in your shell. Edition fetches articles from their publishers.
+Feed reading and Read It Later need no API key. Leave `LUNAROUTE_API_KEY` blank in `.env` and unset in your shell; Edition fetches feeds and articles directly from their publishers.
 
-If you want generated briefings and topics for your feeds, enter a LunaRoute key privately in `.env`. With AI enabled, Edition can also send text from manually saved pages to the configured endpoint for embeddings. Charges may apply. If you add a key after installation, run `docker compose up -d` to apply it. Never share or commit `.env`.
+If you want dated Front Page briefings, multi-source story summaries, automatic and custom topics, and archive Previous Coverage, add your LunaRoute key privately to `.env`. With AI enabled, Edition sends article text to the configured endpoint for embeddings, classification, and summaries (charges may apply depending on your provider). If you add a key later, run `docker compose up -d` to apply it. Never share or commit `.env`.
 
 ## Start Edition and check the database
 
@@ -45,20 +47,40 @@ docker compose up -d --build
 docker compose port edition 8080
 ```
 
-Expect `127.0.0.1:8080` (or your chosen port). If it shows another address, run `docker compose stop` and check the mapping before continuing. Open `http://127.0.0.1:8080/api/health` in your browser. Look for both `"status":"ok"` and `"db_ok":true`. Zero feeds, articles, and embeddings are normal on a fresh install.
+Expect `127.0.0.1:8080` (or your chosen port). If it prints another address, run `docker compose stop` and fix the mapping before continuing.
+
+Open `http://127.0.0.1:8080/api/health` in your browser (health checks stay public even when login is enabled). Confirm both `"status":"ok"` and `"db_ok":true`. Zero feeds, articles, and embeddings are normal on a fresh install.
+
+## Create your account
+
+Login is enabled by default (`EDITION_AUTH_DISABLED=false`). Open `http://localhost:8080` (using `localhost` lets browsers treat the tab as a Secure Context if you want to add a local passkey right away; `http://127.0.0.1:8080` works for password login).
+
+On the first visit, Edition displays **Create your account**:
+
+1. Enter a username (`1` to `40` letters, numbers, dots, dashes, or underscores) and a password (`8` to `72` bytes).
+2. Click **Create account**. Edition stores a bcrypt password hash in SQLite, signs your browser in with a persistent `HttpOnly` session cookie, and permanently locks first-run onboarding.
+3. Over `https://` or `http://localhost`, Edition immediately offers **Add passkey** so you can sign in with Face ID, Touch ID, 1Password, or a hardware security key. You can add, rename, or remove passkeys anytime under **Settings → Account**.
+
+If you ever forget your password, reset it from the server checkout without losing any feeds or reading history:
+
+```sh
+docker compose exec edition edition reset-password
+```
 
 ## Subscribe and open an article
 
-Open `http://127.0.0.1:8080`. In the sidebar (open **Library** on a phone), choose **Manage feeds**, then **Add feed**. Paste an RSS or Atom address, for example `https://go.dev/blog/feed.atom`, into **Feed or site URL**. Choose **Find feeds**, then **Subscribe to The Go Blog** (or your chosen feed).
+In the sidebar (open **Library** on a phone), click **Manage feeds**, then **Add feed**. Paste an RSS, Atom, or website URL, for example `https://go.dev/blog/feed.atom`, into **Feed or site URL**. Click **Find feeds**, then **Subscribe to The Go Blog** (or your chosen feed). You can also click **Import OPML** to bring over an existing subscription list.
 
-After **Subscribed!**, close the feed manager. Allow the first poll to finish, then open **All Unread** (**Unread** on a phone). Choose **Full article →** or **Read full post →** beneath a post; in compact view, select its headline. If the list stays empty, check `/api/health`: `feed_count` confirms the subscription; `article_count` rises when Edition imports posts.
+After **Subscribed!**, close the feed manager. Wait a few seconds for the first poll, then open **All Unread** (**Unread** on a phone). Click **Full article →** or **Read full post →** beneath an entry (or select its headline in compact view).
 
-If you later unsubscribe, Edition stops polling the feed and keeps its articles and bookmarks. Unsaved unread posts are marked read. You can subscribe again using the same feed URL.
+If you unsubscribe later, Edition stops polling that feed and preserves its archived articles and bookmarks; unsaved unread items are marked read. You can subscribe again later with the same URL.
 
 ## Save a link for later
 
-Open **Saved**, paste a public article URL into **Paste a URL to read later...**, and choose **Save**. Use **+ Note** first if you want to remember why you kept it. New saves appear at the top. The **Unread** filter shows what you still want to read. Unsaving a manually captured page deletes its local copy; unsaving a feed article leaves it in its feed.
+Open **Saved**, paste any public article URL into **Paste a URL to read later...**, and click **Save**. Click **+ Note** first to attach a short reminder. New saves appear at the top, kept separate from your RSS firehose and **Mark all as read**.
+
+Open **Settings → Capture** to copy the desktop browser bookmarklet, view the iOS Share Sheet Shortcut recipe, or mint hashed Bearer API tokens. Headless CLI tools can also sign in through the device approval screen at `/device`.
 
 ## Stop and return to your feeds
 
-Run `docker compose stop` to pause Edition and `docker compose start` to resume. The `edition_data` named volume holds `/data/edition.db`, including your subscriptions and reading state. Keep using the same Compose project. Even `docker compose down` followed by `docker compose up -d` keeps this named volume; **do not use `down -v`**, which deletes it.
+Run `docker compose stop` to pause Edition and `docker compose start` to resume. The `edition_data` named volume holds `/data/edition.db`, including your account, subscriptions, bookmarks, and reading state. Keep using the same Compose project name. Even `docker compose down` followed by `docker compose up -d` preserves the named volume; **never run `down -v`**, which deletes it.
