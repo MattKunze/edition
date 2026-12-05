@@ -3074,4 +3074,28 @@ describe('App', () => {
     ).toBeInTheDocument()
     expect(within(dialog).queryByRole('tab', { name: 'Account' })).toBeNull()
   })
+
+  it('TestSettingsReleasesTabShowsTheBundledChangelog', async () => {
+    await renderFrontPageApp()
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByRole('button', {
+        name: 'Settings',
+      }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Reading & UX settings',
+    })
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Releases' }))
+
+    expect(
+      within(dialog).getByRole('heading', { name: 'Release notes' }),
+    ).toBeInTheDocument()
+    expect(within(dialog).getByText('2026-12-05')).toBeInTheDocument()
+    expect(
+      within(dialog).getByText(
+        'Release notes, Dark mode, and Passkey sign-in',
+      ),
+    ).toBeInTheDocument()
+  })
 })

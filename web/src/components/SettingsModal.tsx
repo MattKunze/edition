@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type JSX } from 'react'
 import type { APIToken, AuthStatus, CreateTokenResult, PasskeyRecord, PromptSetting } from '../api/types'
+import type { ReleaseNoteEntry } from '../lib/changelog'
 import type {
   CardViewPreference, CollapseSourcesPreference, DuoGutterPreference,
   SwipeAction, TextSizePreference, ThemePreference, UxSettings,
@@ -26,6 +27,7 @@ export interface SettingsModalProps {
   onChangePassword?: (currentPassword: string, newPassword: string) => Promise<void>
   onLogout?: () => Promise<void> | void
   onLogoutAll?: () => Promise<void> | void
+  releaseNotes?: ReadonlyArray<ReleaseNoteEntry>
 }
 
 interface PillOption<T extends string> {
@@ -79,23 +81,25 @@ const accountFieldClass =
   'min-h-[44px] w-full rounded-lg border border-border bg-canvas px-3 text-sm text-ink placeholder:text-subtle focus:border-cobalt focus:outline-none sm:min-h-[34px]'
 const tabPanelClass = 'min-w-0 flex-1 overflow-x-hidden overflow-y-auto'
 const tabButtonClass = (active: boolean): string =>
-  `flex min-h-[44px] flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-2 text-[12.5px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[34px] sm:px-3 sm:text-[13px] ${
+  `flex min-h-[44px] flex-auto items-center justify-center whitespace-nowrap rounded-[6px] px-1.5 text-[12px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[34px] sm:flex-1 sm:px-3 sm:text-[13px] ${
     active ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)]' : 'text-muted hover:text-ink'
   }`
 
-type SettingsTab = 'ux' | 'prompts' | 'capture' | 'account'
+type SettingsTab = 'ux' | 'prompts' | 'capture' | 'account' | 'releases'
 
 const TAB_UX_ID = 'settings-tab-ux'
 const TAB_PROMPTS_ID = 'settings-tab-prompts'
 const TAB_CAPTURE_ID = 'settings-tab-capture'
 const TAB_ACCOUNT_ID = 'settings-tab-account'
+const TAB_RELEASES_ID = 'settings-tab-releases'
 const PANEL_UX_ID = 'settings-panel-ux'
 const PANEL_PROMPTS_ID = 'settings-panel-prompts'
 const PANEL_CAPTURE_ID = 'settings-panel-capture'
 const PANEL_ACCOUNT_ID = 'settings-panel-account'
-const TAB_IDS: Record<SettingsTab, string> = { ux: TAB_UX_ID, prompts: TAB_PROMPTS_ID, capture: TAB_CAPTURE_ID, account: TAB_ACCOUNT_ID }
-const PANEL_IDS: Record<SettingsTab, string> = { ux: PANEL_UX_ID, prompts: PANEL_PROMPTS_ID, capture: PANEL_CAPTURE_ID, account: PANEL_ACCOUNT_ID }
-const TAB_LABELS: Record<SettingsTab, string> = { ux: 'Reading', prompts: 'Prompts', capture: 'Capture', account: 'Account' }
+const PANEL_RELEASES_ID = 'settings-panel-releases'
+const TAB_IDS: Record<SettingsTab, string> = { ux: TAB_UX_ID, prompts: TAB_PROMPTS_ID, capture: TAB_CAPTURE_ID, account: TAB_ACCOUNT_ID, releases: TAB_RELEASES_ID }
+const PANEL_IDS: Record<SettingsTab, string> = { ux: PANEL_UX_ID, prompts: PANEL_PROMPTS_ID, capture: PANEL_CAPTURE_ID, account: PANEL_ACCOUNT_ID, releases: PANEL_RELEASES_ID }
+const TAB_LABELS: Record<SettingsTab, string> = { ux: 'Reading', prompts: 'Prompts', capture: 'Capture', account: 'Account', releases: 'Releases' }
 const SHORTCUT_BODY = '{"url":"<Shortcut Input>","saved_via":"shortcut","wait":false}'
 
 function errorText(error: unknown, fallback: string): string {
@@ -188,6 +192,7 @@ export function SettingsModal({
   onChangePassword,
   onLogout,
   onLogoutAll,
+  releaseNotes,
 }: SettingsModalProps): JSX.Element | null {
   const dialogRef = useRef<HTMLDivElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
@@ -343,6 +348,7 @@ export function SettingsModal({
   if (onLoadPrompts) visibleTabs.push('prompts')
   if (onLoadTokens) visibleTabs.push('capture')
   if (onLoadPasskeys || onLogout) visibleTabs.push('account')
+  if (releaseNotes && releaseNotes.length > 0) visibleTabs.push('releases')
   const showTabs = visibleTabs.length > 1
 
   async function loadPrompts(): Promise<void> {
@@ -653,7 +659,7 @@ export function SettingsModal({
         {showTabs ? (
           <div className="shrink-0 border-b border-border bg-surface/40 px-4 py-2 sm:px-5">
             <div role="tablist" aria-label="Settings sections"
-              className="flex items-center gap-1 rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80">
+              className="flex items-center gap-0.5 rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80 sm:gap-1">
               {visibleTabs.map((tab) => (
                 <button key={tab} type="button" role="tab" id={TAB_IDS[tab]} aria-selected={activeTab === tab}
                   aria-controls={PANEL_IDS[tab]}
@@ -826,6 +832,43 @@ export function SettingsModal({
                 <p className="mt-1 text-[13px] leading-[1.45] text-muted">Save the current page with your existing browser session. Copy and save as a browser bookmark.</p>
                 <div className="mt-2">{copyRow(bookmarklet, 'bookmarklet', 'Copy bookmarklet', 'bookmarklet-snippet')}</div>
               </section>
+            </div>
+          ) : activeTab === 'releases' && releaseNotes ? (
+            <div className="space-y-3.5 px-4 py-4 sm:px-5">
+              <div>
+                <h3 className="font-serif text-lg font-semibold tracking-[-0.015em] text-ink">Release notes</h3>
+                <p className="mt-1 text-[13px] leading-[1.45] text-muted">What's new in Edition. Bundled locally so release notes work offline too.</p>
+              </div>
+              <div className="space-y-3">
+                {releaseNotes.map((entry, entryIndex) => (
+                  <article key={`${entry.date}-${entryIndex}`} className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center rounded-full bg-cobalt-soft px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-cobalt">{entry.date}</span>
+                      <h4 className="font-serif text-[17px] font-semibold leading-snug text-ink">{entry.title}</h4>
+                    </div>
+                    {entry.sections.map((section, sectionIndex) => (
+                      <section key={`${section.heading}-${sectionIndex}`} className="mt-3">
+                        <h5 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">{section.heading}</h5>
+                        <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px] leading-[1.55] text-prose">
+                          {section.items.map((segments, itemIndex) => (
+                            <li key={itemIndex}>
+                              {segments.map((segment, segmentIndex) =>
+                                segment.kind === 'strong' ? (
+                                  <strong key={segmentIndex} className="font-semibold text-ink">{segment.text}</strong>
+                                ) : segment.kind === 'code' ? (
+                                  <code key={segmentIndex} className="rounded bg-surface px-1 py-0.5 font-mono text-[12px] text-ink">{segment.text}</code>
+                                ) : (
+                                  <span key={segmentIndex}>{segment.text}</span>
+                                ),
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </section>
+                    ))}
+                  </article>
+                ))}
+              </div>
             </div>
           ) : (
             <div className="space-y-3.5 px-4 py-4 sm:px-5">

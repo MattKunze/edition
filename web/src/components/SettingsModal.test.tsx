@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { APIToken, AuthStatus, PasskeyRecord, PromptSetting } from '../api/types'
+import type { ReleaseNoteEntry } from '../lib/changelog'
 import { DEFAULT_UX_SETTINGS, type UxSettings } from '../lib/uxSettings'
 import { SettingsModal, type SettingsModalProps } from './SettingsModal'
 
@@ -1410,8 +1411,8 @@ describe('SettingsModal Account tab', () => {
     ])
     for (const tab of tabs) {
       expect(tab.className).toContain('whitespace-nowrap')
-      expect(tab.className).toContain('px-2')
-      expect(tab.className).toContain('text-[12.5px]')
+      expect(tab.className).toContain('px-1.5')
+      expect(tab.className).toContain('text-[12px]')
       expect(tab.className).toContain('sm:px-3')
       expect(tab.className).toContain('sm:text-[13px]')
     }
@@ -1713,5 +1714,172 @@ describe('SettingsModal Account tab', () => {
     await user.click(screen.getByRole('button', { name: 'Sign out everywhere' }))
     await waitFor(() => expect(props.onClose).toHaveBeenCalledTimes(2))
     expect(props.onLogoutAll).toHaveBeenCalledTimes(1)
+  })
+})
+
+const releaseNotesFixture: ReleaseNoteEntry[] = [
+  {
+    date: '2026-12-05',
+    title: 'Release notes, Dark mode, and Passkey sign-in',
+    sections: [
+      {
+        heading: 'Added',
+        items: [
+          [
+            { kind: 'text', text: 'Find ' },
+            { kind: 'strong', text: 'Release notes' },
+            { kind: 'text', text: ' under ' },
+            { kind: 'code', text: 'Settings -> Releases' },
+            { kind: 'text', text: '.' },
+          ],
+        ],
+      },
+      {
+        heading: 'Fixed',
+        items: [
+          [
+            {
+              kind: 'text',
+              text: 'Passkey sign-in works while signed out.',
+            },
+          ],
+        ],
+      },
+    ],
+  },
+  {
+    date: '2026-11-27',
+    title: 'Initial Edition Architecture',
+    sections: [
+      {
+        heading: 'Added',
+        items: [
+          [{ kind: 'text', text: 'Design and core architecture.' }],
+        ],
+      },
+    ],
+  },
+]
+
+describe('SettingsModal Releases tab', () => {
+  it('shows all five tabs on one nowrap row and cycles through Releases', async () => {
+    const user = userEvent.setup()
+    renderPromptModal({
+      ...tokenCallbacks(),
+      ...accountCallbacks(),
+      releaseNotes: releaseNotesFixture,
+    })
+    const tablist = screen.getByRole('tablist', { name: 'Settings sections' })
+    const tabs = within(tablist).getAllByRole('tab')
+
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'Reading',
+      'Prompts',
+      'Capture',
+      'Account',
+      'Releases',
+    ])
+    expect(tablist.className).toContain('gap-0.5')
+    expect(tablist.className).toContain('sm:gap-1')
+    for (const tab of tabs) {
+      expect(tab.className).toContain('whitespace-nowrap')
+      expect(tab.className).toContain('flex-auto')
+      expect(tab.className).toContain('px-1.5')
+      expect(tab.className).toContain('text-[12px]')
+      expect(tab.className).toContain('sm:flex-1')
+    }
+
+    const [reading, prompts, capture, account, releases] = tabs
+    reading.focus()
+    await user.keyboard('{ArrowRight}')
+    expect(prompts).toHaveFocus()
+    await user.keyboard('{ArrowRight}')
+    expect(capture).toHaveFocus()
+    await user.keyboard('{ArrowRight}')
+    expect(account).toHaveFocus()
+    await user.keyboard('{ArrowRight}')
+    expect(releases).toHaveFocus()
+    expect(releases).toHaveAttribute('aria-selected', 'true')
+    expect(releases).toHaveAttribute('aria-controls', 'settings-panel-releases')
+    expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Releases')
+    expect(
+      await screen.findByText(
+        "What's new in Edition. Bundled locally so release notes work offline too.",
+      ),
+    ).toBeInTheDocument()
+
+    await user.keyboard('{ArrowRight}')
+    expect(reading).toHaveFocus()
+    expect(reading).toHaveAttribute('aria-selected', 'true')
+
+    await user.keyboard('{ArrowLeft}')
+    expect(releases).toHaveFocus()
+    expect(releases).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('renders dated release cards with bold and code segments', async () => {
+    const user = userEvent.setup()
+    renderPromptModal({ releaseNotes: releaseNotesFixture })
+
+    await user.click(screen.getByRole('tab', { name: 'Releases' }))
+
+    expect(
+      screen.getByRole('heading', { name: 'Release notes' }),
+    ).toBeInTheDocument()
+    const cards = screen.getAllByRole('article')
+    expect(cards).toHaveLength(2)
+
+    const [latest, oldest] = cards
+    expect(within(latest).getByText('2026-12-05')).toBeInTheDocument()
+    expect(
+      within(latest).getByRole('heading', {
+        name: 'Release notes, Dark mode, and Passkey sign-in',
+      }),
+    ).toBeInTheDocument()
+    expect(within(latest).getByText('Added')).toBeInTheDocument()
+    expect(within(latest).getByText('Fixed')).toBeInTheDocument()
+    expect(
+      within(latest).getByText('Passkey sign-in works while signed out.'),
+    ).toBeInTheDocument()
+    expect(within(latest).getByText('Release notes').tagName).toBe('STRONG')
+    expect(within(latest).getByText('Settings -> Releases').tagName).toBe(
+      'CODE',
+    )
+
+    expect(within(oldest).getByText('2026-11-27')).toBeInTheDocument()
+    expect(
+      within(oldest).getByRole('heading', {
+        name: 'Initial Edition Architecture',
+      }),
+    ).toBeInTheDocument()
+  })
+
+  it('renders release notes offline without an offline banner', async () => {
+    const user = userEvent.setup()
+    renderPromptModal({ releaseNotes: releaseNotesFixture, isOffline: true })
+
+    await user.click(screen.getByRole('tab', { name: 'Releases' }))
+
+    expect(screen.getByText('2026-12-05')).toBeInTheDocument()
+    expect(
+      screen.getByText('Release notes, Dark mode, and Passkey sign-in'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Connect to the server/)).not.toBeInTheDocument()
+  })
+
+  it('hides the Releases tab when release notes are omitted', () => {
+    renderPromptModal()
+
+    expect(
+      screen.queryByRole('tab', { name: 'Releases' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('hides the Releases tab when release notes are empty', () => {
+    renderModal({ releaseNotes: [] })
+
+    expect(
+      screen.queryByRole('tab', { name: 'Releases' }),
+    ).not.toBeInTheDocument()
   })
 })

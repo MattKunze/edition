@@ -32,6 +32,7 @@ import type { FocusTarget } from './hooks/useKeyboardNav'
 import { usePullToRefresh } from './hooks/usePullToRefresh'
 import { useScrollAutoRead } from './hooks/useScrollAutoRead'
 import { useSwipeTriage } from './hooks/useSwipeTriage'
+import { RELEASE_NOTES } from './lib/changelog'
 import {
   areSourcesCollapsedByDefault,
   isCompactCardView,
@@ -1909,6 +1910,7 @@ function Reader({
         onChangePassword={accountEnabled ? apiClient.changePassword : undefined}
         onLogout={accountEnabled ? store.logout : undefined}
         onLogoutAll={accountEnabled ? store.logoutAll : undefined}
+        releaseNotes={RELEASE_NOTES}
       />
 
       <PasskeyPromptModal

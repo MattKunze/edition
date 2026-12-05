@@ -32,6 +32,9 @@ function precacheManifestPlugin(): Plugin {
 export default defineConfig({
   plugins: [react(), tailwindcss(), precacheManifestPlugin()],
   server: {
+    fs: {
+      allow: ['..'],
+    },
     proxy: {
       '/api': 'http://127.0.0.1:8080',
     },
