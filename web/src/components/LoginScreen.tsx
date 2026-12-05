@@ -10,7 +10,7 @@ export interface LoginScreenProps {
   error?: string | null
 }
 
-const primaryClass = 'min-h-[44px] w-full rounded-lg bg-cobalt px-3 text-sm font-medium text-white transition-colors duration-150 hover:bg-cobalt-hover disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[38px]'
+const primaryClass = 'min-h-[44px] w-full rounded-lg bg-cobalt-fill px-3 text-sm font-medium text-white transition-colors duration-150 hover:bg-cobalt-fill-hover disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[38px]'
 const inputClass = 'mt-1.5 min-h-[44px] w-full rounded-lg border border-border bg-canvas px-3 text-sm text-ink placeholder:text-subtle focus:border-cobalt focus:outline-none focus:ring-1 focus:ring-cobalt sm:min-h-[38px]'
 
 export function LoginScreen({ auth, onLogin, onPasskeyLogin, error }: LoginScreenProps) {

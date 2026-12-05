@@ -117,6 +117,21 @@ function FocusHarness() {
   )
 }
 
+function SettingsHarness() {
+  const [settings, setSettings] = useState<UxSettings>({
+    ...DEFAULT_UX_SETTINGS,
+  })
+  return (
+    <SettingsModal
+      open
+      settings={settings}
+      onChange={(patch) => setSettings((current) => ({ ...current, ...patch }))}
+      onReset={() => setSettings({ ...DEFAULT_UX_SETTINGS })}
+      onClose={vi.fn()}
+    />
+  )
+}
+
 describe('SettingsModal', () => {
   it('renders nothing when closed', () => {
     renderModal({ open: false })
@@ -310,6 +325,59 @@ describe('SettingsModal', () => {
 
     await user.click(within(group).getByRole('button', { name: 'Standard' }))
     expect(props.onChange).toHaveBeenCalledWith({ textSize: 'standard' })
+  })
+
+  it('renders the theme options and reports theme changes', async () => {
+    const user = userEvent.setup()
+    const props = renderModal()
+    const group = screen.getByRole('group', { name: 'Theme' })
+
+    expect(
+      within(group).getByRole('button', { name: 'Match device' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      within(group).getByRole('button', { name: 'Light' }),
+    ).toHaveAttribute('aria-pressed', 'false')
+    expect(
+      within(group).getByRole('button', { name: 'Dark' }),
+    ).toHaveAttribute('aria-pressed', 'false')
+    expect(
+      screen.getByText(
+        'Match device follows your system light and dark appearance automatically.',
+      ),
+    ).toBeInTheDocument()
+
+    await user.click(within(group).getByRole('button', { name: 'Dark' }))
+    expect(props.onChange).toHaveBeenCalledWith({ theme: 'dark' })
+
+    await user.click(within(group).getByRole('button', { name: 'Light' }))
+    expect(props.onChange).toHaveBeenCalledWith({ theme: 'light' })
+
+    await user.click(within(group).getByRole('button', { name: 'Match device' }))
+    expect(props.onChange).toHaveBeenCalledWith({ theme: 'system' })
+  })
+
+  it('reflects a stored theme and resets it to Match device', async () => {
+    const user = userEvent.setup()
+    render(<SettingsHarness />)
+    const group = screen.getByRole('group', { name: 'Theme' })
+
+    await user.click(within(group).getByRole('button', { name: 'Dark' }))
+    expect(
+      within(group).getByRole('button', { name: 'Dark' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(screen.getByRole('button', { name: 'Reset to defaults' }))
+    expect(
+      within(screen.getByRole('group', { name: 'Theme' })).getByRole('button', {
+        name: 'Match device',
+      }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      within(screen.getByRole('group', { name: 'Theme' })).getByRole('button', {
+        name: 'Dark',
+      }),
+    ).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('resets to defaults and closes from the footer', async () => {

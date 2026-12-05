@@ -295,7 +295,7 @@ export function ExpandedArticle({
           {article.feed_kind === 'manual' && onDeleteSaved ? (
             confirmDelete ? (
               <>
-                <button type="button" disabled={busy === 'delete'} onClick={() => void deleteBookmark()} className={`${actionButtonClass} border-crimson bg-crimson text-white hover:bg-crimson/90`}>
+                <button type="button" disabled={busy === 'delete'} onClick={() => void deleteBookmark()} className={`${actionButtonClass} border-crimson bg-crimson-fill text-white hover:bg-crimson-fill-hover`}>
                   {busy === 'delete' ? 'Deleting...' : 'Confirm delete'}
                 </button>
                 <button type="button" disabled={busy === 'delete'} onClick={() => setConfirmDelete(false)} className={actionButtonClass}>Cancel</button>

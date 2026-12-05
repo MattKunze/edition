@@ -197,7 +197,7 @@ function swipeTray(
   switch (action) {
     case 'read':
       return {
-        armedClass: 'bg-cobalt text-white',
+        armedClass: 'bg-cobalt-fill text-white',
         idleClass: 'bg-cobalt-soft text-cobalt',
         label: state.isRead ? 'Mark unread' : 'Mark read',
         icon: <IconCheck className="h-4 w-4" />,
@@ -211,7 +211,7 @@ function swipeTray(
       }
     case 'mute':
       return {
-        armedClass: 'bg-muted text-white',
+        armedClass: 'bg-muted text-white dark:text-canvas',
         idleClass: 'bg-surface-hover text-prose',
         label: state.isMuted ? 'Unmute' : 'Less like this',
         icon: <IconMinus className="h-4 w-4" />,
@@ -859,7 +859,7 @@ export function StoryCard({
               }
               className={`${tuneButtonClass} ${
                 item.feedback_value === -1
-                  ? 'bg-red-50 text-crimson hover:bg-red-50'
+                  ? 'bg-crimson-soft text-crimson hover:bg-crimson-soft'
                   : tuneButtonQuietClass
               }`}
             >
@@ -907,7 +907,7 @@ export function StoryCard({
               }
               className={`${pillBaseClass} flex-1 justify-center ${
                 item.feedback_value === -1
-                  ? 'border-crimson/20 bg-red-50 text-crimson hover:bg-red-50'
+                  ? 'border-crimson/20 bg-crimson-soft text-crimson hover:bg-crimson-soft'
                   : pillQuietClass
               }`}
             >

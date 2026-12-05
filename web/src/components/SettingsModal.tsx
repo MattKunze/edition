@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type JSX } from 'react'
 import type { APIToken, AuthStatus, CreateTokenResult, PasskeyRecord, PromptSetting } from '../api/types'
 import type {
   CardViewPreference, CollapseSourcesPreference, DuoGutterPreference,
-  SwipeAction, TextSizePreference, UxSettings,
+  SwipeAction, TextSizePreference, ThemePreference, UxSettings,
 } from '../lib/uxSettings'
 import { isPasskeySupported, suggestedPasskeyDeviceName } from '../lib/webauthn'
 
@@ -57,6 +57,12 @@ const COLLAPSE_SOURCES_OPTIONS: ReadonlyArray<PillOption<CollapseSourcesPreferen
   { value: 'never', label: 'Never' },
 ]
 
+const THEME_OPTIONS: ReadonlyArray<PillOption<ThemePreference>> = [
+  { value: 'system', label: 'Match device' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+]
+
 const headingClass =
   'border-b border-border-subtle bg-surface/60 px-4 py-2 text-[11px] font-semibold uppercase tracking-[0.09em] text-muted sm:px-5'
 const footerButtonClass =
@@ -65,7 +71,7 @@ const pillClass =
   'inline-flex min-h-[44px] items-center justify-center rounded-full border px-3.5 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[34px]'
 const promptButtonClass =
   'inline-flex min-h-[44px] items-center rounded-lg px-3.5 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[34px]'
-const promptPrimaryClass = `${promptButtonClass} bg-cobalt text-white hover:bg-cobalt-hover`
+const promptPrimaryClass = `${promptButtonClass} bg-cobalt-fill text-white hover:bg-cobalt-fill-hover`
 const promptSecondaryClass = `${promptButtonClass} border border-border bg-canvas text-prose hover:bg-surface-hover hover:text-ink`
 const confirmButtonClass =
   'inline-flex min-h-[44px] items-center rounded-lg px-3.5 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
@@ -74,7 +80,7 @@ const accountFieldClass =
 const tabPanelClass = 'min-w-0 flex-1 overflow-x-hidden overflow-y-auto'
 const tabButtonClass = (active: boolean): string =>
   `flex min-h-[44px] flex-1 items-center justify-center whitespace-nowrap rounded-[6px] px-2 text-[12.5px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[34px] sm:px-3 sm:text-[13px] ${
-    active ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)]' : 'text-muted hover:text-ink'
+    active ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)]' : 'text-muted hover:text-ink'
   }`
 
 type SettingsTab = 'ux' | 'prompts' | 'capture' | 'account'
@@ -123,7 +129,7 @@ function SwitchRow({
         onClick={() => onToggle(!checked)}
         className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[36px] sm:min-w-[36px]"
       >
-        <span aria-hidden="true" className={`relative inline-flex h-6 w-10 items-center rounded-full transition-colors duration-150 ${checked ? 'bg-cobalt' : 'bg-border'}`}>
+        <span aria-hidden="true" className={`relative inline-flex h-6 w-10 items-center rounded-full transition-colors duration-150 ${checked ? 'bg-cobalt-fill' : 'bg-border'}`}>
           <span className={`inline-block h-[18px] w-[18px] rounded-full bg-white shadow transition-transform duration-150 ${checked ? 'translate-x-[20px]' : 'translate-x-[3px]'}`} />
         </span>
       </button>
@@ -621,7 +627,7 @@ export function SettingsModal({
   return (
     <div
       data-testid="settings-backdrop"
-      className="fixed inset-0 z-50 flex max-w-full items-center justify-center overflow-x-hidden bg-ink/35 safe-modal-backdrop backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex max-w-full items-center justify-center overflow-x-hidden bg-scrim safe-modal-backdrop backdrop-blur-[2px]"
       onClick={(event) => {
         if (event.target === event.currentTarget) requestClose()
       }}
@@ -668,7 +674,17 @@ export function SettingsModal({
         >
           {showUxPanel ? (
             <>
-          <section aria-label="Reading">
+          <section aria-label="Appearance">
+            <h3 className={headingClass}>Appearance</h3>
+            <div className="divide-y divide-border-subtle">
+              <PillGroup label="Theme"
+                description="Match device follows your system light and dark appearance automatically."
+                value={settings.theme} options={THEME_OPTIONS}
+                onChange={(theme) => onChange({ theme })} />
+            </div>
+          </section>
+
+          <section aria-label="Reading" className="border-t border-border">
             <h3 className={headingClass}>Reading</h3>
             <div className="divide-y divide-border-subtle">
               <SwitchRow id="settings-mark-read" label="Mark read on scroll"
@@ -721,7 +737,7 @@ export function SettingsModal({
               ) : null}
               {promptsLoading ? <p role="status" className="text-[13px] text-muted">Loading prompts...</p> : null}
               {promptsError ? (
-                <div role="alert" className="rounded-lg border border-crimson/30 bg-red-50 px-3.5 py-3">
+                <div role="alert" className="rounded-lg border border-crimson-border bg-crimson-soft px-3.5 py-3">
                   <p className="text-[13px] leading-[1.45] text-crimson">{promptsError}</p>
                   <button type="button" onClick={() => void loadPrompts()} className={`${promptSecondaryClass} mt-2`}>
                     Retry
@@ -766,14 +782,14 @@ export function SettingsModal({
                   <button type="button" onClick={() => void createToken()} disabled={isOffline || tokenBusy !== null || tokenName.trim().length === 0} className={promptPrimaryClass}>{tokenBusy === 'create' ? 'Creating...' : 'Create token'}</button>
                 </div>
                 {createdPlaintext ? (
-                  <div className="mt-3 rounded-lg border border-amber-save/30 bg-amber-50 px-3 py-2.5">
-                    <p className="text-[12px] font-medium text-amber-save">Copy this token now. It will not be shown again.</p>
+                  <div className="mt-3 rounded-lg border border-amber-save/30 bg-amber-soft px-3 py-2.5">
+                    <p className="text-[12px] font-medium text-amber-ink">Copy this token now. It will not be shown again.</p>
                     <div className="mt-1.5">{copyRow(createdPlaintext, 'created', 'Copy token', 'created-token-plaintext')}</div>
                   </div>
                 ) : null}
                 {tokensLoading ? <p role="status" className="mt-3 text-[13px] text-muted">Loading tokens...</p> : null}
                 {tokensError ? (
-                  <div role="alert" className="mt-3 rounded-lg border border-crimson/30 bg-red-50 px-3.5 py-3">
+                  <div role="alert" className="mt-3 rounded-lg border border-crimson-border bg-crimson-soft px-3.5 py-3">
                     <p className="text-[13px] leading-[1.45] text-crimson">{tokensError}</p><button type="button" onClick={() => void loadTokens()} className={`${promptSecondaryClass} mt-2`}>Retry</button>
                   </div>
                 ) : null}
@@ -835,7 +851,7 @@ export function SettingsModal({
                   </div>
                   {passkeyMessage ? <p role="status" className="mt-2 text-[13px] leading-[1.45] text-muted">{passkeyMessage}</p> : null}
                   {passkeyActionError ? <p role="alert" className="mt-2 text-[13px] leading-[1.45] text-crimson">{passkeyActionError}</p> : null}
-                  {passkeysError ? <div role="alert" className="mt-3 rounded-lg border border-crimson/30 bg-red-50 px-3.5 py-3"><p className="text-[13px] leading-[1.45] text-crimson">{passkeysError}</p><button type="button" onClick={() => void loadPasskeys()} className={`${promptSecondaryClass} mt-2`}>Retry</button></div> : null}
+                  {passkeysError ? <div role="alert" className="mt-3 rounded-lg border border-crimson-border bg-crimson-soft px-3.5 py-3"><p className="text-[13px] leading-[1.45] text-crimson">{passkeysError}</p><button type="button" onClick={() => void loadPasskeys()} className={`${promptSecondaryClass} mt-2`}>Retry</button></div> : null}
                   {!passkeysLoading && !passkeysError && passkeys !== null && passkeys.length === 0 ? <p className="mt-3 rounded-lg border border-border-subtle bg-canvas px-3 py-2.5 text-[13px] text-muted">No passkeys registered yet.</p> : null}
                   {passkeys !== null && passkeys.length > 0 ? (
                     <ul className="mt-3 divide-y divide-border-subtle rounded-lg border border-border-subtle bg-canvas">
@@ -881,7 +897,7 @@ export function SettingsModal({
                   Keep editing
                 </button>
                 <button type="button" onClick={() => { setConfirmDiscardOpen(false); onClose() }}
-                  className={`${confirmButtonClass} bg-cobalt text-white hover:bg-cobalt-hover`}>
+                  className={`${confirmButtonClass} bg-cobalt-fill text-white hover:bg-cobalt-fill-hover`}>
                   Discard &amp; close
                 </button>
               </div>
@@ -894,7 +910,7 @@ export function SettingsModal({
             </button>
           ) : null}
           <button type="button" onClick={requestClose}
-            className={`${footerButtonClass} bg-cobalt px-4 text-white hover:bg-cobalt-hover`}>
+            className={`${footerButtonClass} bg-cobalt-fill px-4 text-white hover:bg-cobalt-fill-hover`}>
             Done
           </button>
         </div>

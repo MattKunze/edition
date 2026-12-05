@@ -32,7 +32,14 @@ import type { FocusTarget } from './hooks/useKeyboardNav'
 import { usePullToRefresh } from './hooks/usePullToRefresh'
 import { useScrollAutoRead } from './hooks/useScrollAutoRead'
 import { useSwipeTriage } from './hooks/useSwipeTriage'
-import { areSourcesCollapsedByDefault, isCompactCardView, useUxSettings, type SwipeAction } from './lib/uxSettings'
+import {
+  areSourcesCollapsedByDefault,
+  isCompactCardView,
+  useUxSettings,
+  type SwipeAction,
+  type UxSettings,
+} from './lib/uxSettings'
+import { useThemeSync } from './lib/theme'
 import { safeExternalUrl } from './lib/url'
 import { useReaderStore } from './state/readerStore'
 import type { ReaderStore } from './state/readerStore'
@@ -86,7 +93,7 @@ function StreamOptionButton({
       type="button"
       aria-pressed={selected}
       onClick={onClick}
-      className="flex min-h-11 w-full items-center justify-between rounded-xl px-3 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-white/70"
+      className="flex min-h-11 w-full items-center justify-between rounded-xl px-3 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover/80"
     >
       <span>{label}</span>
       {selected ? <IconCheck className="h-3.5 w-3.5 text-cobalt" /> : null}
@@ -97,7 +104,7 @@ function StreamOptionButton({
 function segmentClass(active: boolean): string {
   return `rounded-[6px] px-2.5 py-1 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt ${
     active
-      ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)]'
+      ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)]'
       : 'text-muted hover:text-ink'
   }`
 }
@@ -143,6 +150,8 @@ function isDeviceRoute(pathname: string): boolean {
 
 export default function App(): JSX.Element {
   const store = useReaderStore()
+  const { settings, updateSettings, resetSettings } = useUxSettings()
+  useThemeSync(settings.theme)
   const [location, setLocation] = useState(() => ({
     pathname: window.location.pathname,
     search: window.location.search,
@@ -201,11 +210,27 @@ export default function App(): JSX.Element {
     )
   }
 
-  return <Reader store={store} />
+  return (
+    <Reader
+      store={store}
+      settings={settings}
+      updateSettings={updateSettings}
+      resetSettings={resetSettings}
+    />
+  )
 }
 
-function Reader({ store }: { store: ReaderStore }): JSX.Element {
-  const { settings, updateSettings, resetSettings } = useUxSettings()
+function Reader({
+  store,
+  settings,
+  updateSettings,
+  resetSettings,
+}: {
+  store: ReaderStore
+  settings: UxSettings
+  updateSettings: (patch: Partial<UxSettings>) => void
+  resetSettings: () => void
+}): JSX.Element {
   const detectedDuoGutter = useDuoCoverGutter()
   const isMobileViewport = useMediaQuery('(max-width: 767px)')
   const isShortLandscape = useMediaQuery('(max-height: 460px)')
@@ -1197,7 +1222,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                       disabled={deletingHeaderFeed}
                       aria-label={`Confirm unsubscribe from ${activeFeed.title}`}
                       onClick={() => void handleHeaderDelete(activeFeed.id)}
-                      className="h-8 shrink-0 rounded-lg bg-crimson px-2.5 text-[13px] font-medium text-white transition-colors duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="h-8 shrink-0 rounded-lg bg-crimson-fill px-2.5 text-[13px] font-medium text-white transition-colors duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {deletingHeaderFeed ? 'Removing...' : 'Confirm'}
                     </button>
@@ -1215,7 +1240,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                     type="button"
                     aria-label={`Unsubscribe from ${activeFeed.title}`}
                     onClick={() => setConfirmingHeaderDelete(true)}
-                    className="h-8 shrink-0 rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-red-50 hover:text-crimson"
+                    className="h-8 shrink-0 rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-crimson-soft hover:text-crimson"
                   >
                     Unsubscribe
                   </button>
@@ -1239,7 +1264,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                       disabled={deletingHeaderTopic}
                       aria-label={`Confirm delete topic ${activeCustomTopic.name}`}
                       onClick={() => void handleHeaderTopicDelete(activeCustomTopic.id)}
-                      className="h-8 shrink-0 rounded-lg bg-crimson px-2.5 text-[13px] font-medium text-white transition-colors duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="h-8 shrink-0 rounded-lg bg-crimson-fill px-2.5 text-[13px] font-medium text-white transition-colors duration-150 hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {deletingHeaderTopic ? 'Deleting...' : 'Confirm'}
                     </button>
@@ -1257,7 +1282,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                     type="button"
                     aria-label={`Delete topic ${activeCustomTopic.name}`}
                     onClick={() => setConfirmingHeaderTopicDelete(true)}
-                    className="h-8 shrink-0 rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-red-50 hover:text-crimson"
+                    className="h-8 shrink-0 rounded-lg px-2 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-crimson-soft hover:text-crimson"
                   >
                     Delete
                   </button>
@@ -1610,14 +1635,14 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         {store.error ? (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 border-b border-red-200 bg-red-50 safe-px-banner py-2 text-sm text-red-700"
+            className="flex items-center justify-between gap-3 border-b border-crimson-border bg-crimson-soft safe-px-banner py-2 text-sm text-crimson"
           >
             <span>{store.error}</span>
             <button
               type="button"
               aria-label="Dismiss error"
               onClick={store.clearError}
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-base leading-none text-red-600 transition-colors hover:bg-red-100"
+              className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-base leading-none text-crimson transition-colors hover:bg-crimson-soft-hover"
             >
               ×
             </button>
@@ -1913,7 +1938,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
         <div className="edition-mobile-toast pointer-events-none fixed inset-x-0 bottom-[calc(4.75rem+var(--safe-bottom))] z-50 flex justify-center safe-px-4 md:bottom-[calc(1.25rem+var(--safe-bottom))]">
           <div
             role="status"
-            className="pointer-events-auto flex max-w-full items-center gap-3 rounded-lg bg-ink px-4 py-2.5 text-[13px] text-white shadow-lg"
+            className="pointer-events-auto flex max-w-full items-center gap-3 rounded-lg border border-border/30 bg-toast-bg px-4 py-2.5 text-[13px] text-toast-ink shadow-lg"
           >
             <span>{store.toast.message}</span>
             {store.toast.undo ? (
@@ -1924,7 +1949,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
                   if (undo) void undo()
                   store.dismissToast()
                 }}
-                className="font-medium text-blue-200 transition-colors hover:text-white"
+                className="font-medium text-blue-300 transition-colors hover:text-toast-ink hover:underline"
               >
                 Undo
               </button>
@@ -1933,7 +1958,7 @@ function Reader({ store }: { store: ReaderStore }): JSX.Element {
               type="button"
               aria-label="Dismiss notification"
               onClick={store.dismissToast}
-              className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base leading-none text-zinc-400 transition-colors hover:text-white"
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-base leading-none text-subtle transition-colors hover:text-toast-ink"
             >
               ×
             </button>

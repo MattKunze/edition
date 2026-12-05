@@ -10,7 +10,7 @@ export interface DeviceApproveScreenProps {
 }
 
 const cardClass = 'w-full max-w-md rounded-xl border border-border bg-canvas p-6 shadow-sm'
-const primaryClass = 'min-h-[44px] flex-1 rounded-lg bg-cobalt px-3 text-sm font-medium text-white transition-colors duration-150 hover:bg-cobalt-hover disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[38px]'
+const primaryClass = 'min-h-[44px] flex-1 rounded-lg bg-cobalt-fill px-3 text-sm font-medium text-white transition-colors duration-150 hover:bg-cobalt-fill-hover disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[38px]'
 const quietClass = 'min-h-[44px] flex-1 rounded-lg border border-border px-3 text-sm font-medium text-crimson transition-colors duration-150 hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[38px]'
 const codeClass = 'mt-1.5 min-h-[44px] w-full rounded-lg border border-border bg-canvas px-3 font-mono text-sm uppercase tracking-[0.1em] text-ink placeholder:text-subtle focus:border-cobalt focus:outline-none focus:ring-1 focus:ring-cobalt sm:min-h-[38px]'
 

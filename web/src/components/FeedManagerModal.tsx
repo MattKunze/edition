@@ -607,7 +607,7 @@ export function FeedManagerModal({
   const railItemClass = (selected: boolean, dropActive = false): string =>
     `flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt ${
       dropActive
-        ? 'bg-cobalt-soft font-medium text-cobalt ring-1 ring-inset ring-blue-300'
+        ? 'bg-cobalt-soft font-medium text-cobalt ring-1 ring-inset ring-blue-300 dark:ring-cobalt/45'
         : selected
           ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.06)] ring-1 ring-border/80'
           : 'text-prose hover:bg-surface-hover hover:text-ink'
@@ -615,7 +615,7 @@ export function FeedManagerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 safe-modal-backdrop backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-scrim safe-modal-backdrop backdrop-blur-[2px]"
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}
@@ -648,7 +648,7 @@ export function FeedManagerModal({
               className={
                 addOpen
                   ? quietButton
-                  : 'rounded-lg bg-cobalt px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-cobalt-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
+                  : 'rounded-lg bg-cobalt-fill px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-cobalt-fill-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
               }
             >
               Add feed
@@ -678,7 +678,7 @@ export function FeedManagerModal({
                 className={railItemClass(activeView === 'all')}
               >
                 <span className="truncate">All feeds</span>
-                <span className="tabular-nums text-zinc-500">{feeds.length}</span>
+                <span className="tabular-nums text-muted">{feeds.length}</span>
               </button>
 
               {issueCount > 0 ? (
@@ -691,11 +691,11 @@ export function FeedManagerModal({
                   <span className="flex items-center gap-2 truncate">
                     <span
                       aria-hidden="true"
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-red-600"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-crimson"
                     />
                     Issues
                   </span>
-                  <span className="tabular-nums text-red-700">{issueCount}</span>
+                  <span className="tabular-nums text-crimson">{issueCount}</span>
                 </button>
               ) : null}
 
@@ -707,13 +707,13 @@ export function FeedManagerModal({
                   className={railItemClass(activeView === 'paused')}
                 >
                   <span className="truncate">Paused</span>
-                  <span className="tabular-nums text-zinc-500">{pausedCount}</span>
+                  <span className="tabular-nums text-muted">{pausedCount}</span>
                 </button>
               ) : null}
 
               <div
                 aria-hidden="true"
-                className="mx-1 h-4 w-px shrink-0 bg-zinc-200 md:mx-0 md:my-2 md:h-px md:w-auto"
+                className="mx-1 h-4 w-px shrink-0 bg-border md:mx-0 md:my-2 md:h-px md:w-auto"
               />
 
               {allBuckets.map((bucket) => {
@@ -747,7 +747,7 @@ export function FeedManagerModal({
                     className={railItemClass(selected, dropActive)}
                   >
                     <span className="pointer-events-none truncate">{bucket.name}</span>
-                    <span className="pointer-events-none tabular-nums text-zinc-500">
+                    <span className="pointer-events-none tabular-nums text-muted">
                       {bucket.feeds.length}
                     </span>
                   </button>
@@ -757,18 +757,18 @@ export function FeedManagerModal({
           </aside>
 
           {/* Main feed directory pane */}
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-white">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
             {error ? (
               <div
                 role="alert"
-                className="flex shrink-0 items-center justify-between gap-3 border-b border-red-200 bg-red-50 px-5 py-2 text-[13px] font-medium text-red-700"
+                className="flex shrink-0 items-center justify-between gap-3 border-b border-crimson-border bg-crimson-soft px-5 py-2 text-[13px] font-medium text-crimson"
               >
                 <span>{error}</span>
                 <button
                   type="button"
                   aria-label="Dismiss error"
                   onClick={() => setError(null)}
-                  className="rounded px-1.5 py-0.5 text-red-600 transition-colors duration-150 hover:bg-red-100"
+                  className="rounded px-1.5 py-0.5 text-crimson transition-colors duration-150 hover:bg-crimson-soft-hover"
                 >
                   &times;
                 </button>
@@ -779,7 +779,7 @@ export function FeedManagerModal({
             {addOpen ? (
               <section
                 aria-label="Add a feed"
-                className="shrink-0 border-b border-zinc-200 bg-zinc-50 px-5 py-3.5"
+                className="shrink-0 border-b border-border bg-surface px-5 py-3.5"
               >
                 <form
                   onSubmit={handleDiscover}
@@ -792,14 +792,14 @@ export function FeedManagerModal({
                     placeholder="Enter a site or feed URL (https://example.com)"
                     value={url}
                     onChange={(event) => setUrl(event.target.value)}
-                    className="min-w-[200px] flex-1 rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-blue-700 focus:outline-none"
+                    className="min-w-[200px] flex-1 rounded-md border border-border bg-canvas px-3 py-1.5 text-sm text-ink placeholder:text-subtle focus:border-cobalt focus:outline-none"
                   />
                   {sortedCategories.length > 0 ? (
                     <select
                       aria-label="Category for new feed"
                       value={addCategoryId}
                       onChange={(event) => setAddCategoryId(event.target.value)}
-                      className="rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-[13px] text-zinc-700 focus:border-blue-700 focus:outline-none"
+                      className="rounded-md border border-border bg-canvas px-2.5 py-1.5 text-[13px] text-prose focus:border-cobalt focus:outline-none"
                     >
                       <option value="">Uncategorized</option>
                       {sortedCategories.map((category) => (
@@ -812,7 +812,7 @@ export function FeedManagerModal({
                   <button
                     type="submit"
                     disabled={discovering}
-                    className="rounded-md bg-blue-700 px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
+                    className="rounded-md bg-cobalt-fill px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-cobalt-fill-hover disabled:cursor-not-allowed disabled:opacity-60"
                   >
                     {discovering ? 'Finding feeds...' : 'Find feeds'}
                   </button>
@@ -821,26 +821,26 @@ export function FeedManagerModal({
                 {subscribed ? (
                   <p
                     role="status"
-                    className="mt-2 text-[13px] font-medium text-emerald-700"
+                    className="mt-2 text-[13px] font-medium text-emerald"
                   >
                     Subscribed!
                   </p>
                 ) : null}
 
                 {candidates.length > 0 ? (
-                  <ul className="mt-2.5 divide-y divide-zinc-200 border-t border-zinc-200">
+                  <ul className="mt-2.5 divide-y divide-border border-t border-border">
                     {candidates.map((candidate) => (
                       <li key={candidate.url}>
                         <button
                           type="button"
                           aria-label={`Subscribe to ${candidate.title || candidate.url}`}
                           onClick={() => void handleSubscribe(candidate)}
-                          className="flex w-full items-center justify-between gap-3 py-2 text-left text-sm text-zinc-800 transition-colors duration-150 hover:text-blue-700"
+                          className="flex w-full items-center justify-between gap-3 py-2 text-left text-sm text-prose transition-colors duration-150 hover:text-cobalt"
                         >
                           <span className="min-w-0 truncate font-medium">
                             Subscribe to {candidate.title || candidate.url}
                           </span>
-                          <span className="shrink-0 text-[13px] text-zinc-500">
+                          <span className="shrink-0 text-[13px] text-muted">
                             {candidate.url}
                           </span>
                         </button>
@@ -852,7 +852,7 @@ export function FeedManagerModal({
             ) : null}
 
             {/* Search & directory status bar */}
-            <div className="flex shrink-0 items-center gap-3 border-b border-zinc-200 px-5 py-2.5">
+            <div className="flex shrink-0 items-center gap-3 border-b border-border px-5 py-2.5">
               <div className="relative min-w-0 flex-1">
                 <svg
                   aria-hidden="true"
@@ -860,7 +860,7 @@ export function FeedManagerModal({
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="1.6"
-                  className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400"
+                  className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle"
                 >
                   <circle cx="9" cy="9" r="5.75" />
                   <path d="M13.5 13.5L17 17" strokeLinecap="round" />
@@ -871,16 +871,16 @@ export function FeedManagerModal({
                   placeholder="Filter by name, domain, or category..."
                   value={filterText}
                   onChange={(event) => setFilterText(event.target.value)}
-                  className="w-full rounded-md border border-zinc-200 bg-zinc-50/70 py-1.5 pl-8 pr-3 text-sm text-zinc-900 placeholder:text-zinc-500 transition-colors duration-150 focus:border-blue-700 focus:bg-white focus:outline-none"
+                  className="w-full rounded-md border border-border bg-surface/70 py-1.5 pl-8 pr-3 text-sm text-ink placeholder:text-subtle transition-colors duration-150 focus:border-cobalt focus:bg-canvas focus:outline-none"
                 />
               </div>
 
               {draggingFeedId !== null ? (
-                <span className="hidden shrink-0 text-[13px] font-medium text-blue-700 md:inline">
+                <span className="hidden shrink-0 text-[13px] font-medium text-cobalt md:inline">
                   Drop onto a category on the left
                 </span>
               ) : (
-                <div className="flex shrink-0 items-center gap-3 text-[13px] text-zinc-500">
+                <div className="flex shrink-0 items-center gap-3 text-[13px] text-muted">
                   {showMultipleGroups && !isSearching ? (
                     <button
                       type="button"
@@ -891,7 +891,7 @@ export function FeedManagerModal({
                             : new Set(visibleGroups.map((group) => group.key)),
                         )
                       }
-                      className="hidden text-[13px] font-medium text-zinc-500 transition-colors duration-150 hover:text-zinc-900 sm:inline"
+                      className="hidden text-[13px] font-medium text-muted transition-colors duration-150 hover:text-ink sm:inline"
                     >
                       {allCollapsed ? 'Expand all' : 'Collapse all'}
                     </button>
@@ -909,17 +909,17 @@ export function FeedManagerModal({
             <div ref={listRef} className="flex-1 overflow-y-auto">
               {feeds.length === 0 ? (
                 <div className="px-5 py-12 text-center">
-                  <p className="text-sm font-medium text-zinc-900">No feeds yet</p>
-                  <p className="mt-1 text-[13px] text-zinc-500">
+                  <p className="text-sm font-medium text-ink">No feeds yet</p>
+                  <p className="mt-1 text-[13px] text-muted">
                     Add a feed URL above or import an OPML file to start reading.
                   </p>
                 </div>
               ) : visibleGroups.length === 0 ? (
                 <div className="px-5 py-12 text-center">
-                  <p className="text-sm font-medium text-zinc-900">
+                  <p className="text-sm font-medium text-ink">
                     No matching feeds
                   </p>
-                  <p className="mt-1 text-[13px] text-zinc-500">
+                  <p className="mt-1 text-[13px] text-muted">
                     Try a different filter or choose another category.
                   </p>
                 </div>
@@ -937,30 +937,30 @@ export function FeedManagerModal({
                         data-testid={`feed-category-group-${group.key}`}
                         data-category-name={group.name}
                       >
-                        <div className="sticky top-0 z-10 border-b border-zinc-200 bg-white/95 px-5 py-2 backdrop-blur-sm">
+                        <div className="sticky top-0 z-10 border-b border-border bg-canvas/95 px-5 py-2 backdrop-blur-sm">
                           <button
                             type="button"
                             aria-expanded={!collapsed}
                             onClick={() => toggleGroupCollapsed(group.key)}
-                            className="flex w-full items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                            className="flex w-full items-center gap-2 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
                           >
                             <span
                               aria-hidden="true"
-                              className="w-3 text-[13px] text-zinc-400"
+                              className="w-3 text-[13px] text-subtle"
                             >
                               {collapsed ? '▸' : '▾'}
                             </span>
-                            <h3 className="text-sm font-semibold tracking-tight text-zinc-900">
+                            <h3 className="text-sm font-semibold tracking-tight text-ink">
                               {group.name}
                             </h3>
-                            <span className="text-[13px] tabular-nums text-zinc-500">
+                            <span className="text-[13px] tabular-nums text-muted">
                               {group.feeds.length}
                             </span>
                           </button>
                         </div>
 
                         {collapsed ? null : (
-                          <ul className="divide-y divide-zinc-100">
+                          <ul className="divide-y divide-border-subtle">
                             {group.feeds.map((feed) => {
                               const editing =
                                 editingFeedId === feed.id && draft !== null
@@ -985,17 +985,17 @@ export function FeedManagerModal({
                                       onSubmit={(event) =>
                                         void handleSaveEdit(feed, event)
                                       }
-                                      className="border-l-2 border-l-blue-700 bg-zinc-50 px-5 py-4"
+                                      className="border-l-2 border-l-cobalt bg-surface px-5 py-4"
                                     >
                                       {feed.error_count > 0 ? (
-                                        <p className="mb-3 text-[13px] text-red-700">
+                                        <p className="mb-3 text-[13px] text-crimson">
                                           Last fetch error:{' '}
                                           {feed.last_error || 'Unable to fetch feed'}
                                         </p>
                                       ) : null}
 
                                       <div className="grid gap-3 sm:grid-cols-2">
-                                        <label className="block text-[13px] font-medium text-zinc-700">
+                                        <label className="block text-[13px] font-medium text-prose">
                                           Feed name
                                           <input
                                             type="text"
@@ -1008,11 +1008,11 @@ export function FeedManagerModal({
                                                   : prev,
                                               )
                                             }
-                                            className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-normal text-zinc-900 focus:border-blue-700 focus:outline-none"
+                                            className="mt-1 w-full rounded-md border border-border bg-canvas px-3 py-1.5 text-sm font-normal text-ink focus:border-cobalt focus:outline-none"
                                           />
                                         </label>
 
-                                        <label className="block text-[13px] font-medium text-zinc-700">
+                                        <label className="block text-[13px] font-medium text-prose">
                                           Category
                                           <select
                                             aria-label="Category"
@@ -1027,7 +1027,7 @@ export function FeedManagerModal({
                                                   : prev,
                                               )
                                             }
-                                            className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-normal text-zinc-900 focus:border-blue-700 focus:outline-none"
+                                            className="mt-1 w-full rounded-md border border-border bg-canvas px-3 py-1.5 text-sm font-normal text-ink focus:border-cobalt focus:outline-none"
                                           >
                                             <option value="">Uncategorized</option>
                                             {draft.categoryValue ===
@@ -1053,7 +1053,7 @@ export function FeedManagerModal({
                                       </div>
 
                                       {draft.categoryValue === NEW_CATEGORY_OPTION ? (
-                                        <label className="mt-3 block text-[13px] font-medium text-zinc-700">
+                                        <label className="mt-3 block text-[13px] font-medium text-prose">
                                           New category name
                                           <input
                                             type="text"
@@ -1071,12 +1071,12 @@ export function FeedManagerModal({
                                                   : prev,
                                               )
                                             }
-                                            className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-normal text-zinc-900 focus:border-blue-700 focus:outline-none"
+                                            className="mt-1 w-full rounded-md border border-border bg-canvas px-3 py-1.5 text-sm font-normal text-ink focus:border-cobalt focus:outline-none"
                                           />
                                         </label>
                                       ) : null}
 
-                                      <label className="mt-3 block text-[13px] font-medium text-zinc-700">
+                                      <label className="mt-3 block text-[13px] font-medium text-prose">
                                         Feed URL
                                         <input
                                           type="url"
@@ -1089,7 +1089,7 @@ export function FeedManagerModal({
                                                 : prev,
                                             )
                                           }
-                                          className="mt-1 w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-normal text-zinc-900 focus:border-blue-700 focus:outline-none"
+                                          className="mt-1 w-full rounded-md border border-border bg-canvas px-3 py-1.5 text-sm font-normal text-ink focus:border-cobalt focus:outline-none"
                                         />
                                       </label>
 
@@ -1098,7 +1098,7 @@ export function FeedManagerModal({
                                           <button
                                             type="submit"
                                             disabled={saving}
-                                            className="rounded-md bg-blue-700 px-3.5 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-60"
+                                            className="rounded-md bg-cobalt-fill px-3.5 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-cobalt-fill-hover disabled:cursor-not-allowed disabled:opacity-60"
                                           >
                                             {saving ? 'Saving...' : 'Save'}
                                           </button>
@@ -1127,7 +1127,7 @@ export function FeedManagerModal({
                                                 aria-label={`Confirm unsubscribe ${feed.title}`}
                                                 onClick={() => void handleDelete(feed)}
                                                 disabled={deletingFeedId === feed.id}
-                                                className="rounded-md bg-red-600 px-2.5 py-1 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+                                                className="rounded-md bg-crimson-fill px-2.5 py-1 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-60"
                                               >
                                                 {deletingFeedId === feed.id ? 'Removing...' : 'Confirm'}
                                               </button>
@@ -1151,7 +1151,7 @@ export function FeedManagerModal({
                                               onClick={() =>
                                                 setConfirmingDelete(feed.id)
                                               }
-                                              className="rounded px-2 py-1 text-[13px] font-medium text-red-700 transition-colors duration-150 hover:bg-red-50"
+                                              className="rounded px-2 py-1 text-[13px] font-medium text-crimson transition-colors duration-150 hover:bg-crimson-soft"
                                             >
                                               Unsubscribe
                                             </button>
@@ -1160,23 +1160,23 @@ export function FeedManagerModal({
                                       </div>
                                     </form>
                                   ) : (
-                                    <div className="group relative flex min-h-[42px] items-center gap-3 px-5 py-2 transition-colors duration-150 hover:bg-zinc-50">
+                                    <div className="group relative flex min-h-[42px] items-center gap-3 px-5 py-2 transition-colors duration-150 hover:bg-surface-hover">
                                       <button
                                         type="button"
                                         onClick={() => startEditing(feed)}
-                                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
+                                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
                                       >
                                         {feed.error_count > 0 ? (
                                           <span
                                             role="img"
                                             title={feed.last_error || 'Feed error'}
                                             aria-label={`Error: ${feed.last_error || 'feed error'}`}
-                                            className="h-2 w-2 shrink-0 rounded-full bg-red-600"
+                                            className="h-2 w-2 shrink-0 rounded-full bg-crimson"
                                           />
                                         ) : feed.paused ? (
                                           <span
                                             aria-hidden="true"
-                                            className="h-2 w-2 shrink-0 rounded-full border border-zinc-400"
+                                            className="h-2 w-2 shrink-0 rounded-full border border-subtle"
                                           />
                                         ) : null}
 
@@ -1185,26 +1185,26 @@ export function FeedManagerModal({
                                             <span
                                               className={`truncate text-sm font-medium ${
                                                 feed.paused
-                                                  ? 'text-zinc-500'
-                                                  : 'text-zinc-900'
+                                                  ? 'text-muted'
+                                                  : 'text-ink'
                                               }`}
                                             >
                                               {feed.title}
                                             </span>
                                             {host ? (
-                                              <span className="hidden shrink-0 truncate text-[13px] text-zinc-500 sm:inline">
+                                              <span className="hidden shrink-0 truncate text-[13px] text-muted sm:inline">
                                                 {host}
                                               </span>
                                             ) : null}
                                             {feed.paused ? (
-                                              <span className="shrink-0 text-[13px] italic text-zinc-500">
+                                              <span className="shrink-0 text-[13px] italic text-muted">
                                                 Paused
                                               </span>
                                             ) : null}
                                           </span>
                                           {activeView === 'issues' &&
                                           feed.last_error ? (
-                                            <span className="mt-0.5 block truncate text-[13px] text-red-700">
+                                            <span className="mt-0.5 block truncate text-[13px] text-crimson">
                                               {feed.last_error}
                                             </span>
                                           ) : null}
@@ -1212,7 +1212,7 @@ export function FeedManagerModal({
                                       </button>
 
                                       {feed.unread_count > 0 && !confirming ? (
-                                        <span className="shrink-0 text-[13px] tabular-nums text-zinc-500 transition-opacity duration-150 md:group-hover:opacity-0 md:group-focus-within:opacity-0">
+                                        <span className="shrink-0 text-[13px] tabular-nums text-muted transition-opacity duration-150 md:group-hover:opacity-0 md:group-focus-within:opacity-0">
                                           {feed.unread_count}
                                         </span>
                                       ) : null}
@@ -1221,7 +1221,7 @@ export function FeedManagerModal({
                                         className={`flex shrink-0 items-center gap-0.5 transition-opacity duration-150 ${
                                           confirming
                                             ? 'opacity-100'
-                                            : 'opacity-100 md:pointer-events-none md:absolute md:right-4 md:top-1/2 md:-translate-y-1/2 md:bg-zinc-50 md:pl-3 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100'
+                                            : 'opacity-100 md:pointer-events-none md:absolute md:right-4 md:top-1/2 md:-translate-y-1/2 md:bg-surface-hover md:pl-3 md:opacity-0 md:group-hover:pointer-events-auto md:group-hover:opacity-100 md:group-focus-within:pointer-events-auto md:group-focus-within:opacity-100'
                                         }`}
                                       >
                                         <button
@@ -1247,7 +1247,7 @@ export function FeedManagerModal({
                                               aria-label={`Confirm unsubscribe ${feed.title}`}
                                               onClick={() => void handleDelete(feed)}
                                               disabled={deletingFeedId === feed.id}
-                                              className="rounded-md bg-red-600 px-2.5 py-1 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+                                              className="rounded-md bg-crimson-fill px-2.5 py-1 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-crimson-fill-hover disabled:cursor-not-allowed disabled:opacity-60"
                                             >
                                               {deletingFeedId === feed.id ? 'Removing...' : 'Confirm'}
                                             </button>
@@ -1271,7 +1271,7 @@ export function FeedManagerModal({
                                             onClick={() =>
                                               setConfirmingDelete(feed.id)
                                             }
-                                            className="hidden rounded px-2 py-1 text-[13px] font-medium text-zinc-500 transition-colors duration-150 hover:bg-red-50 hover:text-red-700 md:inline-flex"
+                                            className="hidden rounded px-2 py-1 text-[13px] font-medium text-muted transition-colors duration-150 hover:bg-crimson-soft hover:text-crimson md:inline-flex"
                                           >
                                             Unsubscribe
                                           </button>

@@ -8,7 +8,7 @@ export interface PasskeyPromptModalProps {
 }
 
 const inputClass = 'mt-1.5 min-h-[44px] w-full rounded-lg border border-border bg-canvas px-3 text-sm text-ink focus:border-cobalt focus:outline-none focus:ring-1 focus:ring-cobalt sm:min-h-[38px]'
-const primaryClass = 'mt-5 min-h-[44px] w-full rounded-lg bg-cobalt px-3 text-sm font-medium text-white transition-colors duration-150 hover:bg-cobalt-hover disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[38px]'
+const primaryClass = 'mt-5 min-h-[44px] w-full rounded-lg bg-cobalt-fill px-3 text-sm font-medium text-white transition-colors duration-150 hover:bg-cobalt-fill-hover disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[38px]'
 const quietClass = 'mt-2 min-h-[44px] w-full rounded-lg px-3 text-sm font-medium text-muted transition-colors duration-150 hover:text-ink disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[38px]'
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -89,7 +89,7 @@ export function PasskeyPromptModal({ open, onRegisterPasskey, onDismiss }: Passk
   }
 
   return (
-    <div data-testid="passkey-prompt-backdrop" className="fixed inset-0 z-50 flex items-center justify-center bg-ink/35 p-4 backdrop-blur-[2px]"
+    <div data-testid="passkey-prompt-backdrop" className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-[2px]"
       onClick={(event) => { if (event.target === event.currentTarget && !pending) onDismiss() }}>
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Set up a passkey"
         aria-describedby="passkey-prompt-description" tabIndex={-1}

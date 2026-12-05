@@ -144,7 +144,7 @@ export function Sidebar({
         <button
           type="button"
           aria-label="Close sidebar"
-          className="fixed inset-0 z-30 bg-ink/30 backdrop-blur-[1px] md:hidden"
+          className="fixed inset-0 z-30 bg-scrim backdrop-blur-[1px] md:hidden"
           onClick={onCloseMobile}
         />
       ) : null}
@@ -276,7 +276,7 @@ export function Sidebar({
                         }}
                         className={`${feedbackBase} ${
                           topic.feedback_value === -1
-                            ? 'bg-red-50 text-crimson'
+                            ? 'bg-crimson-soft text-crimson'
                             : feedbackIdle
                         }`}
                       >

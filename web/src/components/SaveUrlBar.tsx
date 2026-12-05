@@ -10,7 +10,7 @@ const INVALID_URL_MESSAGE = 'Enter a full URL starting with http:// or https://.
 const GENERIC_ERROR_MESSAGE = 'Could not save that URL. Try again.'
 const fieldClass = 'min-h-[44px] min-w-0 rounded-lg border border-border bg-canvas px-3 text-sm text-ink placeholder:text-subtle focus:border-cobalt focus:outline-none sm:min-h-[34px]'
 const secondaryButtonClass = 'inline-flex min-h-[44px] shrink-0 items-center rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[34px]'
-const primaryButtonClass = 'inline-flex min-h-[44px] shrink-0 items-center rounded-lg bg-cobalt px-3.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-cobalt-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[34px]'
+const primaryButtonClass = 'inline-flex min-h-[44px] shrink-0 items-center rounded-lg bg-cobalt-fill px-3.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-cobalt-fill-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[34px]'
 
 function validUrl(raw: string): string | null {
   const trimmed = raw.trim()

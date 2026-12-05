@@ -511,6 +511,66 @@ function installMatchMedia(isMobile: boolean, isShortLandscape = false): void {
   )
 }
 
+function installThemeMatchMedia(initialPrefersDark: boolean): {
+  setSystemPrefersDark: (prefersDark: boolean) => void
+} {
+  let prefersDark = initialPrefersDark
+  const listeners = new Set<(event: MediaQueryListEvent) => void>()
+  vi.stubGlobal(
+    'matchMedia',
+    (query: string) => ({
+      get matches() {
+        return query === '(prefers-color-scheme: dark)' ? prefersDark : false
+      },
+      media: query,
+      onchange: null,
+      addEventListener: (
+        type: string,
+        listener: (event: MediaQueryListEvent) => void,
+      ) => {
+        if (type === 'change') listeners.add(listener)
+      },
+      removeEventListener: (
+        type: string,
+        listener: (event: MediaQueryListEvent) => void,
+      ) => {
+        if (type === 'change') listeners.delete(listener)
+      },
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  )
+  return {
+    setSystemPrefersDark(next: boolean) {
+      prefersDark = next
+      for (const listener of Array.from(listeners)) {
+        listener({
+          matches: next,
+          media: '(prefers-color-scheme: dark)',
+        } as MediaQueryListEvent)
+      }
+    },
+  }
+}
+
+function themeColorContent(): string | null {
+  return (
+    document
+      .querySelector<HTMLMetaElement>('meta[name="theme-color"]:not([media])')
+      ?.getAttribute('content') ?? null
+  )
+}
+
+function expectResolvedTheme(resolved: 'light' | 'dark'): void {
+  const root = document.documentElement
+  expect(root.dataset.theme).toBe(resolved)
+  expect(root.classList.contains('dark')).toBe(resolved === 'dark')
+  expect(themeColorContent()).toBe(
+    resolved === 'dark' ? '#111419' : '#fcfdfd',
+  )
+}
+
 function setScrollY(value: number): void {
   Object.defineProperty(window, 'scrollY', {
     configurable: true,
@@ -949,6 +1009,44 @@ describe('App', () => {
 
     const calls = streamCalls(fetchMock)
     expect(calls).toHaveLength(0)
+  })
+
+  it('TestSystemThemeAppliesOnLoginScreenAndTracksLiveOsChanges', async () => {
+    const media = installThemeMatchMedia(true)
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({ auth_enabled: true, authenticated: false }),
+      }),
+    )
+
+    render(<App />)
+
+    expect(await screen.findByLabelText('Password')).toBeInTheDocument()
+    expectResolvedTheme('dark')
+    expect(document.documentElement.dataset.themePreference).toBe('system')
+
+    act(() => media.setSystemPrefersDark(false))
+    expectResolvedTheme('light')
+  })
+
+  it('TestSystemThemeAppliesOnSetupScreenBeforeSignIn', async () => {
+    installThemeMatchMedia(true)
+    installFetch(
+      readerRoutes({
+        'GET /api/auth/status': () =>
+          jsonResponse({
+            auth_enabled: true,
+            authenticated: false,
+            setup_required: true,
+          }),
+      }),
+    )
+
+    render(<App />)
+
+    expect(await screen.findByText('Create your account')).toBeInTheDocument()
+    expectResolvedTheme('dark')
   })
 
   it('TestArrowLeftCollapsePreservesScrollAnchorOnSubArticle', async () => {
@@ -1919,6 +2017,42 @@ describe('App', () => {
     expect(screen.getByText('Sources (2)')).toBeInTheDocument()
     expect(screen.getByText('Member Alpha Title')).toBeInTheDocument()
     expect(screen.getByText('Member Beta Title')).toBeInTheDocument()
+  })
+
+  it('TestSettingsThemeOverridesAndReturnsToLiveSystemPreference', async () => {
+    const media = installThemeMatchMedia(true)
+    await renderLoadedApp()
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByRole('button', {
+        name: 'Settings',
+      }),
+    )
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Reading & UX settings',
+    })
+    const themeGroup = within(dialog).getByRole('group', { name: 'Theme' })
+
+    fireEvent.click(within(themeGroup).getByRole('button', { name: 'Dark' }))
+    expectResolvedTheme('dark')
+    expect(document.documentElement.dataset.themePreference).toBe('dark')
+    expect(
+      JSON.parse(window.localStorage.getItem('edition.uxSettings.v1') ?? '{}'),
+    ).toMatchObject({ theme: 'dark' })
+
+    fireEvent.click(within(themeGroup).getByRole('button', { name: 'Light' }))
+    expectResolvedTheme('light')
+    expect(document.documentElement.dataset.themePreference).toBe('light')
+
+    fireEvent.click(
+      within(themeGroup).getByRole('button', { name: 'Match device' }),
+    )
+    expectResolvedTheme('dark')
+    expect(document.documentElement.dataset.themePreference).toBe('system')
+
+    act(() => media.setSystemPrefersDark(false))
+    expectResolvedTheme('light')
+    expect(document.documentElement.dataset.themePreference).toBe('system')
   })
 
   it('TestMobileCollapseSourcesNeverKeepsClusterSourcesExpanded', async () => {

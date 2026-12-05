@@ -62,7 +62,7 @@ export function SetupScreen({ onSetup }: SetupScreenProps) {
 
         {error ? <p role="alert" className="mt-3 text-[13px] text-crimson">{error}</p> : null}
         <button type="submit" disabled={pending}
-          className="mt-6 min-h-[44px] w-full rounded-lg bg-cobalt px-3 text-sm font-medium text-white transition-colors duration-150 hover:bg-cobalt-hover disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[38px]">
+          className="mt-6 min-h-[44px] w-full rounded-lg bg-cobalt-fill px-3 text-sm font-medium text-white transition-colors duration-150 hover:bg-cobalt-fill-hover disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[38px]">
           {pending ? 'Creating account...' : 'Create account'}
         </button>
       </form>
