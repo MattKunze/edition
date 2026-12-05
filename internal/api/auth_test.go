@@ -923,7 +923,7 @@ func TestAuthDBUserPasswordLoginAndSession(t *testing.T) {
 		}
 	})
 
-	t.Run("passkey count error returns 500", func(t *testing.T) {
+	t.Run("passkey count error degrades gracefully on status", func(t *testing.T) {
 		store.mu.Lock()
 		store.passkeyCountErr = errors.New("count passkeys failed")
 		store.mu.Unlock()
@@ -933,12 +933,13 @@ func TestAuthDBUserPasswordLoginAndSession(t *testing.T) {
 			store.mu.Unlock()
 		})
 
-		rr := httptest.NewRecorder()
-		auth.StatusHandler()(rr, httptest.NewRequest(http.MethodGet, "/api/auth/status", nil))
-		assertStatus(t, rr, http.StatusInternalServerError)
+		status := getAuthStatus(t, auth, httptest.NewRequest(http.MethodGet, "/api/auth/status", nil))
+		if !status.AuthEnabled || status.SetupRequired || status.Authenticated || !status.PasskeysEnabled || status.PasskeyCount != 0 {
+			t.Fatalf("degraded status = %+v, want enabled/not-setup/unauth/passkeys_enabled=true/passkey_count=0", status)
+		}
 	})
 
-	t.Run("logout still succeeds when passkey count fails", func(t *testing.T) {
+	t.Run("logout still succeeds and preserves passkeys_enabled when passkey count fails", func(t *testing.T) {
 		store.mu.Lock()
 		store.passkeyCountErr = errors.New("count passkeys failed")
 		store.mu.Unlock()
@@ -954,8 +955,8 @@ func TestAuthDBUserPasswordLoginAndSession(t *testing.T) {
 
 		var body api.AuthStatusResponse
 		decodeJSON(t, rr, &body)
-		if !body.AuthEnabled || body.Authenticated {
-			t.Fatalf("logout body = %+v, want auth_enabled true and authenticated false", body)
+		if !body.AuthEnabled || body.Authenticated || !body.PasskeysEnabled || body.PasskeyCount != 0 {
+			t.Fatalf("logout body = %+v, want auth_enabled true, authenticated false, passkeys_enabled true, passkey_count 0", body)
 		}
 		if cleared := sessionCookie(t, rr); cleared.MaxAge >= 0 {
 			t.Fatalf("cleared cookie MaxAge = %d, want < 0", cleared.MaxAge)

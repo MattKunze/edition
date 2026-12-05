@@ -409,11 +409,9 @@ func (a *AuthManager) LoggedOutStatus(r *http.Request) (AuthStatusResponse, erro
 		status.PasskeysEnabled = a.passkeys(r)
 	}
 	if mode.dbUserMode && a.authStore != nil {
-		count, err := a.authStore.PasskeyCount(r.Context())
-		if err != nil {
-			return AuthStatusResponse{}, err
+		if count, err := a.authStore.PasskeyCount(r.Context()); err == nil {
+			status.PasskeyCount = count
 		}
-		status.PasskeyCount = count
 	}
 	return status, nil
 }
@@ -440,6 +438,7 @@ func (a *AuthManager) status(r *http.Request) (AuthStatusResponse, error) {
 	status.AuthMethod = claims.AuthMethod
 	status.Username = claims.Username
 	if claims.UserID > 0 && a.authStore != nil {
+		status.PasskeyCount = 0
 		if user, err := a.authStore.GetUserByID(r.Context(), claims.UserID); err == nil && user != nil {
 			status.Username = user.Username
 			status.PasskeyCount = user.PasskeyCount
