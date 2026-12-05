@@ -1,96 +1,225 @@
 {{define "content"}}
-<section class="cover wrap" aria-labelledby="cover-title">
-  <div class="cover-copy">
-    <h1 id="cover-title"><span>Two sources.</span> <span>One story.</span></h1>
-    <p>Edition turns your RSS feeds into a personal front page. Read one briefing, then open the reporting behind it.</p>
-    <div class="actions">
-      <a class="button" href="setup/">Install Edition {{template "forward"}}</a>
-      <a class="text-link" href="llms.txt">Install with an agent</a>
+<section class="hero" aria-labelledby="hero-title">
+  <div class="wrap hero-inner">
+    <h1 id="hero-title">Read all your feeds without drowning in them.</h1>
+    <p class="hero-copy">Edition turns overlapping RSS feeds into a dated front page and cited story briefings, built for keyboard speed and offline reading.</p>
+    <div class="hero-actions">
+      <a class="button" href="setup/">Set up Edition {{template "forward"}}</a>
+      <a class="text-link" href="llms.txt">Or hand llms.txt to an agent</a>
     </div>
-    <p class="cover-note">An open-source feed reader you host yourself.</p>
+    <figure class="hero-stage">
+      <a class="screen-frame" href="media/edition-front-page.png" data-lightbox data-caption="Edition's dated Front Page summarizes recent stories across your subscriptions, followed by sourced briefs for each active topic." aria-label="Inspect full-size Front Page screenshot">
+        <img src="media/edition-front-page.png" width="1440" height="900" alt="Edition desktop Front Page showing Friday Evening Edition summary, inline citations, AI and Tech Business topic brief, and sidebar topic list" decoding="async" fetchpriority="high">
+      </a>
+      <figcaption>
+        <span>Edition's dated Front Page, generated from real public feeds with inline source links and per-topic briefs.</span>
+        <a href="media/edition-front-page.png" data-lightbox data-caption="Edition's dated Front Page summarizes recent stories across your subscriptions, followed by sourced briefs for each active topic.">Inspect full size {{template "expand"}}</a>
+      </figcaption>
+    </figure>
   </div>
-  <figure class="cover-art">
-    <div class="plate">
-      <div class="plate-legend"><span>Photography</span><span>Leica Q3</span></div>
-      <svg class="plate-lines" viewBox="0 0 540 415" preserveAspectRatio="xMidYMid slice" aria-hidden="true" fill="none">
-        <g stroke="currentColor" stroke-width=".9"><circle cx="292" cy="175" r="154"/><circle cx="292" cy="175" r="166"/><path d="M-15 166h131m348 0h100M292-3v25m0 317v41"/><path d="M30 65V53h12m457 0h12v12M30 350v12h12m457 0h12v-12"/></g>
-      </svg>
-      <img class="plate-camera" src="assets/leica-q3.webp" width="820" height="652" alt="A Leica Q3 camera, printed in two shades of blue">
-      <div class="clippings" aria-label="Sources for this story">
-        <p class="slip slip-first"><span>Source 1</span>L mount system camera rumors and news</p>
-        <p class="slip slip-second"><span>Source 2</span>Leica Rumors</p>
-      </div>
-    </div>
-    <figcaption>From the feeds: two reports on Leica’s firmware 5.0 release.</figcaption>
-  </figure>
 </section>
 
-<section class="tour" id="reader" aria-labelledby="tour-title">
+<section class="band band-surface" id="tour" aria-labelledby="tour-title">
   <div class="wrap">
-    <div class="tour-heading">
-      <h2 id="tour-title">From the briefing<br>to the byline.</h2>
-      <p>Start with a cited summary of the event. Open a report for the details, or follow a topic to see what else your feeds have to say.</p>
+    <div class="section-head">
+      <h2 id="tour-title">From daily overview to the original reporting.</h2>
+      <p>Start on your Front Page, skim cited multi-source briefings, expand any article inline in clean prose, or define your own topic streams in plain English.</p>
     </div>
-    <fieldset class="gallery">
-      <legend class="visually-hidden">Choose a view of the reader</legend>
-      <div class="view-switch">
-        <input class="visually-hidden" type="radio" id="view-story" name="view" aria-controls="shot-story" checked><label for="view-story">Story briefing</label>
-        <input class="visually-hidden" type="radio" id="view-source" name="view" aria-controls="shot-source"><label for="view-source">Open a source</label>
+
+    <fieldset class="gallery" data-gallery>
+      <legend class="visually-hidden">Explore views of Edition</legend>
+      <div class="view-switch" role="radiogroup" aria-label="Product views">
+        <input class="visually-hidden" type="radio" id="view-story" name="view" aria-controls="shot-story" checked><label for="view-story">Story briefings</label>
+        <input class="visually-hidden" type="radio" id="view-front" name="view" aria-controls="shot-front"><label for="view-front">Front Page</label>
+        <input class="visually-hidden" type="radio" id="view-source" name="view" aria-controls="shot-source"><label for="view-source">Inline reading</label>
         <input class="visually-hidden" type="radio" id="view-topics" name="view" aria-controls="shot-topics"><label for="view-topics">Custom topics</label>
+        <input class="visually-hidden" type="radio" id="view-saved" name="view" aria-controls="shot-saved"><label for="view-saved">Read It Later</label>
         <input class="visually-hidden" type="radio" id="view-feeds" name="view" aria-controls="shot-feeds"><label for="view-feeds">Feed library</label>
-        <input class="visually-hidden" type="radio" id="view-saved" name="view" aria-controls="shot-saved"><label for="view-saved">Read it later</label>
       </div>
+
       <figure class="shot" id="shot-story">
-        <a class="screen" href="media/edition-desktop.png" aria-label="Open the full-size story briefing screenshot"><img src="media/edition-desktop.png" alt="Leica firmware briefing with inline citations and the two source reports expanded below" width="1440" height="810" loading="lazy"></a>
-        <figcaption><p><strong>One event, two bylines.</strong> Edition groups the Leica reports together. The source list shows who published each account.</p><a href="media/edition-desktop.png">Full size {{template "external"}}</a></figcaption>
+        <a class="screen-frame" href="media/edition-desktop.png" data-lightbox data-caption="Five overlapping posts merged into one neutral briefing with inline citations, nested source briefs, and expandable Previous coverage." aria-label="Inspect full-size story briefing screenshot">
+          <img src="media/edition-desktop.png" width="1440" height="900" alt="Edition desktop reading stream showing a five-source story briefing with inline citations to TechCrunch, The Verge, Ars Technica, and Daring Fireball" loading="lazy" decoding="async">
+        </a>
+        <figcaption>
+          <p><strong>Multiple outlets, one neutral briefing.</strong> Overlapping posts about the same event collapse into a single summary with inline links, nested 3-line source briefs underneath, and an expandable Previous coverage panel that searches months or years back in your archive.</p>
+          <a href="media/edition-desktop.png" data-lightbox data-caption="Five overlapping posts merged into one neutral briefing with inline citations, nested source briefs, and expandable Previous coverage.">Full size {{template "expand"}}</a>
+        </figcaption>
       </figure>
+
+      <figure class="shot" id="shot-front">
+        <a class="screen-frame" href="media/edition-front-page.png" data-lightbox data-caption="Dated Front Page editions summarize recent coverage across your subscriptions with sourced per-topic briefs and past-edition browsing." aria-label="Inspect full-size Front Page screenshot">
+          <img src="media/edition-front-page.png" width="1440" height="900" alt="Edition dated Front Page with top-level summary, sourced topic briefs, unread counts, and offline sync status" loading="lazy" decoding="async">
+        </a>
+        <figcaption>
+          <p><strong>A dated edition of your own feeds.</strong> Periodic morning, afternoon, and evening editions summarize what happened across your subscriptions, followed by sourced briefs for each active topic and a selector to revisit earlier editions.</p>
+          <a href="media/edition-front-page.png" data-lightbox data-caption="Dated Front Page editions summarize recent coverage across your subscriptions with sourced per-topic briefs and past-edition browsing.">Full size {{template "expand"}}</a>
+        </figcaption>
+      </figure>
+
       <figure class="shot" id="shot-source">
-        <a class="screen" href="media/edition-reader-open.png" aria-label="Open the full-size inline reading screenshot"><img src="media/edition-reader-open.png" alt="One source opened directly under the briefing, with extracted article text and a link to the original" width="1440" height="810" loading="lazy"></a>
-        <figcaption><p><strong>Stay with the story.</strong> Expand a source to read it inline. Switch to the original feed text or visit the publisher when you want to.</p><a href="media/edition-reader-open.png">Full size {{template "external"}}</a></figcaption>
+        <a class="screen-frame" href="media/edition-reader-open.png" data-lightbox data-caption="Expand any source inline with clean full-text readability extraction, or toggle back to raw feed HTML or the original page." aria-label="Inspect full-size inline reading screenshot">
+          <img src="media/edition-reader-open.png" width="1440" height="900" alt="Source article expanded inline inside Edition's stream with clean extracted prose, author byline, and links to the original page and feed view" loading="lazy" decoding="async">
+        </a>
+        <figcaption>
+          <p><strong>Full text right in the stream.</strong> Short or excerpt-only RSS items are fetched and extracted into clean prose so expanding a source lets you read the whole piece inline, with one click back to raw feed text or the publisher.</p>
+          <a href="media/edition-reader-open.png" data-lightbox data-caption="Expand any source inline with clean full-text readability extraction, or toggle back to raw feed HTML or the original page.">Full size {{template "expand"}}</a>
+        </figcaption>
       </figure>
+
       <figure class="shot" id="shot-topics">
-        <a class="screen" href="media/edition-custom-topics.png" aria-label="Open the full-size custom topic screenshot"><img src="media/edition-custom-topics.png" alt="A custom topic named Split Keyboards &amp; Firmware with a prompt describing QMK, ZMK and ergonomic keyboards" width="1440" height="810" loading="lazy"></a>
-        <figcaption><p><strong>Follow an interest in your own words.</strong> Name a topic and describe what belongs. Edition checks the last 14 days and sorts new articles as they arrive.</p><a href="media/edition-custom-topics.png">Full size {{template "external"}}</a></figcaption>
+        <a class="screen-frame" href="media/edition-custom-topics.png" data-lightbox data-caption="Describe custom topic streams in plain English and preview matching posts with confidence scores before saving." aria-label="Inspect full-size custom topics screenshot">
+          <img src="media/edition-custom-topics.png" width="1440" height="900" alt="Manage topics dialog showing a custom Go and Developer Tooling prompt with eighteen live preview matches and confidence scores" loading="lazy" decoding="async">
+        </a>
+        <figcaption>
+          <p><strong>Topics discovered automatically, or defined in your own words.</strong> Create a custom topic with a name and a plain-English prompt, preview matching recent posts before saving, and edit any summarization or clustering prompt in Settings.</p>
+          <a href="media/edition-custom-topics.png" data-lightbox data-caption="Describe custom topic streams in plain English and preview matching posts with confidence scores before saving.">Full size {{template "expand"}}</a>
+        </figcaption>
       </figure>
-      <figure class="shot" id="shot-feeds">
-        <a class="screen" href="media/edition-manage-feeds.png" aria-label="Open the full-size feed library screenshot"><img src="media/edition-manage-feeds.png" alt="Manage feeds directory with categories, feed addresses, and an Issues view for failing subscriptions" width="1440" height="810" loading="lazy"></a>
-        <figcaption><p><strong>Keep your back issues.</strong> Add feeds or import OPML here, then organize subscriptions by category. Unsubscribe when you’ve had enough: Edition stops fetching new posts and keeps the ones you already have.</p><a href="media/edition-manage-feeds.png">Full size {{template "external"}}</a></figcaption>
-      </figure>
+
       <figure class="shot" id="shot-saved">
-        <a class="screen" href="media/edition-saved.png" aria-label="Open the full-size Saved queue screenshot"><img src="media/edition-saved.png" alt="Edition’s Saved queue shows a URL field, a note button, and three Go Blog articles, with Go Turns 17 at the top" width="1440" height="810" loading="lazy"></a>
-        <figcaption><p><strong>Keep the link, close the tab.</strong> Paste a public article URL into Saved, add a note if you like, and read it later without subscribing. Your latest save comes first.</p><a href="media/edition-saved.png">Full size {{template "external"}}</a></figcaption>
+        <a class="screen-frame" href="media/edition-saved.png" data-lightbox data-caption="Save any public article URL with an optional note, kept separate from your RSS firehose and Mark all as read." aria-label="Inspect full-size Read It Later screenshot">
+          <img src="media/edition-saved.png" width="1440" height="900" alt="Edition Saved Read It Later queue with URL capture field, note button, and three saved Go Blog articles including a personal note" loading="lazy" decoding="async">
+        </a>
+        <figcaption>
+          <p><strong>Built-in Read It Later, kept out of your firehose.</strong> Paste any public URL with an optional note, or send links from a browser bookmarklet, iOS Share Sheet Shortcut, or API token. Saved articles stay readable offline and untouched by Mark all as read.</p>
+          <a href="media/edition-saved.png" data-lightbox data-caption="Save any public article URL with an optional note, kept separate from your RSS firehose and Mark all as read.">Full size {{template "expand"}}</a>
+        </figcaption>
+      </figure>
+
+      <figure class="shot" id="shot-feeds">
+        <a class="screen-frame" href="media/edition-manage-feeds.png" data-lightbox data-caption="Organize subscriptions by category with drag and drop, inline URL editing, an Issues view for failing feeds, and OPML 2.0 import and export." aria-label="Inspect full-size Manage feeds screenshot">
+          <img src="media/edition-manage-feeds.png" width="1440" height="900" alt="Two-pane Manage feeds directory grouped by category with Issues and Paused filters, feed domains, and OPML import and export" loading="lazy" decoding="async">
+        </a>
+        <figcaption>
+          <p><strong>A feed library that stays manageable at 100+ subscriptions.</strong> Group feeds by category, drag to recategorize, edit feed URLs inline, triage broken feeds under Issues, import or export OPML 2.0, and unsubscribe while keeping your past posts and bookmarks.</p>
+          <a href="media/edition-manage-feeds.png" data-lightbox data-caption="Organize subscriptions by category with drag and drop, inline URL editing, an Issues view for failing feeds, and OPML 2.0 import and export.">Full size {{template "expand"}}</a>
+        </figcaption>
       </figure>
     </fieldset>
   </div>
 </section>
 
-<section class="reading wrap" aria-labelledby="reading-title">
-  <div class="reading-copy">
-    <h2 id="reading-title">Keep your place.<br>Choose your pace.</h2>
-    <dl class="reading-notes">
-      <dt>Catch up at a glance</dt>
-      <dd>Open the Front Page for an edition of your feeds. Follow a topic into the stories behind it, or go straight to All Unread.</dd>
-      <dt>Give a story more or less attention</dt>
-      <dd>Use <kbd>+</kbd> to boost what interests you and <kbd>−</kbd> to dim what doesn’t. Switch to chronological order to read the same stream by date.</dd>
-      <dt>Read with keys or a thumb</dt>
-      <dd>Page through stories with <kbd>j</kbd> and <kbd>k</kbd> on a keyboard. On a phone, swipe to triage and tap a source to read it.</dd>
-      <dt>Save the piece a friend sent</dt>
-      <dd>Settings → Capture has a browser bookmarklet and instructions for an Apple Shortcut. Links you send land in Saved beside your bookmarked feed articles.</dd>
-    </dl>
+<section class="band" aria-labelledby="pace-title">
+  <div class="wrap split-editorial">
+    <div class="editorial-column">
+      <h2 id="pace-title">Tune what rises. Keep the timeline honest.</h2>
+      <div class="point-list">
+        <div class="point">
+          <h3>Quiet recurring noise without hiding history</h3>
+          <p>Mark a post, story cluster, or whole topic More or Less. Stories you tune down fold to a quiet one-line muted strip without marking themselves read, so deal roundups or noisy beats stay out of your way.</p>
+        </div>
+        <div class="point">
+          <h3>Switch to chronological order in every stream</h3>
+          <p>All Unread, topic streams, and individual feeds open in ranked order by default and switch to pure chronological order in one click (or <kbd>r</kbd>), keeping muted items visible in chronological place.</p>
+        </div>
+        <div class="point">
+          <h3>Classic Google Reader keyboard speed</h3>
+          <p>Summaries open inline as one continuous river with no accordion jumps. Move through dozens of stories and expand source reporting without lifting your hands from the keyboard.</p>
+        </div>
+      </div>
+    </div>
+
+    <aside class="shortcut-panel" aria-label="Desktop keyboard shortcuts">
+      <h3>Keyboard navigation</h3>
+      <dl class="shortcut-list">
+        <div><dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>Smart-page tall briefings and move to next or previous story</dd></div>
+        <div><dt><kbd>n</kbd> <kbd>p</kbd></dt><dd>Jump straight story to story</dd></div>
+        <div><dt><kbd>→</kbd> <kbd>←</kbd></dt><dd>Expand a source inline or step back to the stream</dd></div>
+        <div><dt><kbd>+</kbd> <kbd>-</kbd></dt><dd>Tune More like this or fold to a muted line</dd></div>
+        <div><dt><kbd>r</kbd></dt><dd>Toggle Ranked and Chronological order</dd></div>
+        <div><dt><kbd>s</kbd> <kbd>m</kbd></dt><dd>Save to Read It Later or toggle read state</dd></div>
+        <div><dt><kbd>g</kbd> <kbd>h</kbd></dt><dd>Jump back to your Front Page</dd></div>
+        <div><dt><kbd>g</kbd> <kbd>t</kbd></dt><dd>Open the quick topic and feed switcher</dd></div>
+        <div><dt><kbd>/</kbd></dt><dd>Search full text across your archive</dd></div>
+      </dl>
+    </aside>
   </div>
-  <figure class="pocket">
-    <a href="media/edition-mobile.png" aria-label="Open the full-size mobile reader screenshot"><img src="media/edition-mobile.png" width="390" height="844" alt="The same two-source Leica briefing in Edition’s phone layout" loading="lazy"></a>
-    <figcaption>Same story, pocket edition. <a href="media/edition-mobile.png">Full size {{template "external"}}</a></figcaption>
-  </figure>
 </section>
 
-<section class="install" aria-labelledby="install-title">
-  <div class="wrap install-inner">
-    <h2 id="install-title">Read your<br>first edition.</h2>
-    <div>
-      <p>Bring a feed and a machine with Docker. Edition keeps your reading history in SQLite. Add a LunaRoute key if you want generated briefings and topics.</p>
-      <div class="actions"><a class="button" href="setup/">Read the setup guide {{template "forward"}}</a><a class="text-link" href="llms.txt">Instructions for agents</a></div>
+<section class="band band-surface" id="anywhere" aria-labelledby="mobile-title">
+  <div class="wrap split-mobile">
+    <div class="editorial-column">
+      <h2 id="mobile-title">Built for phones, tablets, and flights.</h2>
+      <div class="point-list">
+        <div class="point">
+          <h3>Offline-first background sync</h3>
+          <p>A dedicated Web Worker syncs your latest Front Page, streams, hydrated full-text articles, and Saved queue into IndexedDB. Open Edition on a plane, read and mark stories done offline, and let changes reconcile automatically when you reconnect.</p>
+        </div>
+        <div class="point">
+          <h3>Compact cards and configurable swipes</h3>
+          <p>Mobile cards put crisp five-line previews up front with right-aligned thumbnails, clear bottom action controls, optional auto-mark-read on scroll, and swipe gestures you can map to Mark read, Save, or Less like this.</p>
+        </div>
+        <div class="point">
+          <h3>Designed for iOS, iPadOS, and iPhone Duo</h3>
+          <p>Install Edition to your home screen as a calm standalone web app with four-edge safe-area support, bottom tab navigation, and zero push notifications.</p>
+        </div>
+      </div>
+    </div>
+
+    <figure class="phone-stage">
+      <a class="phone-frame" href="media/edition-mobile.png" data-lightbox data-caption="Edition's mobile Front Page PWA with bottom tab navigation and offline sync." aria-label="Inspect full-size mobile Front Page screenshot">
+        <img src="media/edition-mobile.png" width="390" height="844" alt="Edition mobile Front Page on a phone showing Friday Evening Edition briefing, inline links, and bottom navigation tabs" loading="lazy" decoding="async">
+      </a>
+      <figcaption>
+        <span>Same Front Page, pocket sized.</span>
+        <a href="media/edition-mobile.png" data-lightbox data-caption="Edition's mobile Front Page PWA with bottom tab navigation and offline sync.">Full size {{template "expand"}}</a>
+      </figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band" id="self-host" aria-labelledby="self-host-title">
+  <div class="wrap">
+    <div class="section-head">
+      <h2 id="self-host-title">One container. One SQLite file. Yours to run.</h2>
+      <p>Host Edition on a laptop, home server, or private Tailscale node with no separate database server and no third-party account.</p>
+    </div>
+
+    <div class="pillar-grid">
+      <div class="pillar">
+        <h3>Single Go binary and SQLite</h3>
+        <p>Everything runs in one static Go binary with an embedded React app, SQLite in WAL mode, FTS5 full-text search, and an in-process vector index. Back up decades of reading history by copying <code>edition.db</code>.</p>
+      </div>
+      <div class="pillar">
+        <h3>Passkeys, passwords, and device login</h3>
+        <p>First-run browser onboarding protects new instances by default. Sign in with WebAuthn passkeys (Face ID, Touch ID, 1Password, or security keys) over HTTPS or localhost, and authorize CLI tools with RFC 8628 device codes.</p>
+      </div>
+      <div class="pillar">
+        <h3>Bring years of archive history</h3>
+        <p>Import categories, feeds, articles, read state, and starred favorites straight from a FreshRSS SQLite database, or move subscriptions freely with standard OPML 2.0 import and export.</p>
+      </div>
+      <div class="pillar">
+        <h3>Works with or without AI</h3>
+        <p>Read RSS feeds, search full text, and save Read It Later links with zero API key. Add a LunaRoute key whenever you want Front Page editions, multi-source briefings, topic discovery, and Previous Coverage.</p>
+      </div>
     </div>
   </div>
 </section>
+
+<section class="install-band" aria-labelledby="install-title">
+  <div class="wrap install-inner">
+    <div class="install-copy">
+      <h2 id="install-title">Run Edition on your own machine.</h2>
+      <p>Requires Docker Compose and a feed URL. Keep it local on loopback or front it with Tailscale HTTPS for passkeys and mobile offline sync.</p>
+    </div>
+    <div class="install-actions">
+      <a class="button button-light" href="setup/">Read the setup guide {{template "forward"}}</a>
+      <a class="text-link text-link-light" href="llms.txt">Agent runbook (llms.txt)</a>
+    </div>
+  </div>
+</section>
+
+<dialog class="lightbox" data-lightbox-dialog aria-label="Full-size screenshot preview">
+  <div class="lightbox-bar">
+    <p class="lightbox-caption" data-lightbox-caption></p>
+    <div class="lightbox-controls">
+      <a class="lightbox-open" data-lightbox-raw href="media/edition-front-page.png" target="_blank" rel="noopener noreferrer">Open raw PNG {{template "external"}}</a>
+      <button type="button" class="lightbox-close" data-lightbox-close>Close</button>
+    </div>
+  </div>
+  <div class="lightbox-body">
+    <img data-lightbox-img src="media/edition-front-page.png" alt="Full-size preview of Edition">
+  </div>
+</dialog>
 {{end}}

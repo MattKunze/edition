@@ -3,37 +3,46 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#f8f9f6">
+  <meta name="theme-color" content="#fcfdfd">
   <meta name="description" content="{{.Description}}">
   <meta property="og:title" content="{{.Title}}">
   <meta property="og:description" content="{{.Description}}">
   <title>{{.Title}}</title>
   <link rel="icon" type="image/svg+xml" href="{{.Root}}assets/mark.svg">
   <link rel="preload" as="font" type="font/woff2" crossorigin href="{{.Root}}assets/fonts/newsreader-latin.woff2">
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="{{.Root}}assets/fonts/inter-latin.woff2">
   <link rel="stylesheet" href="{{.Root}}assets/edition.css">
   <link rel="alternate" type="text/plain" title="Agent installation instructions" href="{{.Root}}llms.txt">
+  <script defer src="{{.Root}}assets/edition.js"></script>
 </head>
 <body>
   <a class="skip" href="#main-content">Skip to content</a>
-  <header class="mast wrap">
-    <a class="wordmark" href="{{.Root}}" aria-label="Edition home">{{template "mark"}}Edition</a>
-    <nav aria-label="Main navigation">
-      <a href="{{.Root}}#reader"><span class="nav-detail">Reader&nbsp;</span>tour</a>
-      <a href="{{.Root}}setup/" {{if .Guide}}aria-current="page"{{end}}>Setup<span class="nav-detail">&nbsp;guide</span></a>
-      <a href="https://github.com/obra/edition">GitHub {{template "external"}}</a>
-    </nav>
-  </header>
-  <main id="main-content" tabindex="-1">{{template "content" .}}</main>
-  <footer class="colophon wrap">
-    <div class="colophon-line">
+  <header class="mast">
+    <div class="wrap mast-inner">
       <a class="wordmark" href="{{.Root}}" aria-label="Edition home">{{template "mark"}}Edition</a>
-      <nav aria-label="Footer navigation">
-        <a href="{{.Root}}setup/">Setup guide</a>
-        <a href="{{.Root}}llms.txt">llms.txt</a>
-        <a href="https://github.com/obra/edition/blob/main/LICENSE">MIT license</a>
+      <nav aria-label="Main navigation">
+        <a href="{{.Root}}#tour"><span class="nav-detail">Product&nbsp;</span>tour</a>
+        <a href="{{.Root}}#anywhere" class="nav-wide">Mobile &amp; offline</a>
+        <a href="{{.Root}}#self-host" class="nav-wide">Self-hosting</a>
+        <a href="{{.Root}}setup/" {{if .Guide}}aria-current="page"{{end}}>Setup<span class="nav-detail">&nbsp;guide</span></a>
+        <a href="https://github.com/obra/edition">GitHub {{template "external"}}</a>
       </nav>
     </div>
-    {{if not .Guide}}<p class="credit">Cover photograph: <a href="https://commons.wikimedia.org/wiki/File:Leica_Q3_with_Summilix.jpg">Leica Q3 by Burkhard Mücke</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Cropped and printed in blue.</p>{{end}}
+  </header>
+  <main id="main-content" tabindex="-1">{{template "content" .}}</main>
+  <footer class="colophon">
+    <div class="wrap colophon-inner">
+      <div class="colophon-line">
+        <a class="wordmark" href="{{.Root}}" aria-label="Edition home">{{template "mark"}}Edition</a>
+        <nav aria-label="Footer navigation">
+          <a href="{{.Root}}setup/">Setup guide</a>
+          <a href="{{.Root}}llms.txt">llms.txt</a>
+          <a href="https://github.com/obra/edition">GitHub</a>
+          <a href="https://github.com/obra/edition/blob/main/LICENSE">MIT license</a>
+        </nav>
+      </div>
+      <p class="credit">Open-source, self-hosted RSS reader in Go and SQLite. Self-hosted fonts and live public-feed capture notes in <a href="{{.Root}}assets/CREDITS.md">CREDITS.md</a>.</p>
+    </div>
   </footer>
 </body>
 </html>{{end}}
@@ -41,3 +50,4 @@
 {{define "mark"}}<svg class="mark" aria-hidden="true" viewBox="0 0 38 38" fill="none"><path d="M5 7.5 26 3l6 27.5-21 4.5z" stroke="currentColor" stroke-width="1.8"/><path d="M9 7h23v27H9z" fill="currentColor"/><path d="M14 14h13M14 18h8M14 24h13M14 27h13" stroke="var(--paper)" stroke-width="1.7"/></svg>{{end}}
 {{define "external"}}<svg class="icon" aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M5 15 15 5M6 5h9v9" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>{{end}}
 {{define "forward"}}<svg class="icon" aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M3 10h13m-5.5-5.5L16 10l-5.5 5.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>{{end}}
+{{define "expand"}}<svg class="icon" aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M12.5 3.5h4v4m0-4L11.5 8.5M7.5 16.5h-4v-4m0 4 5-5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>{{end}}
