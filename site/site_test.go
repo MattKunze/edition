@@ -39,7 +39,7 @@ func TestPublishedReadingAndInstallPaths(t *testing.T) {
 				t.Fatal(err)
 			}
 			bodyLower := strings.ToLower(string(rawBody))
-			for _, banned := range []string{"attention firewall", "techmeme", "twitter", "threads", "leica-q3.webp", "login is off by default", "\u2014"} {
+			for _, banned := range []string{"attention firewall", "techmeme", "twitter", "threads", "honest", "leica-q3.webp", "login is off by default", "\u2014"} {
 				if strings.Contains(bodyLower, banned) {
 					t.Errorf("%s contains disallowed term %q", page, banned)
 				}

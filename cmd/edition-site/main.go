@@ -37,7 +37,7 @@ func build(root, out string) error {
 	if err != nil {
 		return err
 	}
-	setup := page{Root: "../", Title: "Set up Edition | Edition", Description: "Install Edition and add your first feed."}
+	setup := page{Root: "../", Title: "Setup guide | Edition", Description: "Install Edition and add your first feed."}
 	md := goldmark.New(goldmark.WithParserOptions(parser.WithAutoHeadingID()))
 	doc := md.Parser().Parse(text.NewReader(guide))
 	err = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {

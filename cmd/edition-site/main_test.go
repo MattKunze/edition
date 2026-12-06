@@ -82,7 +82,7 @@ func TestBuildSite(t *testing.T) {
 	}
 	for path, parts := range map[string][]string{
 		"index.html":       {"Home page", `href="./llms.txt"`, "<title>Edition | Calm briefings from your RSS feeds</title>"},
-		"setup/index.html": {`href="../llms.txt"`, "<title>Set up Edition | Edition</title>", `<a href="#install">Install</a>`, `<a href="#install-1">Install</a>`, `<h2 id="install">Install</h2>`, `<h2 id="install-1">Install</h2>`, `&lt;feed&gt; &amp; more`},
+		"setup/index.html": {`href="../llms.txt"`, "<title>Setup guide | Edition</title>", `<a href="#install">Install</a>`, `<a href="#install-1">Install</a>`, `<h2 id="install">Install</h2>`, `<h2 id="install-1">Install</h2>`, `&lt;feed&gt; &amp; more`},
 	} {
 		html := read(t, filepath.Join(out, path))
 		for _, part := range parts {

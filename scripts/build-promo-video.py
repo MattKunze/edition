@@ -42,7 +42,8 @@ SCENES = [
         "kind": "intro",
         "narration": (
             "Modern RSS gets noisy fast. Meet Edition: a self-hosted feed "
-            "reader built as an attention firewall."
+            "reader that turns overlapping coverage into one dated front "
+            "page and cited briefings."
         ),
         "zoom_start": 1.00,
         "zoom_end": 1.03,
@@ -60,7 +61,7 @@ SCENES = [
         ),
         "narration": (
             "Instead of ten duplicate posts about the same announcement, "
-            "Edition groups coverage into one calm briefing with inline "
+            "Edition groups coverage into one briefing with inline "
             "citations, a lead preview, and the original sources nested right "
             "underneath."
         ),
@@ -304,7 +305,7 @@ def render_scene_html(scene: dict, media_dir: Path) -> str:
             <h1 class="serif" style="font-size:128px; font-weight:600; letter-spacing:-0.04em; line-height:1; color:#111318;">Edition</h1>
             <div style="width:64px; height:4px; border-radius:2px; background:#1d4ed8; margin:30px 0 28px;"></div>
             <p style="font-size:28px; font-weight:500; color:#252a33; letter-spacing:-0.01em;">
-              Go &nbsp;·&nbsp; PostgreSQL + pgvector &nbsp;·&nbsp; Single Docker Compose
+              Go &nbsp;·&nbsp; SQLite &nbsp;·&nbsp; Single Docker Compose
             </p>
             <p style="margin-top:28px; font-size:32px; font-weight:600; color:#1d4ed8; letter-spacing:-0.015em;">
               github.com/obra/edition

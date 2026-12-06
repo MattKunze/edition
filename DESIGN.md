@@ -41,7 +41,7 @@ components:
 
 ## Overview
 
-**The reader, right on the cover.** Open cleanly in Edition's own light gallery palette (`#fcfdfd` paper, `#f6f7f9` secondary surfaces, `#111318` ink, `#1d4ed8` cobalt) and place a full-width capture of the dated Front Page right above the fold. Every section shows real product captures generated from live public feeds, followed by plain-language explanations of how Edition works and how to install it.
+**The reader, right on the cover.** Open in Edition's own light gallery palette (`#fcfdfd` paper, `#f6f7f9` secondary surfaces, `#111318` ink, `#1d4ed8` cobalt) and place a full-width capture of the dated Front Page right above the fold. Every section shows real product captures generated from live public feeds, followed by plain-language explanations of how Edition works and how to install it.
 
 ## Colors
 
@@ -49,7 +49,7 @@ Use `--paper` (`#fcfdfd`) and `--surface` (`#f6f7f9`) for alternating editorial 
 
 ## Typography
 
-Self-host exactly two font families with zero remote font CDNs: `Newsreader` (variable) for the wordmark, `h1`, and section `h2` headings, and `Inter` (variable, `tabular-nums`) for all body copy, `h3` headings, controls, navigation, and captions. Use system monospace strictly for terminal blocks, code tokens, and `<kbd>` shortcuts. Maintain a strict 3-size body scale below the hero (`--text-heading`, `--text-body`, `--text-sm`), keeping prose under `62ch` wide.
+Self-host exactly two font families with no remote font CDNs: `Newsreader` (variable) for the wordmark, `h1`, and section `h2` headings, and `Inter` (variable, `tabular-nums`) for all body copy, `h3` headings, controls, navigation, and captions. Use system monospace strictly for terminal blocks, code tokens, and `<kbd>` shortcuts. Maintain a strict 3-size body scale below the hero (`--text-heading`, `--text-body`, `--text-sm`), keeping prose under `62ch` wide.
 
 ## Layout
 

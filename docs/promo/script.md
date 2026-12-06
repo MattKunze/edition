@@ -2,22 +2,23 @@
 
 - **Format:** 1920x1080 (16:9), 30 fps, H.264 + AAC stereo narration
 - **Runtime:** ~67 seconds (timed dynamically to neural narration length)
-- **Tone:** Calm, direct, editorial. Crisp typography on cool gallery light (`#F6F7F9` and `#FFFFFF`), zero stock hype, real product captures from live Edition feeds.
+- **Tone:** Calm, direct, editorial. Typography on cool gallery light (`#F6F7F9` and `#FFFFFF`), no stock hype, real product captures from live Edition feeds.
 - **Voiceover:** Neural studio male voice (`en-US-AndrewNeural`, natural measured pacing)
 - **Output file:** `docs/media/edition-promo.mp4`
 - **Build script:** `scripts/build-promo-video.py`
+- **Status:** Recorded before the dated Front Page, the SQLite storage switch, and the 2026-12 site overhaul; scenes and narration no longer match current Edition.
 
 ## Scene-by-Scene Storyboard
 
 ### Scene 1: Opening Title (0:00 to 0:06)
-- **Visual:** Clean archival-light canvas (`#F6F7F9`). Oversized `Newsreader` serif wordmark **"Edition"** reveals cleanly with a subtle cobalt rule underneath, followed by the subtitle: *"Your RSS feeds, read like a morning edition."*
+- **Visual:** Clean archival-light canvas (`#F6F7F9`). Oversized `Newsreader` serif wordmark **"Edition"** reveals with a subtle cobalt rule underneath, followed by the subtitle: *"Your RSS feeds, read like a morning edition."*
 - **Narration:**
-  > "Modern RSS gets noisy fast. Meet Edition: a self-hosted feed reader built as an attention firewall."
+  > "Modern RSS gets noisy fast. Meet Edition: a self-hosted feed reader that turns overlapping coverage into one dated front page and cited briefings."
 
 ### Scene 2: Story Clusters & Neutral Briefings (0:06 to 0:17)
 - **Visual:** Real desktop capture (`docs/media/edition-desktop.png`) showing the **Leica firmware 5.0** multi-source story cluster in the gallery-white hairline stream, gently gliding downward (`1.00x -> 1.05x` subtle drift) across the neutral overview, floated camera photo, and nested `Sources (2)` briefs. Subtle bottom caption: *"Multi-source story clusters with neutral briefings."*
 - **Narration:**
-  > "Instead of ten duplicate posts about the same announcement, Edition groups coverage into one calm briefing with inline citations, a lead preview, and the original sources nested right underneath."
+  > "Instead of ten duplicate posts about the same announcement, Edition groups coverage into one briefing with inline citations, a lead preview, and the original sources nested right underneath."
 
 ### Scene 3: Inline Readable Prose & Keyboard Flow (0:17 to 0:27)
 - **Visual:** Real desktop capture (`scene-reader-open.png`) showing the first source expanded flush inline with hydrated full-text readability (`Show feed text` active) and keycap hints (`j` `k` `→` `←` `+` `-`). Subtle bottom caption: *"Keyboard-first triage and instant full-text readability."*
@@ -30,11 +31,11 @@
   > "Edition discovers high-level topics automatically, and you can add your own streams with a name and a plain-English prompt. New custom topics scan your recent posts immediately and keep sorting everything that arrives."
 
 ### Scene 5: Category Feed Directory & Mobile Reader (0:37 to 0:46)
-- **Visual:** Clean architectural composition pairing the two-pane category-organized **Manage Feeds** directory (`docs/media/edition-manage-feeds.png`) on the left with a crisp framed mobile reading sheet (`docs/media/edition-mobile.png`) on the right. Subtle bottom caption: *"Category-organized feeds, OPML portability, and mobile reading."*
+- **Visual:** Clean architectural composition pairing the two-pane category-organized **Manage Feeds** directory (`docs/media/edition-manage-feeds.png`) on the left with a framed mobile reading sheet (`docs/media/edition-mobile.png`) on the right. Subtle bottom caption: *"Category-organized feeds, OPML portability, and mobile reading."*
 - **Narration:**
   > "Organize subscriptions by category, triage broken feeds in one click, import from FreshRSS or OPML, and read comfortably on desktop or mobile."
 
 ### Scene 6: Closing Card (0:46 to 0:52)
-- **Visual:** Clean `#FFFFFF` gallery closing frame. `Newsreader` **"Edition"** wordmark, single-line stack summary (*"Go · PostgreSQL + pgvector · Single Docker Compose"*), and **`github.com/obra/edition`**.
+- **Visual:** Clean `#FFFFFF` gallery closing frame. `Newsreader` **"Edition"** wordmark, single-line stack summary (*"Go · SQLite · Single Docker Compose"*), and **`github.com/obra/edition`**.
 - **Narration:**
   > "Single binary. Single Docker Compose. Open source. Run Edition on your own machine."

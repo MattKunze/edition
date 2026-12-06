@@ -8,17 +8,17 @@ Built as a single static Go binary with an embedded React and TypeScript web app
 
 ![Edition Front Page dated briefing](docs/media/edition-front-page.png)
 
-> **Earlier video preview:** [`docs/media/edition-promo.mp4`](docs/media/edition-promo.mp4) (script in [`docs/promo/script.md`](docs/promo/script.md)) was recorded before the dated Front Page, Previous Coverage, Read It Later, passkey auth, and mobile PWA redesign.
+> **Earlier video preview:** [`docs/media/edition-promo.mp4`](docs/media/edition-promo.mp4) (script in [`docs/promo/script.md`](docs/promo/script.md)) was recorded before the dated Front Page, Previous Coverage, Read It Later, passkey auth, and mobile PWA redesign, and its narration predates current positioning.
 
 ## What Edition does
 
 - **Dated Front Page editions:** Periodic morning, afternoon, and evening editions summarize what happened across your feeds, followed by sourced briefs for each active topic with inline links and a picker for past editions.
 - **Multi-source story briefings with Previous Coverage:** Overlapping posts covering the same event collapse into one story card with a concise neutral summary, inline source links, a floated lead image, nested 3-line source briefs underneath, and an expandable **Previous coverage** panel that searches your archive semantically for earlier reporting on the same topic, company, or product.
 - **Auto-discovered and custom prompt-driven topics:** Edition discovers recurring themes across your feeds automatically and lets you create custom topic streams with a **name** and a **clustering prompt**, including live **Preview matches** against recent posts before saving. All summarization and clustering prompts are editable in Settings.
-- **Ranked streams with honest chronology:** Mark posts, stories, or topics **More** (`+`) or **Less** (`-`). Downvoted stories collapse to a quiet one-line muted strip without being marked read, and every stream switches between Ranked and Chronological order anytime.
-- **Built-in Read It Later:** Paste any public article URL into **Saved** with an optional note, or capture links via the browser bookmarklet, iOS Share Sheet Shortcut, or API. Saved items stay isolated from your RSS firehose and **Mark all as read**, with **Unread** and **All** views and zero AI key required.
+- **Ranked streams with intact chronology:** Mark posts, stories, or topics **More** (`+`) or **Less** (`-`). Downvoted stories collapse to a quiet one-line muted strip without being marked read, and every stream switches between Ranked and Chronological order anytime.
+- **Built-in Read It Later:** Paste any public article URL into **Saved** with an optional note, or capture links via the browser bookmarklet, iOS Share Sheet Shortcut, or API. Saved items stay isolated from your RSS firehose and **Mark all as read**, with **Unread** and **All** views and no AI key required.
 - **Readability extraction:** Short or truncated RSS items and saved links are extracted into clean readable HTML so opening any source defaults to full-text prose (with one click back to raw feed HTML or the original publisher).
-- **Offline-first PWA and fast keyboard navigation:** Desktop gives you Google Reader keyboard speed (`j`/`k` smart paging, `n`/`p` story jumping, `→`/`←` inline source expansion, `g t` quick switcher, `/` search). A background Web Worker syncs your Front Page, streams, hydrated articles, and saved queue into IndexedDB for instant offline reading on phones, tablets, and iPhone Duo, with configurable swipe gestures and zero push notifications.
+- **Offline-first PWA and fast keyboard navigation:** Desktop gives you Google Reader keyboard speed (`j`/`k` smart paging, `n`/`p` story jumping, `→`/`←` inline source expansion, `g t` quick switcher, `/` search). A background Web Worker syncs your Front Page, streams, hydrated articles, and saved queue into IndexedDB for instant offline reading on phones, tablets, and iPhone Duo, with configurable swipe gestures and no push notifications.
 - **Category-organized feed management and FreshRSS migration:** Two-pane feed directory with drag-and-drop recategorization, inline name/URL/category editing, an **Issues** view for failing feeds, non-destructive unsubscribe, OPML 2.0 import and export, and full FreshRSS SQLite history import.
 - **Passkeys, password onboarding, and device login:** First-run browser onboarding protects your instance by default, offers WebAuthn passkeys over HTTPS or `localhost`, and supports RFC 8628 device-code login (`/device`) plus hashed Bearer tokens for CLI tools and Shortcuts.
 
@@ -74,13 +74,13 @@ flowchart LR
 ```
 
 - **Storage:** Pure-Go SQLite (`modernc.org/sqlite`, `CGO_ENABLED=0`) in WAL mode with a serialized single writer and concurrent readers. FTS5 full-text search covers article search, and an in-process int8-quantized vector index with exact float32 reranking covers embedding similarity and archive Previous Coverage. Everything lives in one file, `edition.db`, with no external database server. Back up by stopping Edition and copying that file.
-- **AI pipeline:** Uses LunaRoute (`https://gw.lunaroute.com/v1`) for embeddings (`/v1/embeddings`), fast calibrated yes/no decisions (`/v1/systemone`, e.g., `djev` or `pplx-decider-v1.3`), and structured JSON generation (`/v1/responses`, e.g., `deepseek-4.1-flash-background`). All models are runtime-configurable through environment variables, and AI stays cleanly paused when no key is set.
+- **AI pipeline:** Uses LunaRoute (`https://gw.lunaroute.com/v1`) for embeddings (`/v1/embeddings`), fast calibrated yes/no decisions (`/v1/systemone`, e.g., `djev` or `pplx-decider-v1.3`), and structured JSON generation (`/v1/responses`, e.g., `deepseek-4.1-flash-background`). All models are runtime-configurable through environment variables, and AI stays paused when no key is set.
 
 ## Quick start (Docker Compose)
 
 [Follow the setup tutorial](docs/setup.md) to start a local reader, check `/api/health`, create your account, and subscribe to your first feed. The stock Compose file listens on every host interface (`0.0.0.0`) with first-run account onboarding enabled by default; the tutorial binds it to `127.0.0.1` before first launch and keeps your database in the `edition_data` volume.
 
-An agent can follow [`llms.txt`](llms.txt) on your behalf. Feed reading and Read It Later work without a LunaRoute key. Add one whenever you want Front Page editions, generated story briefings, topic discovery, and Previous Coverage.
+An agent can follow [`llms.txt`](llms.txt) on your behalf. Feed reading and Read It Later work without a LunaRoute key. Add one for Front Page editions, generated story briefings, topic discovery, and Previous Coverage.
 
 ## Configuration
 
