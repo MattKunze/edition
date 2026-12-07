@@ -20,22 +20,6 @@ export function IconPlus({ className = 'h-3.5 w-3.5' }: IconProps): JSX.Element 
   )
 }
 
-export function IconVoices({ className = 'h-3.5 w-3.5' }: IconProps): JSX.Element {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={className}>
-      <path d="M2.5 3.5h11a1 1 0 0 1 1 1v6.25a1 1 0 0 1-1 1H6.75L3.5 14v-2.25h-1a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z" />
-    </svg>
-  )
-}
-
-export function IconBluesky({ className = 'h-3.5 w-3.5' }: IconProps): JSX.Element {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" fill="currentColor" className={className}>
-      <path d="M3.9 2.6c1.6 1.2 3.3 3.6 4.1 5 .8-1.4 2.5-3.8 4.1-5 1.1-.8 2.9-1.5 2.9.5 0 .4-.2 3.4-.4 3.9-.5 1.7-2.2 2.1-3.8 1.9 2.7.5 3.4 2 1.9 3.5-2.8 2.9-4.1-.7-4.4-1.6-.1-.2-.1-.3-.3-.3s-.2.1-.3.3c-.3.9-1.6 4.5-4.4 1.6-1.5-1.5-.8-3 1.9-3.5-1.6.2-3.3-.2-3.8-1.9-.2-.5-.4-3.5-.4-3.9 0-2 1.8-1.3 2.9-.5Z" />
-    </svg>
-  )
-}
-
 export function IconMinus({ className = 'h-3.5 w-3.5' }: IconProps): JSX.Element {
   return (
     <svg

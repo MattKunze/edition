@@ -3340,7 +3340,7 @@ describe('useReaderStore', () => {
 
     const { result } = await renderLoadedStore()
 
-    let mutePromise!: Promise<void>
+    let mutePromise!: Promise<boolean>
     act(() => {
       mutePromise = result.current.muteSocialAccount(501)
     })
@@ -3505,10 +3505,103 @@ describe('useReaderStore', () => {
 
     shouldRejectUnmute = false
     const streamCallsBefore = streamCalls(fetchMock).length
+    let unmute999Ok = false
     await act(async () => {
-      await result.current.unmuteSocialAccount(999)
+      unmute999Ok = await result.current.unmuteSocialAccount(999)
     })
+    expect(unmute999Ok).toBe(true)
     expect(streamCalls(fetchMock).length).toBeGreaterThan(streamCallsBefore)
     expect(postBodies(fetchMock, '/api/social/accounts/999/mute')).toEqual([{ muted: false }])
+  })
+
+  it('TestMuteSocialAccountReturnsResultAndCountsUniqueFollowedAuthor', async () => {
+    const multiPostVoices: StoryVoicesSummary = {
+      total_voices: 2,
+      followed_count: 1,
+      inline_voices: [
+        {
+          post_id: 1,
+          account_id: 501,
+          platform: 'bluesky',
+          remote_id: 'at://did:plc:501/app.bsky.feed.post/1',
+          post_url: 'https://bsky.app/profile/alice.bsky.social/post/1',
+          handle: 'alice.bsky.social',
+          is_followed: true,
+          match_kind: 'link',
+          like_count: 5,
+          repost_count: 1,
+          reply_count: 0,
+          quote_count: 0,
+          posted_at: '2026-12-07T01:00:00Z',
+        },
+        {
+          post_id: 2,
+          account_id: 501,
+          platform: 'bluesky',
+          remote_id: 'at://did:plc:501/app.bsky.feed.post/2',
+          post_url: 'https://bsky.app/profile/alice.bsky.social/post/2',
+          handle: 'alice.bsky.social',
+          is_followed: true,
+          match_kind: 'quote_link',
+          like_count: 2,
+          repost_count: 0,
+          reply_count: 0,
+          quote_count: 0,
+          posted_at: '2026-12-07T01:10:00Z',
+        },
+      ],
+      also_voices: [
+        {
+          account_id: 502,
+          platform: 'bluesky',
+          handle: 'bob.bsky.social',
+          post_url: 'https://bsky.app/profile/bob.bsky.social/post/502',
+          is_followed: false,
+        },
+      ],
+    }
+
+    let failMute = true
+    installFetch(
+      readerRoutes({
+        'GET /api/stream': () =>
+          jsonResponse({
+            items: [{ ...clone(clusterItem), voices: clone(multiPostVoices) }],
+            has_more: false,
+          }),
+        'POST /api/social/accounts/501/mute': ({ init }) => {
+          const body = JSON.parse(String(init?.body)) as { muted: boolean }
+          if (body.muted && failMute) return Promise.reject(new Error('offline'))
+          return jsonResponse({ account: { id: 501, muted: body.muted } })
+        },
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+
+    let muteFailedOk = true
+    await act(async () => {
+      muteFailedOk = await result.current.muteSocialAccount(501)
+    })
+    expect(muteFailedOk).toBe(false)
+    expect(findItem(result.current.items, 'cluster', 100).voices?.followed_count).toBe(1)
+
+    failMute = false
+    let muteSucceededOk = false
+    await act(async () => {
+      muteSucceededOk = await result.current.muteSocialAccount(501)
+    })
+    expect(muteSucceededOk).toBe(true)
+    expect(findItem(result.current.items, 'cluster', 100).voices?.total_voices).toBe(1)
+    expect(findItem(result.current.items, 'cluster', 100).voices?.followed_count).toBe(0)
+
+    let unmuteOk = false
+    await act(async () => {
+      unmuteOk = await result.current.unmuteSocialAccount(501)
+    })
+    expect(unmuteOk).toBe(true)
+    const restored = findItem(result.current.items, 'cluster', 100).voices!
+    expect(restored.total_voices).toBe(2)
+    expect(restored.followed_count).toBe(1)
   })
 })

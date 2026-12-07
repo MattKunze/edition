@@ -240,7 +240,9 @@ describe('StoryVoicesPanel', () => {
     expect(within(tray).getByText('quoted it')).toHaveClass('font-serif', 'italic')
     expect(within(tray).getAllByText(/Bluesky/)).toHaveLength(2)
     expect(within(tray).getByText(/Mastodon/)).toBeInTheDocument()
-    expect(within(tray).getAllByText('2h')[0]).toHaveClass('ml-auto', 'tabular-nums', 'text-subtle')
+    const firstTime = within(tray).getAllByText('2h')[0]
+    expect(firstTime).toHaveClass('tabular-nums', 'text-subtle')
+    expect(firstTime.parentElement).toHaveClass('ml-auto', 'flex', 'shrink-0')
     expect(within(tray).getByText(/Reposted by/)).toHaveTextContent('Reposted by @carol.bsky.social')
 
     const daInitials = within(tray).getByText('DA')
@@ -526,5 +528,145 @@ describe('StoryVoicesPanel', () => {
     })
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByText('Alice take')).not.toBeInTheDocument()
+  })
+
+  it('clears Undo banner and shows alert when onMuteAccount resolves false without throwing', async () => {
+    vi.useRealTimers()
+    const onMuteAccount = vi.fn().mockResolvedValue(false)
+
+    renderPanel({
+      voices: {
+        total_voices: 1,
+        followed_count: 1,
+        inline_voices: [makeVoice({ account_id: 101, display_name: 'Alice', text: 'Alice take' })],
+      },
+      onMuteAccount,
+    })
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Mute @alice.bsky.social' }))
+    })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not mute account.')
+    expect(screen.queryByText("Muted Alice. Their notes won't appear on stories.")).not.toBeInTheDocument()
+    expect(screen.getByText('Alice take')).toBeInTheDocument()
+  })
+
+  it('keeps inline Undo banner mounted and shows alert when onUnmuteAccount resolves false', async () => {
+    vi.useRealTimers()
+    const onMuteAccount = vi.fn().mockResolvedValue(true)
+    const onUnmuteAccount = vi.fn().mockResolvedValue(false)
+
+    renderPanel({
+      voices: {
+        total_voices: 1,
+        followed_count: 1,
+        inline_voices: [makeVoice({ account_id: 101, display_name: 'Alice', text: 'Alice take' })],
+      },
+      onMuteAccount,
+      onUnmuteAccount,
+    })
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Mute @alice.bsky.social' }))
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not unmute account.')
+    expect(screen.getByText("Muted Alice. Their notes won't appear on stories.")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeInTheDocument()
+  })
+
+  it('ignores stale onLoadAllVoices responses after storyId changes', async () => {
+    vi.useRealTimers()
+    let resolveStale!: (value: StoryVoicesSummary) => void
+    const onLoadAllVoices = vi.fn(
+      () =>
+        new Promise<StoryVoicesSummary>((resolve) => {
+          resolveStale = resolve
+        }),
+    )
+
+    const { rerender } = renderPanel({
+      storyId: 42,
+      voices: {
+        total_voices: 4,
+        followed_count: 1,
+        inline_voices: [makeVoice({ post_id: 1, display_name: 'Alice', text: 'Story 42 note' })],
+        also_voices: [makeRef({ account_id: 201, display_name: 'Bob' })],
+      },
+      onLoadAllVoices,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 4 notes' }))
+
+    rerender(
+      <StoryVoicesPanel
+        storyKind="cluster"
+        storyId={99}
+        voices={{
+          total_voices: 1,
+          followed_count: 1,
+          inline_voices: [makeVoice({ post_id: 99, display_name: 'Zoe', text: 'Story 99 note' })],
+        }}
+        onLoadAllVoices={onLoadAllVoices}
+      />,
+    )
+
+    await act(async () => {
+      resolveStale({
+        total_voices: 4,
+        followed_count: 1,
+        inline_voices: [makeVoice({ post_id: 77, display_name: 'Stale Author', text: 'Stale note from 42' })],
+      })
+    })
+
+    expect(screen.getByText('Story 99 note')).toBeInTheDocument()
+    expect(screen.queryByText('Stale note from 42')).not.toBeInTheDocument()
+  })
+
+  it('exposes sr-only follow labels, singular footer, 44px Retry target, wrapping corroboration, and emoji initials', async () => {
+    vi.useRealTimers()
+    const onLoadAllVoices = vi.fn().mockRejectedValueOnce(new Error('Offline'))
+
+    const { rerender } = renderPanel({
+      voices: {
+        total_voices: 1,
+        followed_count: 0,
+        inline_voices: [],
+        also_voices: [makeRef({ account_id: 301, display_name: '', handle: 'very-long-unbroken-handle.example.bsky.social' })],
+      },
+      onLoadAllVoices,
+    })
+
+    expect(screen.getByTestId('story-voices-toggle')).toHaveClass('focus-visible:-outline-offset-2')
+    const corroboration = screen.getByText(/Also passed along by/).closest('p')
+    expect(corroboration).toHaveClass('min-w-0', 'break-words')
+
+    const showOne = screen.getByRole('button', { name: 'Show all 1 note' })
+    fireEvent.click(showOne)
+    const retry = await screen.findByRole('button', { name: 'Retry' })
+    expect(retry).toHaveClass('min-h-[44px]', 'sm:min-h-[28px]')
+
+    rerender(
+      <StoryVoicesPanel
+        storyKind="cluster"
+        storyId={77}
+        voices={{
+          total_voices: 2,
+          followed_count: 1,
+          inline_voices: [
+            makeVoice({ post_id: 11, account_id: 111, display_name: '🦊 Fox', avatar_url: '', is_followed: true }),
+            makeVoice({ post_id: 12, account_id: 112, display_name: 'Nora', avatar_url: '', is_followed: false }),
+          ],
+        }}
+      />,
+    )
+
+    expect(screen.getByText('(you follow)')).toHaveClass('sr-only')
+    expect(screen.getByText('(wider network)')).toHaveClass('sr-only')
+    expect(screen.getByText('🦊F')).toBeInTheDocument()
   })
 })

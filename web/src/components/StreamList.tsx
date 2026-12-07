@@ -70,8 +70,8 @@ export interface StreamListProps {
   swipeLeftAction?: SwipeAction
   defaultVoicesCollapsed?: boolean
   onLoadAllVoices?: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
-  onMuteSocialAccount?: (accountId: number) => Promise<void> | void
-  onUnmuteSocialAccount?: (accountId: number) => Promise<void> | void
+  onMuteSocialAccount?: (accountId: number) => Promise<boolean | void> | boolean | void
+  onUnmuteSocialAccount?: (accountId: number) => Promise<boolean | void> | boolean | void
 }
 
 export function itemKey(item: StreamItem): string {

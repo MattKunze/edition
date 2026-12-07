@@ -9,8 +9,8 @@ export interface StoryVoicesPanelProps {
   voices: StoryVoicesSummary
   defaultCollapsed?: boolean
   onLoadAllVoices?: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
-  onMuteAccount?: (accountId: number) => Promise<void> | void
-  onUnmuteAccount?: (accountId: number) => Promise<void> | void
+  onMuteAccount?: (accountId: number) => Promise<boolean | void> | boolean | void
+  onUnmuteAccount?: (accountId: number) => Promise<boolean | void> | boolean | void
 }
 
 const PROVENANCE: Record<SocialVoice['match_kind'], string> = {
@@ -21,7 +21,10 @@ const PLATFORMS: Record<string, string> = { bluesky: 'Bluesky', mastodon: 'Masto
 function initialsFor(name: string): string {
   const parts = name.trim().replace(/^@/, '').split(/[\s._-]+/).filter(Boolean)
   if (parts.length === 0) return '?'
-  return parts.length === 1 ? parts[0].slice(0, 2).toUpperCase() : `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+  if (parts.length === 1) return Array.from(parts[0]).slice(0, 2).join('').toUpperCase()
+  const first = Array.from(parts[0])[0] ?? ''
+  const second = Array.from(parts[1])[0] ?? ''
+  return `${first}${second}`.toUpperCase()
 }
 
 function platformLabel(platform: string): string {
@@ -55,14 +58,17 @@ function VoiceRow({ voice, expanded, showDivider, onMute }: {
       <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] leading-snug">
         <VoiceAvatar avatarUrl={voice.avatar_url} name={displayName} />
         <span className={`min-w-0 break-words font-semibold ${voice.is_followed ? 'text-cobalt' : 'text-ink'}`}>{displayName}</span>
+        <span className="sr-only">{voice.is_followed ? '(you follow)' : '(wider network)'}</span>
         <SafeLink url={voice.profile_url} className="min-w-0 break-all text-[12px] text-subtle hover:underline">{`@${voice.handle}`}</SafeLink>
         <span className="font-serif italic text-[12px] text-muted">{PROVENANCE[voice.match_kind] ?? 'linked it'}</span>
         <span className="text-[11px] text-subtle">{`· ${platformLabel(voice.platform)}`}</span>
-        {age ? <time dateTime={voice.posted_at} className="ml-auto shrink-0 text-[11.5px] tabular-nums text-subtle">{age}</time> : null}
-        <button type="button" aria-label={`Mute @${voice.handle}`} onClick={() => onMute(voice.account_id, displayName)}
-          className={`${age ? '' : 'ml-auto '}inline-flex min-h-[44px] shrink-0 items-center rounded px-1.5 text-[11.5px] text-subtle transition-colors hover:bg-surface-hover hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[26px]`}>
-          Mute
-        </button>
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          {age ? <time dateTime={voice.posted_at} className="shrink-0 text-[11.5px] tabular-nums text-subtle">{age}</time> : null}
+          <button type="button" aria-label={`Mute @${voice.handle}`} onClick={() => onMute(voice.account_id, displayName)}
+            className="inline-flex min-h-[44px] shrink-0 items-center rounded px-1.5 text-[11.5px] text-subtle transition-colors hover:bg-surface-hover hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[26px]">
+            Mute
+          </button>
+        </span>
       </div>
       {voice.text?.trim() ? <SafeLink url={voice.post_url} className={`mt-1 block font-serif italic text-[14.5px] leading-[1.5] text-prose break-words hover:text-ink ${expanded ? '' : 'line-clamp-2'}`}>{voice.text}</SafeLink> : null}
       {voice.quoted_text?.trim() ? (
@@ -77,14 +83,18 @@ function VoiceRow({ voice, expanded, showDivider, onMute }: {
 }
 
 function CorroborationLine({ refs, moreCount, hasInline }: { refs: SocialVoiceRef[]; moreCount: number; hasInline: boolean }): JSX.Element {
-  const parts: ReactNode[] = refs.map((ref) => (
-    <strong key={ref.account_id} className="font-sans not-italic font-semibold text-ink">
-      <SafeLink url={safeExternalUrl(ref.post_url) ? ref.post_url : ref.profile_url} className="hover:underline">{ref.display_name?.trim() || `@${ref.handle}`}</SafeLink>
-    </strong>
-  ))
+  const parts: ReactNode[] = refs.map((ref) => {
+    const label = ref.display_name?.trim() || `@${ref.handle}`
+    const isHandle = !ref.display_name?.trim()
+    return (
+      <strong key={ref.account_id} className={`font-sans not-italic font-semibold text-ink ${isHandle ? 'break-all' : ''}`}>
+        <SafeLink url={safeExternalUrl(ref.post_url) ? ref.post_url : ref.profile_url} className="hover:underline">{label}</SafeLink>
+      </strong>
+    )
+  })
   if (moreCount > 0) parts.push(`${moreCount} ${moreCount === 1 ? 'other' : 'others'}`)
   return (
-    <p className={`ml-3.5 border-l border-border pl-4 pr-3.5 pb-2.5 ${hasInline ? 'pt-0.5' : 'pt-2.5'} font-serif italic text-[13px] leading-[1.5] text-muted`}>
+    <p className={`ml-3.5 min-w-0 break-words border-l border-border pl-4 pr-3.5 pb-2.5 ${hasInline ? 'pt-0.5' : 'pt-2.5'} font-serif italic text-[13px] leading-[1.5] text-muted`}>
       {'Also passed along by '}
       {parts.map((part, i) => <Fragment key={i}>{i > 0 ? (i === parts.length - 1 ? (parts.length > 2 ? ', and ' : ' and ') : ', ') : null}{part}</Fragment>)}
       {'.'}
@@ -102,9 +112,11 @@ export function StoryVoicesPanel({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [mutedUndo, setMutedUndo] = useState<Array<{ accountId: number; displayName: string }>>([])
   const [muteError, setMuteError] = useState<string | null>(null)
+  const fetchGenRef = useRef(0)
 
   useEffect(() => { setOpen(!defaultCollapsed) }, [defaultCollapsed])
   useEffect(() => {
+    fetchGenRef.current += 1
     setExpandedAll(false); setLoadedVoices(null); setLoadingAll(false); setLoadError(null); setMutedUndo([]); setMuteError(null)
   }, [storyKind, storyId])
 
@@ -140,17 +152,24 @@ export function StoryVoicesPanel({
 
   const fetchAll = (refresh?: boolean): void => {
     if (!onLoadAllVoices || loadingAll) return
+    const gen = ++fetchGenRef.current
     setLoadingAll(true); setLoadError(null)
     ;(refresh ? onLoadAllVoices(storyKind, storyId, true) : onLoadAllVoices(storyKind, storyId))
-      .then(setLoadedVoices)
-      .catch((err) => setLoadError(err instanceof Error && err.message ? err.message : 'Failed to load reading notes.'))
-      .finally(() => setLoadingAll(false))
+      .then((res) => { if (fetchGenRef.current === gen) setLoadedVoices(res) })
+      .catch((err) => { if (fetchGenRef.current === gen) setLoadError(err instanceof Error && err.message ? err.message : 'Failed to load reading notes.') })
+      .finally(() => { if (fetchGenRef.current === gen) setLoadingAll(false) })
   }
 
   const handleMute = async (id: number, displayName: string): Promise<void> => {
     setMuteError(null)
     setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), { accountId: id, displayName }])
-    try { await onMuteAccount?.(id) } catch (err) {
+    try {
+      const ok = await onMuteAccount?.(id)
+      if (ok === false) {
+        setMutedUndo((prev) => prev.filter((u) => u.accountId !== id))
+        setMuteError('Could not mute account.')
+      }
+    } catch (err) {
       setMutedUndo((prev) => prev.filter((u) => u.accountId !== id))
       setMuteError(err instanceof Error && err.message ? err.message : 'Could not mute account.')
     }
@@ -161,7 +180,12 @@ export function StoryVoicesPanel({
     setMuteError(null)
     setMutedUndo((prev) => prev.filter((u) => u.accountId !== id))
     try {
-      await onUnmuteAccount?.(id)
+      const ok = await onUnmuteAccount?.(id)
+      if (ok === false) {
+        if (entry) setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), entry])
+        setMuteError('Could not unmute account.')
+        return
+      }
       if (loadedVoices && ![...(loadedVoices.inline_voices ?? []), ...(loadedVoices.also_voices ?? [])].some((v) => v.account_id === id)) setLoadedVoices(null)
     } catch (err) {
       if (entry) setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), entry])
@@ -172,7 +196,7 @@ export function StoryVoicesPanel({
   return (
     <section aria-label="Reading notes" className="mt-3 min-w-0 overflow-hidden rounded-lg border border-border-subtle bg-surface/50">
       <button type="button" data-testid="story-voices-toggle" aria-expanded={open} onClick={() => setOpen((cur) => !cur)}
-        className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 py-2 text-left transition-colors hover:bg-surface-hover/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[40px]">
+        className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 py-2 text-left transition-colors hover:bg-surface-hover/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cobalt sm:min-h-[40px]">
         <span className="font-serif text-[16px] font-medium leading-tight text-ink">Reading notes</span>
         <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[12.5px] tabular-nums">
           {followedCount > 0 ? (<><span className="font-semibold text-cobalt">{`${followedCount} followed`}</span><span aria-hidden="true" className="text-subtle">·</span><span className="text-subtle">{`${totalCount} total`}</span></>) : (<span className="text-subtle">{`${totalCount} ${totalCount === 1 ? 'note' : 'notes'}`}</span>)}
@@ -191,9 +215,9 @@ export function StoryVoicesPanel({
           ))}
           {(showFooter || loadingAll || loadError) ? (
             <div className="border-t border-border-subtle px-3.5 py-2">
-              {showFooter ? <button type="button" onClick={() => { const next = !expandedAll; setExpandedAll(next); if (next && onLoadAllVoices && !loadedVoices) fetchAll() }} className="inline-flex min-h-[44px] items-center text-[12.5px] font-medium text-cobalt hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[28px]">{expandedAll ? 'Show fewer' : `Show all ${totalCount} notes`}</button> : null}
+              {showFooter ? <button type="button" onClick={() => { const next = !expandedAll; setExpandedAll(next); if (next && onLoadAllVoices && !loadedVoices) fetchAll() }} className="inline-flex min-h-[44px] items-center text-[12.5px] font-medium text-cobalt hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[28px]">{expandedAll ? 'Show fewer' : `Show all ${totalCount} ${totalCount === 1 ? 'note' : 'notes'}`}</button> : null}
               {loadingAll ? <p role="status" className="mt-1 text-[12px] text-subtle">Loading notes...</p> : null}
-              {loadError ? <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-crimson"><span>{loadError}</span><button type="button" onClick={() => fetchAll(true)} className="rounded-full border border-border bg-canvas px-2.5 py-0.5 text-[12px] font-medium text-prose hover:bg-surface-hover hover:text-ink">Retry</button></div> : null}
+              {loadError ? <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-crimson"><span>{loadError}</span><button type="button" onClick={() => fetchAll(true)} className="inline-flex min-h-[44px] items-center rounded-full border border-border bg-canvas px-3 text-[12px] font-medium text-prose hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[28px]">Retry</button></div> : null}
             </div>
           ) : null}
           {muteError ? <p role="alert" className="border-t border-border-subtle px-3.5 py-2 text-[12.5px] text-crimson">{muteError}</p> : null}

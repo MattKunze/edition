@@ -71,6 +71,7 @@ const requiredProductionFiles = [
   'components/ShortcutsModal.tsx',
   'components/Sidebar.tsx',
   'components/StoryCard.tsx',
+  'components/StoryVoicesPanel.tsx',
   'components/StreamList.tsx',
   'components/SubArticleRow.tsx',
   'components/TopicManagerModal.tsx',
