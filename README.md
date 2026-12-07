@@ -21,6 +21,7 @@ Built as a single static Go binary with an embedded React and TypeScript web app
 - **Offline-first PWA and fast keyboard navigation:** Desktop gives you Google Reader keyboard speed (`j`/`k` smart paging, `n`/`p` story jumping, `→`/`←` inline source expansion, `g t` quick switcher, `/` search). A background Web Worker syncs your Front Page, streams, hydrated articles, and saved queue into IndexedDB for instant offline reading on phones, tablets, and iPhone Duo, with configurable swipe gestures and no push notifications.
 - **Category-organized feed management and FreshRSS migration:** Two-pane feed directory with drag-and-drop recategorization, inline name/URL/category editing, an **Issues** view for failing feeds, non-destructive unsubscribe, OPML 2.0 import and export, and full FreshRSS SQLite history import.
 - **Passkeys, password onboarding, and device login:** First-run browser onboarding protects your instance by default, offers WebAuthn passkeys over HTTPS or `localhost`, and supports RFC 8628 device-code login (`/device`) plus hashed Bearer tokens for CLI tools and Shortcuts.
+- **Bluesky Reading notes and shared links:** Connect your Bluesky handle and an App Password under **Manage Feeds -> Social** to import links shared by people you follow (deduplicated against RSS and Saved items), cluster substantive linkless commentary onto matching stories and topics, and show collapsible **Reading notes** beneath each story with per-account mute and undo.
 
 ## Screenshots
 
@@ -187,6 +188,10 @@ python3 -m http.server 8417 --bind 127.0.0.1 --directory site/dist
 ```
 
 Open `http://127.0.0.1:8417/`. The site builds `/setup/` from [`docs/setup.md`](docs/setup.md) and copies [`llms.txt`](llms.txt) to the site root. It does not replace the reader or require a running Edition instance.
+
+## Credits
+
+The idea of showing Bluesky commentary beneath news stories in Edition was inspired by [Nerdticker](https://nerdticker.com) (`@nerdticker.com`) and suggested by Mike Masnick (`@masnick.com`).
 
 ## License
 

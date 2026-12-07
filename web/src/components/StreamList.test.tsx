@@ -1830,6 +1830,7 @@ describe('StreamList', () => {
     const itemWithoutVoices = makeItem({ id: 109, headline: 'Quiet story' })
     const onLoadAllVoices = vi.fn().mockResolvedValue(voices)
     const onMuteSocialAccount = vi.fn()
+    const onUnmuteSocialAccount = vi.fn()
 
     const { rerender } = render(
       <StreamList
@@ -1837,6 +1838,7 @@ describe('StreamList', () => {
           defaultVoicesCollapsed: false,
           onLoadAllVoices,
           onMuteSocialAccount,
+          onUnmuteSocialAccount,
         })}
       />,
     )
@@ -1844,18 +1846,23 @@ describe('StreamList', () => {
     const card0 = document.querySelector<HTMLElement>('[data-focus-key="item-0"]')!
     const card1 = document.querySelector<HTMLElement>('[data-focus-key="item-1"]')!
     expect(within(card0).getByTestId('story-voices-toggle')).toHaveTextContent(
-      '1 from follows · 4 voices',
+      'Reading notes',
     )
+    expect(within(card0).getByTestId('story-voices-toggle')).toHaveTextContent('1 followed·4 total')
     expect(within(card0).getByTestId('story-voices-tray')).toHaveTextContent(
       'Important context from the author.',
     )
     expect(within(card1).queryByTestId('story-voices-toggle')).not.toBeInTheDocument()
 
-    fireEvent.click(within(card0).getByRole('button', { name: 'All 4 voices' }))
+    fireEvent.click(within(card0).getByRole('button', { name: 'Show all 4 notes' }))
     await waitFor(() => expect(onLoadAllVoices).toHaveBeenCalledWith('cluster', 500))
 
     fireEvent.click(within(card0).getByRole('button', { name: 'Mute @alice.bsky.social' }))
     expect(onMuteSocialAccount).toHaveBeenCalledWith(501)
+    expect(within(card0).getByText("Muted Alice. Their notes won't appear on stories.")).toBeInTheDocument()
+    fireEvent.click(within(card0).getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(onUnmuteSocialAccount).toHaveBeenCalledWith(501))
+    expect(within(card0).getByText('Important context from the author.')).toBeInTheDocument()
 
     rerender(
       <StreamList
@@ -1870,7 +1877,8 @@ describe('StreamList', () => {
     expect(screen.queryByTestId('story-voices-tray')).not.toBeInTheDocument()
   })
 
-  it('TestExpandedArticleRendersVoicesOnlyWhenNotEmbedded', () => {
+  it('TestExpandedArticleRendersVoicesOnlyWhenNotEmbedded', async () => {
+    vi.useRealTimers()
     const article = makeArticle({ id: 601, title: 'Standalone with voices' })
     const voices: StoryVoicesSummary = {
       total_voices: 1,
@@ -1896,6 +1904,7 @@ describe('StreamList', () => {
       ],
     }
 
+    const onUnmuteSocialAccount = vi.fn()
     const { rerender } = render(
       <ExpandedArticle
         article={article}
@@ -1903,9 +1912,26 @@ describe('StreamList', () => {
         onToggleRead={vi.fn()}
         onToggleSave={vi.fn()}
         onFeedback={vi.fn()}
+        onMuteSocialAccount={vi.fn()}
+        onUnmuteSocialAccount={onUnmuteSocialAccount}
       />,
     )
     expect(screen.getByTestId('story-voices-tray')).toHaveTextContent('Standalone commentary.')
+    fireEvent.click(screen.getByRole('button', { name: 'Mute @carol.bsky.social' }))
+    rerender(
+      <ExpandedArticle
+        article={article}
+        voices={{ total_voices: 0, followed_count: 0, inline_voices: [], also_voices: [] }}
+        onToggleRead={vi.fn()}
+        onToggleSave={vi.fn()}
+        onFeedback={vi.fn()}
+        onMuteSocialAccount={vi.fn()}
+        onUnmuteSocialAccount={onUnmuteSocialAccount}
+      />,
+    )
+    expect(screen.getByText("Muted Carol. Their notes won't appear on stories.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(onUnmuteSocialAccount).toHaveBeenCalledWith(503))
 
     rerender(
       <ExpandedArticle

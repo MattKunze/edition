@@ -27,6 +27,7 @@ export interface ExpandedArticleProps {
   defaultVoicesCollapsed?: boolean
   onLoadAllVoices?: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
   onMuteSocialAccount?: (accountId: number) => Promise<void> | void
+  onUnmuteSocialAccount?: (accountId: number) => Promise<void> | void
 }
 
 const actionButtonClass =
@@ -66,6 +67,7 @@ export function ExpandedArticle({
   defaultVoicesCollapsed = false,
   onLoadAllVoices,
   onMuteSocialAccount,
+  onUnmuteSocialAccount,
 }: ExpandedArticleProps): JSX.Element {
   const [showExtracted, setShowExtracted] = useState(true)
   const [busy, setBusy] = useState<'' | 'refetch' | 'note' | 'delete'>('')
@@ -255,8 +257,8 @@ export function ExpandedArticle({
           <p className="mt-4 text-sm text-muted">No content available.</p>
         )}
 
-        {!embedded && voices && voices.total_voices > 0 ? (
-          <StoryVoicesPanel storyKind="article" storyId={article.id} voices={voices} defaultCollapsed={defaultVoicesCollapsed} onLoadAllVoices={onLoadAllVoices} onMuteAccount={onMuteSocialAccount} />
+        {!embedded && voices ? (
+          <StoryVoicesPanel storyKind="article" storyId={article.id} voices={voices} defaultCollapsed={defaultVoicesCollapsed} onLoadAllVoices={onLoadAllVoices} onMuteAccount={onMuteSocialAccount} onUnmuteAccount={onUnmuteSocialAccount} />
         ) : null}
 
         <div

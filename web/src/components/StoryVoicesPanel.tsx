@@ -1,7 +1,7 @@
-import { Fragment, useEffect, useState, type JSX, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from 'react'
 import type { SocialVoice, SocialVoiceRef, StoryVoicesSummary } from '../api/types'
+import { formatAge } from '../lib/format'
 import { safeExternalUrl } from '../lib/url'
-import { IconBluesky, IconChevron, IconVoices } from './Icons'
 
 export interface StoryVoicesPanelProps {
   storyKind: 'cluster' | 'article'
@@ -10,7 +10,13 @@ export interface StoryVoicesPanelProps {
   defaultCollapsed?: boolean
   onLoadAllVoices?: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
   onMuteAccount?: (accountId: number) => Promise<void> | void
+  onUnmuteAccount?: (accountId: number) => Promise<void> | void
 }
+
+const PROVENANCE: Record<SocialVoice['match_kind'], string> = {
+  link: 'linked it', quote_link: 'quoted it', semantic: 'discussing it',
+}
+const PLATFORMS: Record<string, string> = { bluesky: 'Bluesky', mastodon: 'Mastodon', threads: 'Threads', x: 'X' }
 
 function initialsFor(name: string): string {
   const parts = name.trim().replace(/^@/, '').split(/[\s._-]+/).filter(Boolean)
@@ -18,215 +24,181 @@ function initialsFor(name: string): string {
   return parts.length === 1 ? parts[0].slice(0, 2).toUpperCase() : `${parts[0][0]}${parts[1][0]}`.toUpperCase()
 }
 
-function SafeLink({ url, className, children }: { url?: string; className: string; children: ReactNode }): JSX.Element {
-  const href = safeExternalUrl(url)
-  return href ? (
-    <a href={href} target="_blank" rel="noopener noreferrer" className={className}>{children}</a>
-  ) : (
-    <span className={className}>{children}</span>
-  )
+function platformLabel(platform: string): string {
+  const p = platform.trim().toLowerCase()
+  return PLATFORMS[p] ?? (p ? p[0].toUpperCase() + p.slice(1) : 'Social')
 }
 
-function VoiceAvatar({ avatarUrl, name, sizeClass, extraClass = '', testId }: {
-  avatarUrl?: string; name: string; sizeClass: string; extraClass?: string; testId?: string
-}): JSX.Element {
+function SafeLink({ url, className, children }: { url?: string; className: string; children: ReactNode }): JSX.Element {
+  const href = safeExternalUrl(url)
+  return href ? <a href={href} target="_blank" rel="noopener noreferrer" className={className}>{children}</a> : <span className={className}>{children}</span>
+}
+
+function VoiceAvatar({ avatarUrl, name }: { avatarUrl?: string; name: string }): JSX.Element {
   const [failed, setFailed] = useState(false)
   const safe = safeExternalUrl(avatarUrl)
   useEffect(() => { setFailed(false) }, [safe])
   if (safe && !failed) {
-    return (
-      <img
-        data-testid={testId} src={safe} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer"
-        onError={() => setFailed(true)} className={`${sizeClass} shrink-0 rounded-full bg-surface object-cover ${extraClass}`}
-      />
-    )
+    return <img src={safe} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(true)} className="h-5 w-5 shrink-0 rounded-full bg-surface object-cover" />
   }
-  const compactInitial = sizeClass.includes('h-[18px]') ? initialsFor(name).slice(0, 1) : initialsFor(name)
-  return (
-    <span data-testid={testId} aria-hidden="true" className={`${sizeClass} inline-flex shrink-0 items-center justify-center rounded-full bg-cobalt-soft text-[9.5px] font-semibold text-cobalt ${extraClass}`}>
-      {compactInitial}
-    </span>
-  )
+  return <span aria-hidden="true" className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface-hover text-[9.5px] font-semibold text-subtle">{initialsFor(name)}</span>
 }
 
-function VoiceRow({ voice, expanded, onMute }: { voice: SocialVoice; expanded: boolean; onMute: (accountId: number) => void }): JSX.Element {
-  const displayName = voice.display_name || voice.handle
-  const textClass = `mt-1 text-[13.5px] leading-[1.45] text-prose break-words ${expanded ? '' : 'line-clamp-2'}`
+function VoiceRow({ voice, expanded, showDivider, onMute }: {
+  voice: SocialVoice; expanded: boolean; showDivider: boolean; onMute: (accountId: number, displayName: string) => void
+}): JSX.Element {
+  const displayName = voice.display_name?.trim() || voice.handle
+  const age = formatAge(voice.posted_at)
   return (
-    <li className="min-w-0 break-words">
-      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px]">
-        <VoiceAvatar avatarUrl={voice.avatar_url} name={displayName} sizeClass="h-5 w-5" />
-        <span className="min-w-0 break-words font-semibold text-ink">{displayName}</span>
-        <SafeLink url={voice.profile_url} className="min-w-0 break-all text-cobalt hover:underline">{`@${voice.handle}`}</SafeLink>
-        {voice.is_followed ? <span className="rounded-full bg-cobalt-soft px-1.5 py-0.5 text-[11px] font-medium text-cobalt">Following</span> : null}
-        {voice.match_kind === 'semantic' ? <span className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-[11px] font-medium text-muted">Discussing</span> : null}
-        <button
-          type="button" aria-label={`Mute @${voice.handle}`} onClick={() => onMute(voice.account_id)}
-          className="ml-auto inline-flex min-h-[44px] shrink-0 items-center rounded px-2 text-[12px] text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink sm:min-h-[28px]"
-        >
+    <li className={`${showDivider ? 'border-t border-border-subtle ' : ''}relative min-w-0 break-words py-2 first:pt-1 last:pb-1`}>
+      <span aria-hidden="true" title={voice.is_followed ? 'You follow' : 'Wider network'} className={`absolute -left-[20px] top-[14px] h-[7px] w-[7px] rounded-full ${voice.is_followed ? 'bg-cobalt' : 'border-[1.5px] border-subtle bg-canvas'}`} />
+      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] leading-snug">
+        <VoiceAvatar avatarUrl={voice.avatar_url} name={displayName} />
+        <span className={`min-w-0 break-words font-semibold ${voice.is_followed ? 'text-cobalt' : 'text-ink'}`}>{displayName}</span>
+        <SafeLink url={voice.profile_url} className="min-w-0 break-all text-[12px] text-subtle hover:underline">{`@${voice.handle}`}</SafeLink>
+        <span className="font-serif italic text-[12px] text-muted">{PROVENANCE[voice.match_kind] ?? 'linked it'}</span>
+        <span className="text-[11px] text-subtle">{`· ${platformLabel(voice.platform)}`}</span>
+        {age ? <time dateTime={voice.posted_at} className="ml-auto shrink-0 text-[11.5px] tabular-nums text-subtle">{age}</time> : null}
+        <button type="button" aria-label={`Mute @${voice.handle}`} onClick={() => onMute(voice.account_id, displayName)}
+          className={`${age ? '' : 'ml-auto '}inline-flex min-h-[44px] shrink-0 items-center rounded px-1.5 text-[11.5px] text-subtle transition-colors hover:bg-surface-hover hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[26px]`}>
           Mute
         </button>
       </div>
-      {voice.reposted_by?.length ? (
-        <p className="mt-0.5 break-words text-[12px] text-subtle">
-          {`Reposted by ${voice.reposted_by.map((h) => (h.startsWith('@') ? h : `@${h}`)).join(', ')}`}
-        </p>
-      ) : null}
-      {voice.text?.trim() ? (
-        <SafeLink url={voice.post_url} className={`${textClass} block hover:text-ink`}>{voice.text}</SafeLink>
-      ) : null}
+      {voice.text?.trim() ? <SafeLink url={voice.post_url} className={`mt-1 block font-serif italic text-[14.5px] leading-[1.5] text-prose break-words hover:text-ink ${expanded ? '' : 'line-clamp-2'}`}>{voice.text}</SafeLink> : null}
       {voice.quoted_text?.trim() ? (
         <div className="mt-1 min-w-0 break-words border-l border-border pl-2 text-[12.5px] text-muted">
-          {voice.quoted_author_handle ? (
-            <SafeLink url={voice.quoted_url} className="mr-1 font-medium text-cobalt hover:underline">{`@${voice.quoted_author_handle}`}</SafeLink>
-          ) : null}
+          {voice.quoted_author_handle ? <SafeLink url={voice.quoted_url} className="mr-1 font-medium text-cobalt hover:underline">{`@${voice.quoted_author_handle}`}</SafeLink> : null}
           <span>{voice.quoted_text}</span>
         </div>
       ) : null}
+      {voice.reposted_by?.length ? <p className="mt-0.5 break-words text-[11.5px] text-subtle">{`Reposted by ${voice.reposted_by.map((h) => (h.startsWith('@') ? h : `@${h}`)).join(', ')}`}</p> : null}
     </li>
   )
 }
 
+function CorroborationLine({ refs, moreCount, hasInline }: { refs: SocialVoiceRef[]; moreCount: number; hasInline: boolean }): JSX.Element {
+  const parts: ReactNode[] = refs.map((ref) => (
+    <strong key={ref.account_id} className="font-sans not-italic font-semibold text-ink">
+      <SafeLink url={safeExternalUrl(ref.post_url) ? ref.post_url : ref.profile_url} className="hover:underline">{ref.display_name?.trim() || `@${ref.handle}`}</SafeLink>
+    </strong>
+  ))
+  if (moreCount > 0) parts.push(`${moreCount} ${moreCount === 1 ? 'other' : 'others'}`)
+  return (
+    <p className={`ml-3.5 border-l border-border pl-4 pr-3.5 pb-2.5 ${hasInline ? 'pt-0.5' : 'pt-2.5'} font-serif italic text-[13px] leading-[1.5] text-muted`}>
+      {'Also passed along by '}
+      {parts.map((part, i) => <Fragment key={i}>{i > 0 ? (i === parts.length - 1 ? (parts.length > 2 ? ', and ' : ' and ') : ', ') : null}{part}</Fragment>)}
+      {'.'}
+    </p>
+  )
+}
+
 export function StoryVoicesPanel({
-  storyKind, storyId, voices, defaultCollapsed = false, onLoadAllVoices, onMuteAccount,
+  storyKind, storyId, voices, defaultCollapsed = false, onLoadAllVoices, onMuteAccount, onUnmuteAccount,
 }: StoryVoicesPanelProps): JSX.Element | null {
   const [open, setOpen] = useState(!defaultCollapsed)
   const [expandedAll, setExpandedAll] = useState(false)
   const [loadedVoices, setLoadedVoices] = useState<StoryVoicesSummary | null>(null)
   const [loadingAll, setLoadingAll] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [mutedIds, setMutedIds] = useState<ReadonlySet<number>>(() => new Set())
+  const [mutedUndo, setMutedUndo] = useState<Array<{ accountId: number; displayName: string }>>([])
   const [muteError, setMuteError] = useState<string | null>(null)
 
   useEffect(() => { setOpen(!defaultCollapsed) }, [defaultCollapsed])
   useEffect(() => {
-    setExpandedAll(false); setLoadedVoices(null); setLoadingAll(false); setLoadError(null); setMuteError(null)
+    setExpandedAll(false); setLoadedVoices(null); setLoadingAll(false); setLoadError(null); setMutedUndo([]); setMuteError(null)
   }, [storyKind, storyId])
 
+  const propVoiceIds = useMemo(() => new Set([...(voices.inline_voices ?? []), ...(voices.also_voices ?? [])].map((v) => v.account_id)), [voices])
+  const prevPropVoiceIdsRef = useRef(propVoiceIds)
+  useEffect(() => {
+    const prev = prevPropVoiceIdsRef.current
+    prevPropVoiceIdsRef.current = propVoiceIds
+    setMutedUndo((cur) => cur.filter((entry) => prev.has(entry.accountId) || !propVoiceIds.has(entry.accountId)))
+  }, [propVoiceIds])
+
+  const mutedIds = useMemo(() => new Set(mutedUndo.map((u) => u.accountId)), [mutedUndo])
   const summary = loadedVoices ?? voices
   const rawInline = summary.inline_voices ?? []
   const rawAlso = summary.also_voices ?? []
   const hiddenIds = new Set<number>()
   const hiddenFollows = new Set<number>()
   for (const v of [...rawInline, ...rawAlso]) {
-    if (mutedIds.has(v.account_id)) {
-      hiddenIds.add(v.account_id)
-      if (v.is_followed) hiddenFollows.add(v.account_id)
-    }
+    if (mutedIds.has(v.account_id)) { hiddenIds.add(v.account_id); if (v.is_followed) hiddenFollows.add(v.account_id) }
   }
   const inlineVoices = rawInline.filter((v) => !mutedIds.has(v.account_id))
   const alsoVoices = rawAlso.filter((v) => !mutedIds.has(v.account_id))
-  const totalVoices = Math.max(0, summary.total_voices - hiddenIds.size)
+  const totalCount = Math.max(0, summary.total_voices - hiddenIds.size)
   const followedCount = Math.max(0, summary.followed_count - hiddenFollows.size)
 
-  if (totalVoices <= 0 && inlineVoices.length === 0 && alsoVoices.length === 0) return null
+  if (totalCount <= 0 && inlineVoices.length === 0 && alsoVoices.length === 0 && mutedUndo.length === 0 && !muteError) return null
 
-  const seenPillIds = new Set<number>()
-  const pillAvatars = [...inlineVoices, ...alsoVoices].filter((entry) => {
-    if (seenPillIds.has(entry.account_id) || seenPillIds.size >= 3) return false
-    seenPillIds.add(entry.account_id)
-    return true
-  })
-  const countLabel = followedCount > 0 && followedCount < totalVoices
-    ? `${followedCount} from follows · ${totalVoices} ${totalVoices === 1 ? 'voice' : 'voices'}`
-    : `${totalVoices} ${totalVoices === 1 ? 'voice' : 'voices'}`
   const visibleInline = expandedAll ? inlineVoices : inlineVoices.slice(0, 3)
-  const showFooter = expandedAll || alsoVoices.length > 0 || inlineVoices.length > 3 || totalVoices > visibleInline.length
-  const shownHandles = alsoVoices.slice(0, 3)
-  const moreCount = Math.max(0, Math.max(alsoVoices.length, totalVoices - visibleInline.length) - shownHandles.length)
-  const hasBluesky = [...inlineVoices, ...alsoVoices].some((v) => v.platform === 'bluesky')
+  const showFooter = alsoVoices.length > 0 || inlineVoices.length > 3 || totalCount > visibleInline.length || expandedAll
+  const remainingTotal = Math.max(alsoVoices.length, totalCount - visibleInline.length)
+  const shownAlso = expandedAll ? alsoVoices : (remainingTotal > 3 ? alsoVoices.slice(0, 2) : alsoVoices.slice(0, 3))
+  const moreCount = Math.max(0, remainingTotal - shownAlso.length)
 
   const fetchAll = (refresh?: boolean): void => {
     if (!onLoadAllVoices || loadingAll) return
     setLoadingAll(true); setLoadError(null)
     ;(refresh ? onLoadAllVoices(storyKind, storyId, true) : onLoadAllVoices(storyKind, storyId))
-      .then((res) => setLoadedVoices(res))
-      .catch((err) => setLoadError(err instanceof Error && err.message ? err.message : 'Failed to load voices.'))
+      .then(setLoadedVoices)
+      .catch((err) => setLoadError(err instanceof Error && err.message ? err.message : 'Failed to load reading notes.'))
       .finally(() => setLoadingAll(false))
   }
 
-  const handleMute = async (id: number): Promise<void> => {
+  const handleMute = async (id: number, displayName: string): Promise<void> => {
     setMuteError(null)
-    setMutedIds((prev) => new Set(prev).add(id))
-    try {
-      await onMuteAccount?.(id)
-    } catch (err) {
-      setMutedIds((prev) => {
-        const next = new Set(prev)
-        next.delete(id)
-        return next
-      })
+    setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), { accountId: id, displayName }])
+    try { await onMuteAccount?.(id) } catch (err) {
+      setMutedUndo((prev) => prev.filter((u) => u.accountId !== id))
       setMuteError(err instanceof Error && err.message ? err.message : 'Could not mute account.')
     }
   }
 
-  return (
-    <div className="mt-2.5 min-w-0">
-      <button
-        type="button" data-testid="story-voices-toggle" aria-expanded={open} onClick={() => setOpen((cur) => !cur)}
-        className="inline-flex min-h-[44px] max-w-full flex-wrap items-center gap-2 rounded-full border border-border bg-surface px-3 py-1 text-[12.5px] font-medium text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[32px]"
-      >
-        {hasBluesky ? <IconBluesky className="h-3.5 w-3.5 shrink-0 text-cobalt" /> : <IconVoices className="h-3.5 w-3.5 shrink-0 text-cobalt" />}
-        {pillAvatars.length > 0 ? (
-          <span className="flex shrink-0 items-center -space-x-1.5">
-            {pillAvatars.map((a) => (
-              <VoiceAvatar key={a.account_id} testId="voice-pill-avatar" avatarUrl={a.avatar_url} name={a.display_name || a.handle} sizeClass="h-[18px] w-[18px]" extraClass="ring-2 ring-canvas" />
-            ))}
-          </span>
-        ) : null}
-        <span className="min-w-0 truncate">{countLabel}</span>
-        <IconChevron open={open} className="h-3.5 w-3.5 shrink-0 text-subtle" />
-      </button>
+  const handleUndoMute = async (id: number): Promise<void> => {
+    const entry = mutedUndo.find((u) => u.accountId === id)
+    setMuteError(null)
+    setMutedUndo((prev) => prev.filter((u) => u.accountId !== id))
+    try {
+      await onUnmuteAccount?.(id)
+      if (loadedVoices && ![...(loadedVoices.inline_voices ?? []), ...(loadedVoices.also_voices ?? [])].some((v) => v.account_id === id)) setLoadedVoices(null)
+    } catch (err) {
+      if (entry) setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), entry])
+      setMuteError(err instanceof Error && err.message ? err.message : 'Could not unmute account.')
+    }
+  }
 
+  return (
+    <section aria-label="Reading notes" className="mt-3 min-w-0 overflow-hidden rounded-lg border border-border-subtle bg-surface/50">
+      <button type="button" data-testid="story-voices-toggle" aria-expanded={open} onClick={() => setOpen((cur) => !cur)}
+        className="flex min-h-[44px] w-full items-center gap-2.5 px-3.5 py-2 text-left transition-colors hover:bg-surface-hover/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt sm:min-h-[40px]">
+        <span className="font-serif text-[16px] font-medium leading-tight text-ink">Reading notes</span>
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[12.5px] tabular-nums">
+          {followedCount > 0 ? (<><span className="font-semibold text-cobalt">{`${followedCount} followed`}</span><span aria-hidden="true" className="text-subtle">·</span><span className="text-subtle">{`${totalCount} total`}</span></>) : (<span className="text-subtle">{`${totalCount} ${totalCount === 1 ? 'note' : 'notes'}`}</span>)}
+        </span>
+        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className={`h-3.5 w-3.5 shrink-0 text-subtle transition-transform duration-150 ${open ? 'rotate-180' : ''}`}><path d="M4 6l4 4 4-4" /></svg>
+      </button>
       {open ? (
-        <div data-testid="story-voices-tray" className="mt-2 min-w-0 rounded-r-lg border-l-2 border-cobalt/40 bg-surface/50 px-3 py-2.5">
-          {visibleInline.length > 0 ? (
-            <ul className="space-y-2.5">
-              {visibleInline.map((voice) => (
-                <VoiceRow key={voice.post_id} voice={voice} expanded={expandedAll} onMute={(id) => void handleMute(id)} />
-              ))}
-            </ul>
-          ) : null}
-          {showFooter ? (
-            <div className={`${visibleInline.length > 0 ? 'mt-2.5 border-t border-border-subtle pt-2' : ''} flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted`}>
-              <span className="font-medium text-subtle">Also on Bluesky:</span>
-              {alsoVoices.length > 0 ? (
-                <span className="flex shrink-0 items-center -space-x-1.5">
-                  {alsoVoices.slice(0, 5).map((ref) => (
-                    <VoiceAvatar key={ref.account_id} avatarUrl={ref.avatar_url} name={ref.display_name || ref.handle} sizeClass="h-[18px] w-[18px]" extraClass="ring-2 ring-canvas" />
-                  ))}
-                </span>
-              ) : null}
-              {shownHandles.map((ref: SocialVoiceRef, idx) => (
-                <Fragment key={ref.account_id}>
-                  {idx > 0 ? <span aria-hidden="true">·</span> : null}
-                  <SafeLink url={safeExternalUrl(ref.post_url) ? ref.post_url : ref.profile_url} className="break-all text-cobalt hover:underline">{`@${ref.handle}`}</SafeLink>
-                </Fragment>
-              ))}
-              {moreCount > 0 ? <span className="text-subtle">{`+${moreCount} more`}</span> : null}
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !expandedAll
-                  setExpandedAll(next)
-                  if (next && onLoadAllVoices && !loadedVoices) fetchAll()
-                }}
-                className="ml-auto inline-flex min-h-[44px] shrink-0 items-center font-medium text-cobalt hover:underline sm:min-h-[28px]"
-              >
-                {expandedAll ? 'Show fewer' : `All ${totalVoices} voices`}
-              </button>
+        <div data-testid="story-voices-tray" className="border-t border-border-subtle">
+          {visibleInline.length > 0 ? <ol className="ml-3.5 border-l border-border pl-4 pr-3.5 py-2">{visibleInline.map((voice, idx) => <VoiceRow key={voice.post_id} voice={voice} expanded={expandedAll} showDivider={idx > 0} onMute={(id, name) => void handleMute(id, name)} />)}</ol> : null}
+          {shownAlso.length > 0 ? <CorroborationLine refs={shownAlso} moreCount={moreCount} hasInline={visibleInline.length > 0} /> : null}
+          {mutedUndo.map((entry) => (
+            <div key={entry.accountId} role="status" className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface px-3.5 py-2 text-[12.5px] text-muted">
+              <span className="min-w-0 break-words">{`Muted ${entry.displayName}. Their notes won't appear on stories.`}</span>
+              <button type="button" onClick={() => void handleUndoMute(entry.accountId)} className="inline-flex min-h-[44px] shrink-0 items-center rounded px-2 text-[12.5px] font-medium text-cobalt hover:bg-surface-hover hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[28px]">Undo</button>
+            </div>
+          ))}
+          {(showFooter || loadingAll || loadError) ? (
+            <div className="border-t border-border-subtle px-3.5 py-2">
+              {showFooter ? <button type="button" onClick={() => { const next = !expandedAll; setExpandedAll(next); if (next && onLoadAllVoices && !loadedVoices) fetchAll() }} className="inline-flex min-h-[44px] items-center text-[12.5px] font-medium text-cobalt hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[28px]">{expandedAll ? 'Show fewer' : `Show all ${totalCount} notes`}</button> : null}
+              {loadingAll ? <p role="status" className="mt-1 text-[12px] text-subtle">Loading notes...</p> : null}
+              {loadError ? <div role="alert" className="mt-1 flex flex-wrap items-center gap-2 text-[12.5px] text-crimson"><span>{loadError}</span><button type="button" onClick={() => fetchAll(true)} className="rounded-full border border-border bg-canvas px-2.5 py-0.5 text-[12px] font-medium text-prose hover:bg-surface-hover hover:text-ink">Retry</button></div> : null}
             </div>
           ) : null}
-          {loadingAll ? <p role="status" className="mt-2 text-[12.5px] text-subtle">Loading voices...</p> : null}
-          {loadError ? (
-            <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-[12.5px] text-crimson">
-              <span>{loadError}</span>
-              <button type="button" onClick={() => fetchAll(true)} className="rounded-full border border-border bg-canvas px-2.5 py-0.5 text-[12px] font-medium text-prose hover:bg-surface-hover hover:text-ink">Retry</button>
-            </div>
-          ) : null}
-          {muteError ? <p role="alert" className="mt-2 text-[12.5px] text-crimson">{muteError}</p> : null}
+          {muteError ? <p role="alert" className="border-t border-border-subtle px-3.5 py-2 text-[12.5px] text-crimson">{muteError}</p> : null}
         </div>
       ) : null}
-    </div>
+    </section>
   )
 }

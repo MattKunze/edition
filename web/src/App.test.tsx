@@ -3274,7 +3274,7 @@ describe('App', () => {
     )
 
     const card = within(dialog).getByTestId('social-source-9')
-    fireEvent.change(within(card).getByLabelText('Voice scope'), {
+    fireEvent.change(within(card).getByLabelText('Notes scope'), {
       target: { value: 'follows_only' },
     })
     await waitFor(() =>
@@ -3342,23 +3342,28 @@ describe('App', () => {
     const onMuteSocialAccount = streamListSpy.lastProps?.onMuteSocialAccount as
       | ((accountId: number) => Promise<void> | void)
       | undefined
+    const onUnmuteSocialAccount = streamListSpy.lastProps?.onUnmuteSocialAccount as
+      | ((accountId: number) => Promise<void> | void)
+      | undefined
     expect(typeof onLoadAllVoices).toBe('function')
     expect(typeof onMuteSocialAccount).toBe('function')
+    expect(typeof onUnmuteSocialAccount).toBe('function')
 
     await act(async () => {
       await onLoadAllVoices?.('cluster', 100, true)
       await onMuteSocialAccount?.(42)
+      await onUnmuteSocialAccount?.(42)
     })
     expect(
       fetchMock.mock.calls.some(([input]) => String(input) === '/api/stories/cluster/100/voices?refresh=1'),
     ).toBe(true)
-    expect(postBody(fetchMock, '/api/social/accounts/42/mute')).toEqual({ muted: true })
+    expect(postBodies(fetchMock, '/api/social/accounts/42/mute')).toEqual([{ muted: true }, { muted: false }])
 
     fireEvent.click(
       within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Settings' }),
     )
     const dialog = await screen.findByRole('dialog', { name: 'Reading & UX settings' })
-    const voicesGroup = within(dialog).getByRole('group', { name: 'Collapse Bluesky voices' })
+    const voicesGroup = within(dialog).getByRole('group', { name: 'Collapse reading notes' })
     fireEvent.click(within(voicesGroup).getByRole('button', { name: 'Always' }))
     expect(streamListSpy.lastProps?.defaultVoicesCollapsed).toBe(true)
   })

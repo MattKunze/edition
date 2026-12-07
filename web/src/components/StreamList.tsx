@@ -71,6 +71,7 @@ export interface StreamListProps {
   defaultVoicesCollapsed?: boolean
   onLoadAllVoices?: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
   onMuteSocialAccount?: (accountId: number) => Promise<void> | void
+  onUnmuteSocialAccount?: (accountId: number) => Promise<void> | void
 }
 
 export function itemKey(item: StreamItem): string {
@@ -140,6 +141,7 @@ export function StreamList({
   defaultVoicesCollapsed = false,
   onLoadAllVoices,
   onMuteSocialAccount,
+  onUnmuteSocialAccount,
 }: StreamListProps): JSX.Element {
   const compactViewport = useCompactViewport()
   const effectiveCompact = compactCards ?? compactViewport
@@ -221,6 +223,7 @@ export function StreamList({
             defaultVoicesCollapsed={defaultVoicesCollapsed}
             onLoadAllVoices={onLoadAllVoices}
             onMuteSocialAccount={onMuteSocialAccount}
+            onUnmuteSocialAccount={onUnmuteSocialAccount}
           />
         </Fragment>
       ))}

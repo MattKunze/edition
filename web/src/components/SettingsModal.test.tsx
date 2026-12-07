@@ -250,12 +250,15 @@ describe('SettingsModal', () => {
     expect(props.onChange).toHaveBeenCalledWith({ collapseSources: 'mobile' })
   })
 
-  it('shows Collapse Bluesky voices default and updates every option', async () => {
+  it('shows Collapse reading notes default and updates every option', async () => {
     const user = userEvent.setup()
     const props = renderModal()
     const group = screen.getByRole('group', {
-      name: 'Collapse Bluesky voices',
+      name: 'Collapse reading notes',
     })
+    expect(
+      screen.getByText('Keep Bluesky and social commentary closed until you expand them.'),
+    ).toBeInTheDocument()
 
     expect(within(group).getByRole('button', { name: 'Mobile only' })).toHaveAttribute('aria-pressed', 'true')
 

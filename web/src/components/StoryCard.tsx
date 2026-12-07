@@ -80,6 +80,7 @@ export interface StoryCardProps {
   defaultVoicesCollapsed?: boolean
   onLoadAllVoices?: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
   onMuteSocialAccount?: (accountId: number) => Promise<void> | void
+  onUnmuteSocialAccount?: (accountId: number) => Promise<void> | void
 }
 
 const pillBaseClass =
@@ -390,6 +391,7 @@ export function StoryCard({
   defaultVoicesCollapsed = false,
   onLoadAllVoices,
   onMuteSocialAccount,
+  onUnmuteSocialAccount,
 }: StoryCardProps): JSX.Element {
   const [overviewExpanded, setOverviewExpanded] = useState(false)
   const [coverageOpen, setCoverageOpen] = useState(false)
@@ -713,8 +715,8 @@ export function StoryCard({
           </div>
         )}
 
-        {item.voices && item.voices.total_voices > 0 ? (
-          <StoryVoicesPanel storyKind={item.kind} storyId={item.id} voices={item.voices} defaultCollapsed={defaultVoicesCollapsed} onLoadAllVoices={onLoadAllVoices} onMuteAccount={onMuteSocialAccount} />
+        {item.voices ? (
+          <StoryVoicesPanel storyKind={item.kind} storyId={item.id} voices={item.voices} defaultCollapsed={defaultVoicesCollapsed} onLoadAllVoices={onLoadAllVoices} onMuteAccount={onMuteSocialAccount} onUnmuteAccount={onUnmuteSocialAccount} />
         ) : null}
 
         <footer

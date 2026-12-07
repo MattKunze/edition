@@ -14,6 +14,8 @@ import type {
   SaveUrlInput,
   SaveUrlResult,
   SidebarData,
+  SocialVoice,
+  SocialVoiceRef,
   StoryVoicesSummary,
   StreamFilter,
   StreamItem,
@@ -103,6 +105,7 @@ export interface ReaderStore {
   ) => Promise<void>
   loadStoryVoices: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
   muteSocialAccount: (accountId: number) => Promise<void>
+  unmuteSocialAccount: (accountId: number) => Promise<void>
 
   toggleArticleRead: (articleId: number, isRead?: boolean) => Promise<void>
   toggleClusterRead: (
@@ -595,6 +598,7 @@ export function useReaderStore(
   const selectedEditionIdRef = useRef<number | null>(selectedEditionId)
   const previousCoverageRef = useRef(previousCoverageByKey)
   const loadingCoverageRef = useRef(new Set<string>())
+  const mutedAccountVoicesRef = useRef(new Map<number, Map<string, { inline: SocialVoice[]; also: SocialVoiceRef[]; inlineIndex: number; alsoIndex: number; followedDelta: number }>>())
 
   itemsRef.current = items
   articlesRef.current = articles
@@ -753,6 +757,7 @@ export function useReaderStore(
   )
 
   const restoreSnapshot = useCallback((snapshot: StoreSnapshot) => {
+    itemsRef.current = snapshot.items
     setItems(snapshot.items)
     setArticles(snapshot.articles)
     setSidebar(snapshot.sidebar)
@@ -1055,33 +1060,63 @@ export function useReaderStore(
     async (accountId: number): Promise<void> => {
       const snapshot = captureSnapshot()
       setError(null)
-      setItems((prev) =>
-        prev.map((item) => {
-          const { voices } = item
-          if (!voices) return item
-          const inline = voices.inline_voices ?? []
-          const also = voices.also_voices ?? []
-          const removedInline = inline.filter((v) => v.account_id === accountId)
-          const removedAlso = also.filter((v) => v.account_id === accountId)
-          if (removedInline.length === 0 && removedAlso.length === 0) return item
-          const removedFollowed = [...removedInline, ...removedAlso].filter((v) => v.is_followed).length
-          return {
-            ...item,
-            voices: {
-              ...voices,
-              total_voices: clampZero(voices.total_voices - 1),
-              followed_count: clampZero(voices.followed_count - removedFollowed),
-              inline_voices: inline.filter((v) => v.account_id !== accountId),
-              also_voices: also.filter((v) => v.account_id !== accountId),
-            },
-          }
-        }),
-      )
+      const perItem = new Map<string, { inline: SocialVoice[]; also: SocialVoiceRef[]; inlineIndex: number; alsoIndex: number; followedDelta: number }>()
+      const nextItems = itemsRef.current.map((item) => {
+        const { voices } = item
+        if (!voices) return item
+        const inline = voices.inline_voices ?? []
+        const also = voices.also_voices ?? []
+        const removedInline = inline.filter((v) => v.account_id === accountId)
+        const removedAlso = also.filter((v) => v.account_id === accountId)
+        if (removedInline.length === 0 && removedAlso.length === 0) return item
+        const followedDelta = [...removedInline, ...removedAlso].filter((v) => v.is_followed).length
+        perItem.set(`${item.kind}:${item.id}`, { inline: removedInline, also: removedAlso, inlineIndex: inline.findIndex((v) => v.account_id === accountId), alsoIndex: also.findIndex((v) => v.account_id === accountId), followedDelta })
+        return { ...item, voices: { ...voices, total_voices: clampZero(voices.total_voices - 1), followed_count: clampZero(voices.followed_count - followedDelta), inline_voices: inline.filter((v) => v.account_id !== accountId), also_voices: also.filter((v) => v.account_id !== accountId) } }
+      })
+      if (perItem.size > 0) mutedAccountVoicesRef.current.set(accountId, perItem)
+      itemsRef.current = nextItems
+      setItems(nextItems)
       try {
         await apiClient.setSocialAccountMuted(accountId, true)
       } catch (err) {
+        mutedAccountVoicesRef.current.delete(accountId)
         restoreSnapshot(snapshot)
         setError(describeError(err, 'mute Bluesky account'))
+      }
+    },
+    [captureSnapshot, restoreSnapshot],
+  )
+
+  const unmuteSocialAccount = useCallback(
+    async (accountId: number): Promise<void> => {
+      const snapshot = captureSnapshot()
+      const savedByKey = mutedAccountVoicesRef.current.get(accountId)
+      setError(null)
+      let restoredAny = false
+      if (savedByKey && savedByKey.size > 0) {
+        const nextItems = itemsRef.current.map((item) => {
+          const backup = savedByKey.get(`${item.kind}:${item.id}`)
+          if (!backup || !item.voices) return item
+          restoredAny = true
+          const inline = [...(item.voices.inline_voices ?? [])], also = [...(item.voices.also_voices ?? [])]
+          const seenInline = new Set(inline.map((v) => v.post_id)), seenAlso = new Set(also.map((v) => v.account_id))
+          inline.splice(backup.inlineIndex >= 0 ? Math.min(backup.inlineIndex, inline.length) : inline.length, 0, ...backup.inline.filter((v) => !seenInline.has(v.post_id)))
+          also.splice(backup.alsoIndex >= 0 ? Math.min(backup.alsoIndex, also.length) : also.length, 0, ...backup.also.filter((v) => !seenAlso.has(v.account_id)))
+          return { ...item, voices: { ...item.voices, total_voices: item.voices.total_voices + 1, followed_count: item.voices.followed_count + backup.followedDelta, inline_voices: inline, also_voices: also } }
+        })
+        if (restoredAny) {
+          mutedAccountVoicesRef.current.delete(accountId)
+          itemsRef.current = nextItems
+          setItems(nextItems)
+        }
+      }
+      try {
+        await apiClient.setSocialAccountMuted(accountId, false)
+        if (!restoredAny) await refreshRef.current?.()
+      } catch (err) {
+        if (restoredAny && savedByKey) mutedAccountVoicesRef.current.set(accountId, savedByKey)
+        restoreSnapshot(snapshot)
+        setError(describeError(err, 'unmute social account'))
       }
     },
     [captureSnapshot, restoreSnapshot],
@@ -1106,6 +1141,7 @@ export function useReaderStore(
       selectedEditionIdRef.current = null
       previousCoverageRef.current = {}
       loadingCoverageRef.current.clear()
+      mutedAccountVoicesRef.current.clear()
       setEdition(null)
       setEditionList([])
       setSelectedEditionId(null)
@@ -2504,6 +2540,7 @@ export function useReaderStore(
     loadPreviousCoverage,
     loadStoryVoices,
     muteSocialAccount,
+    unmuteSocialAccount,
 
     toggleArticleRead,
     toggleClusterRead,

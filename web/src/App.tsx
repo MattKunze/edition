@@ -1754,6 +1754,7 @@ function Reader({
                 defaultVoicesCollapsed={defaultVoicesCollapsed}
                 onLoadAllVoices={(kind, id, refreshVoices) => store.loadStoryVoices(kind, id, refreshVoices)}
                 onMuteSocialAccount={(accountId) => store.muteSocialAccount(accountId)}
+                onUnmuteSocialAccount={(accountId) => store.unmuteSocialAccount(accountId)}
                 swipeRightAction={settings.swipeRightAction}
                 swipeLeftAction={settings.swipeLeftAction}
                 peekUnfolded={peekUnfolded}

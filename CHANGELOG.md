@@ -2,13 +2,13 @@
 
 All notable user-facing changes to Edition are documented here. **Settings -> Releases** renders these release notes directly from this file, including offline.
 
-## 2026-12-07: Bluesky Voices, Shared Links, and Social Clustering
+## 2026-12-07: Reading notes, Shared Links, and Social Clustering
 
 ### Added
-- **Bluesky (ATProto) Following links and Voices:** Connect your Bluesky handle and an App Password under **Manage Feeds -> Social** (supporting both `bsky.social` and custom PDS hosts) to pull outbound links shared by people you follow, deduplicate them against RSS and Saved articles, boost multi-sharer stories in ranking, and browse them in a dedicated **Social Links** view.
-- **NerdTicker-style Voices beneath stories:** Stories show a stacked avatar voice pill and an indented Bluesky commentary tray putting people you follow first, filtering out bare link-drops and publisher title repeats into a compact **Also on Bluesky** footer, with **All voices** expansion, per-account mute, and a **Collapse Bluesky voices** option under **Settings -> Reading**.
-- **Linkless social reaction clustering:** Substantive linkless Bluesky posts from people you follow are embedded and matched to related stories and topics using a customizable `social_story_match` prompt under **Settings -> Prompts**, appearing with a **Discussing** badge in the story's Voices tray.
-- **Provider-agnostic social ingestion API:** Added `POST /api/social/ingest` and provider-agnostic social tables so Mastodon, X, Threads, and other collectors can plug into the same Voices and Shared Links pipeline later.
+- **Bluesky (ATProto) following links and reading notes:** Connect your Bluesky handle and an App Password under **Manage Feeds -> Social** (supporting both `bsky.social` and custom PDS hosts) to pull outbound links shared by people you follow, deduplicate them against RSS and Saved articles, boost multi-sharer stories in ranking, and browse them in a dedicated **Social Links** view.
+- **Collapsible Reading notes timeline beneath stories:** Stories show a collapsible **Reading notes** panel (inspired by Nerdticker) with followed and total counts, a timeline-ruled list of substantive commentary putting people you follow first, provenance verbs (`linked it`, `quoted it`, `discussing it`), an **Also passed along by** corroboration line for bare link shares, **Show all notes** expansion, reversible inline account muting with **Undo**, and a **Collapse reading notes** option under **Settings -> Reading**.
+- **Linkless social reaction clustering:** Substantive linkless Bluesky posts from people you follow are embedded and matched to related stories and topics using a customizable `social_story_match` prompt under **Settings -> Prompts**, appearing in **Reading notes** with a `discussing it` label.
+- **Provider-agnostic social ingestion API:** Added `POST /api/social/ingest` and provider-agnostic social tables so Mastodon, X, Threads, and other collectors can plug into the same Reading notes and Social Links pipeline later.
 
 ## 2026-12-05: Release notes, Dark mode, and Passkey sign-in
 

@@ -710,8 +710,8 @@ export function SettingsModal({
                 description="Keep multi-source story links closed until you expand them."
                 value={settings.collapseSources} options={COLLAPSE_SOURCES_OPTIONS}
                 onChange={(collapseSources) => onChange({ collapseSources })} />
-              <PillGroup label="Collapse Bluesky voices"
-                description="Keep Bluesky commentary folded into a compact bar until you tap to expand."
+              <PillGroup label="Collapse reading notes"
+                description="Keep Bluesky and social commentary closed until you expand them."
                 value={settings.collapseVoices} options={COLLAPSE_VOICES_OPTIONS}
                 onChange={(collapseVoices) => onChange({ collapseVoices })} />
             </div>
