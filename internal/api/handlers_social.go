@@ -175,6 +175,7 @@ func (h *handlers) storyVoices(w http.ResponseWriter, r *http.Request) {
 
 // ingestSocialPosts accepts provider-agnostic social posts from external push collectors.
 func (h *handlers) ingestSocialPosts(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !h.requireSocial(w) {
 		return
 	}

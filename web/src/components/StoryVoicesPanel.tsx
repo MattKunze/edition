@@ -41,9 +41,10 @@ function VoiceAvatar({ avatarUrl, name, sizeClass, extraClass = '', testId }: {
       />
     )
   }
+  const compactInitial = sizeClass.includes('h-[18px]') ? initialsFor(name).slice(0, 1) : initialsFor(name)
   return (
-    <span data-testid={testId} aria-hidden="true" className={`${sizeClass} inline-flex shrink-0 items-center justify-center rounded-full bg-cobalt-soft text-[10px] font-semibold text-cobalt ${extraClass}`}>
-      {initialsFor(name)}
+    <span data-testid={testId} aria-hidden="true" className={`${sizeClass} inline-flex shrink-0 items-center justify-center rounded-full bg-cobalt-soft text-[9.5px] font-semibold text-cobalt ${extraClass}`}>
+      {compactInitial}
     </span>
   )
 }
