@@ -16,17 +16,17 @@
   > "Modern RSS gets noisy fast. Meet Edition: a self-hosted feed reader that turns overlapping coverage into one dated front page and cited briefings."
 
 ### Scene 2: Story Clusters & Neutral Briefings (0:06 to 0:17)
-- **Visual:** Real desktop capture (`docs/media/edition-desktop.png`) showing the **Leica firmware 5.0** multi-source story cluster in the gallery-white hairline stream, gently gliding downward (`1.00x -> 1.05x` subtle drift) across the neutral overview, floated camera photo, and nested `Sources (2)` briefs. Subtle bottom caption: *"Multi-source story clusters with neutral briefings."*
+- **Visual:** Real desktop capture (`docs/media/edition-desktop.png`) showing the five-source story cluster in the gallery-white hairline stream, gently gliding downward (`1.00x -> 1.05x` subtle drift) across the neutral overview, floated lead image, nested source briefs, and Previous coverage row. Subtle bottom caption: *"Multi-source story clusters with neutral briefings."*
 - **Narration:**
   > "Instead of ten duplicate posts about the same announcement, Edition groups coverage into one briefing with inline citations, a lead preview, and the original sources nested right underneath."
 
 ### Scene 3: Inline Readable Prose & Keyboard Flow (0:17 to 0:27)
-- **Visual:** Real desktop capture (`scene-reader-open.png`) showing the first source expanded flush inline with hydrated full-text readability (`Show feed text` active) and keycap hints (`j` `k` `→` `←` `+` `-`). Subtle bottom caption: *"Keyboard-first triage and instant full-text readability."*
+- **Visual:** Real desktop capture (`docs/media/edition-reader-open.png`) showing the first source expanded flush inline as extracted full-text prose with author byline (`Feed view` toggle visible) and the remaining source briefs nested underneath. Subtle bottom caption: *"Keyboard-first triage and instant full-text readability."*
 - **Narration:**
   > "Fly through your stream with J and K, tap right arrow to read any source inline with automatic readability extraction, and use plus or minus to boost topics or quietly dim noise without losing chronological order."
 
 ### Scene 4: Custom Prompt-Driven Topics (0:27 to 0:37)
-- **Visual:** Real desktop capture (`docs/media/edition-custom-topics.png`) showing the **Manage topics** dialog with *"Split Keyboards & Firmware"* and its natural-language clustering prompt above the auto-discovered topics list. Subtle bottom caption: *"Describe any custom topic with a name and a prompt."*
+- **Visual:** Real desktop capture (`docs/media/edition-custom-topics.png`) showing the **Manage topics** dialog with the *"Go and Developer Tooling"* custom topic and its natural-language clustering prompt above the auto-discovered topics list, with eighteen live preview matches. Subtle bottom caption: *"Describe any custom topic with a name and a prompt."*
 - **Narration:**
   > "Edition discovers high-level topics automatically, and you can add your own streams with a name and a plain-English prompt. New custom topics scan your recent posts immediately and keep sorting everything that arrives."
 
