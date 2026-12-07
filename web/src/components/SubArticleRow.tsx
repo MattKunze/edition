@@ -17,6 +17,8 @@ export interface SubArticleRowProps {
   onToggleOpen: () => void
   onToggleRead: (isRead: boolean) => void
   onToggleSave: (isSaved: boolean) => void
+  showDivider?: boolean
+  onTimeline?: boolean
 }
 
 const iconButtonClass =
@@ -34,6 +36,8 @@ export function SubArticleRow({
   onToggleOpen,
   onToggleRead,
   onToggleSave,
+  showDivider = false,
+  onTimeline = false,
 }: SubArticleRowProps): JSX.Element {
   const display = cached ?? article
   const brief = articleExcerpt(display)
@@ -45,13 +49,23 @@ export function SubArticleRow({
       data-read={display.is_read ? 'true' : undefined}
       aria-selected={focused}
       style={{ scrollMarginTop: 68 }}
-      className={`rounded-r-md border-l-2 transition-colors duration-150 ${
+      className={`${showDivider ? 'border-t border-border-subtle ' : ''}${
+        onTimeline ? 'relative -ml-[2px] py-2 first:pt-1 last:pb-1 ' : ''
+      }min-w-0 break-words rounded-r-md border-l-2 transition-colors duration-150 ${
         focused
           ? 'border-l-cobalt bg-cobalt-soft/75'
           : 'border-l-transparent hover:bg-surface/80'
       }`}
     >
-      <div className="py-2 pl-3 pr-2">
+      {onTimeline ? (
+        <span
+          aria-hidden="true"
+          className={`absolute -left-[20px] top-[14px] h-[7px] w-[7px] rounded-full ${
+            display.is_read ? 'border-[1.5px] border-subtle bg-canvas' : 'bg-muted'
+          }`}
+        />
+      ) : null}
+      <div className={onTimeline ? 'pl-2.5 pr-1' : 'py-2 pl-3 pr-2'}>
         <div className="flex items-start gap-2">
           <button
             type="button"
@@ -82,7 +96,7 @@ export function SubArticleRow({
               </time>
             </span>
             <span
-              className={`mt-1 text-[15px] font-medium leading-[1.35] ${
+              className={`mt-1 max-w-full break-words text-[15px] font-medium leading-[1.35] ${
                 display.is_read ? 'text-muted' : 'text-ink'
               }`}
             >
@@ -90,7 +104,7 @@ export function SubArticleRow({
             </span>
             {!open && brief ? (
               <span
-                className={`mt-1 line-clamp-3 max-w-[64ch] text-[14px] leading-[1.58] ${
+                className={`mt-1 line-clamp-3 max-w-[64ch] break-words text-[14px] leading-[1.58] ${
                   display.is_read ? 'text-subtle' : 'text-muted'
                 }`}
               >
