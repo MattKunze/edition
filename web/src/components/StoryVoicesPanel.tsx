@@ -65,7 +65,7 @@ function VoiceRow({ voice, expanded, showDivider, onMute }: {
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {age ? <time dateTime={voice.posted_at} className="shrink-0 text-[11.5px] tabular-nums text-subtle">{age}</time> : null}
           <button type="button" aria-label={`Mute @${voice.handle}`} onClick={() => onMute(voice.account_id, displayName)}
-            className="inline-flex min-h-[44px] shrink-0 items-center rounded px-1.5 text-[11.5px] text-subtle transition-colors hover:bg-surface-hover hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[26px]">
+            className="inline-flex min-h-[44px] -my-2.5 shrink-0 items-center rounded px-1.5 text-[11.5px] text-subtle transition-colors hover:bg-surface-hover hover:text-crimson focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:my-0 sm:min-h-[26px]">
             Mute
           </button>
         </span>
@@ -161,26 +161,31 @@ export function StoryVoicesPanel({
   }
 
   const handleMute = async (id: number, displayName: string): Promise<void> => {
+    const gen = fetchGenRef.current
     setMuteError(null)
     setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), { accountId: id, displayName }])
     try {
       const ok = await onMuteAccount?.(id)
-      if (ok === false) {
+      if (ok === false && fetchGenRef.current === gen) {
         setMutedUndo((prev) => prev.filter((u) => u.accountId !== id))
         setMuteError('Could not mute account.')
       }
     } catch (err) {
-      setMutedUndo((prev) => prev.filter((u) => u.accountId !== id))
-      setMuteError(err instanceof Error && err.message ? err.message : 'Could not mute account.')
+      if (fetchGenRef.current === gen) {
+        setMutedUndo((prev) => prev.filter((u) => u.accountId !== id))
+        setMuteError(err instanceof Error && err.message ? err.message : 'Could not mute account.')
+      }
     }
   }
 
   const handleUndoMute = async (id: number): Promise<void> => {
+    const gen = fetchGenRef.current
     const entry = mutedUndo.find((u) => u.accountId === id)
     setMuteError(null)
     setMutedUndo((prev) => prev.filter((u) => u.accountId !== id))
     try {
       const ok = await onUnmuteAccount?.(id)
+      if (fetchGenRef.current !== gen) return
       if (ok === false) {
         if (entry) setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), entry])
         setMuteError('Could not unmute account.')
@@ -188,8 +193,10 @@ export function StoryVoicesPanel({
       }
       if (loadedVoices && ![...(loadedVoices.inline_voices ?? []), ...(loadedVoices.also_voices ?? [])].some((v) => v.account_id === id)) setLoadedVoices(null)
     } catch (err) {
-      if (entry) setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), entry])
-      setMuteError(err instanceof Error && err.message ? err.message : 'Could not unmute account.')
+      if (fetchGenRef.current === gen) {
+        if (entry) setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), entry])
+        setMuteError(err instanceof Error && err.message ? err.message : 'Could not unmute account.')
+      }
     }
   }
 
