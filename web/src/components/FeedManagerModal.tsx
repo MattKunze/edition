@@ -297,6 +297,7 @@ export function FeedManagerModal({
 
   // Reset modal state on open or when opening directly on a target feed.
   useEffect(() => {
+    setConnectForm(INITIAL_CONNECT_FORM)
     if (!open) return
     socialGenRef.current += 1
     setActiveTab(initialTab === 'social' && onLoadSocialSources ? 'social' : 'feeds')

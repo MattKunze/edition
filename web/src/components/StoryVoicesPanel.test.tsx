@@ -373,4 +373,49 @@ describe('StoryVoicesPanel', () => {
     expect(screen.queryByText('Alice take')).not.toBeInTheDocument()
     expect(screen.getByText('Bob take')).toBeInTheDocument()
   })
+
+  it('rolls back muted state and shows an alert when onMuteAccount rejects', async () => {
+    let rejectMute!: (err: Error) => void
+    const onMuteAccount = vi
+      .fn<NonNullable<StoryVoicesPanelProps['onMuteAccount']>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectMute = reject
+          }),
+      )
+      .mockResolvedValueOnce(undefined)
+
+    renderPanel({
+      voices: {
+        total_voices: 2,
+        followed_count: 1,
+        inline_voices: [
+          makeVoice({ post_id: 1, account_id: 101, handle: 'alice.bsky.social', display_name: 'Alice', is_followed: true, text: 'Alice take' }),
+          makeVoice({ post_id: 2, account_id: 102, handle: 'bob.bsky.social', display_name: 'Bob', is_followed: false, text: 'Bob take' }),
+        ],
+        also_voices: [],
+      },
+      onMuteAccount,
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mute @alice.bsky.social' }))
+    expect(onMuteAccount).toHaveBeenCalledWith(101)
+    expect(screen.queryByText('Alice take')).not.toBeInTheDocument()
+
+    await act(async () => {
+      rejectMute(new Error('Mute failed on server'))
+    })
+
+    expect(screen.getByText('Alice take')).toBeInTheDocument()
+    expect(screen.getByText('Bob take')).toBeInTheDocument()
+    expect(screen.getByTestId('story-voices-toggle')).toHaveTextContent('1 from follows · 2 voices')
+    expect(screen.getByRole('alert')).toHaveTextContent('Mute failed on server')
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Mute @alice.bsky.social' }))
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText('Alice take')).not.toBeInTheDocument()
+  })
 })

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -341,5 +342,38 @@ describe('FeedManagerModal Social pane', () => {
     await waitFor(() =>
       expect(screen.queryByText('@noisy.bsky.social')).not.toBeInTheDocument(),
     )
+  })
+
+  it('clears partially entered Bluesky handle and App Password when closed without submitting', async () => {
+    const user = userEvent.setup()
+    const baseProps = makeModalProps({ initialTab: 'social' })
+    function ModalHarness() {
+      const [open, setOpen] = useState(true)
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Reopen modal
+          </button>
+          <FeedManagerModal {...baseProps} open={open} onClose={() => setOpen(false)} />
+        </>
+      )
+    }
+
+    render(<ModalHarness />)
+
+    const handleInput = await screen.findByLabelText('Bluesky handle')
+    const passwordInput = screen.getByLabelText('App Password')
+    await user.type(handleInput, 'jesse.bsky.social')
+    await user.type(passwordInput, 'abcd-efgh-ijkl-mnop')
+    expect(handleInput).toHaveValue('jesse.bsky.social')
+    expect(passwordInput).toHaveValue('abcd-efgh-ijkl-mnop')
+
+    await user.click(screen.getByRole('button', { name: 'Close feed manager' }))
+    expect(screen.queryByRole('dialog', { name: 'Manage feeds' })).not.toBeInTheDocument()
+    expect(baseProps.onConnectBluesky).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Reopen modal' }))
+    expect(await screen.findByLabelText('Bluesky handle')).toHaveValue('')
+    expect(screen.getByLabelText('App Password')).toHaveValue('')
   })
 })

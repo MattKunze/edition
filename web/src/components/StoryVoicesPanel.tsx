@@ -95,10 +95,11 @@ export function StoryVoicesPanel({
   const [loadingAll, setLoadingAll] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [mutedIds, setMutedIds] = useState<ReadonlySet<number>>(() => new Set())
+  const [muteError, setMuteError] = useState<string | null>(null)
 
   useEffect(() => { setOpen(!defaultCollapsed) }, [defaultCollapsed])
   useEffect(() => {
-    setExpandedAll(false); setLoadedVoices(null); setLoadingAll(false); setLoadError(null)
+    setExpandedAll(false); setLoadedVoices(null); setLoadingAll(false); setLoadError(null); setMuteError(null)
   }, [storyKind, storyId])
 
   const summary = loadedVoices ?? voices
@@ -143,6 +144,21 @@ export function StoryVoicesPanel({
       .finally(() => setLoadingAll(false))
   }
 
+  const handleMute = async (id: number): Promise<void> => {
+    setMuteError(null)
+    setMutedIds((prev) => new Set(prev).add(id))
+    try {
+      await onMuteAccount?.(id)
+    } catch (err) {
+      setMutedIds((prev) => {
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
+      setMuteError(err instanceof Error && err.message ? err.message : 'Could not mute account.')
+    }
+  }
+
   return (
     <div className="mt-2.5 min-w-0">
       <button
@@ -166,10 +182,7 @@ export function StoryVoicesPanel({
           {visibleInline.length > 0 ? (
             <ul className="space-y-2.5">
               {visibleInline.map((voice) => (
-                <VoiceRow key={voice.post_id} voice={voice} expanded={expandedAll} onMute={(id) => {
-                  setMutedIds((prev) => new Set(prev).add(id))
-                  void Promise.resolve(onMuteAccount?.(id)).catch(() => {})
-                }} />
+                <VoiceRow key={voice.post_id} voice={voice} expanded={expandedAll} onMute={(id) => void handleMute(id)} />
               ))}
             </ul>
           ) : null}
@@ -210,6 +223,7 @@ export function StoryVoicesPanel({
               <button type="button" onClick={() => fetchAll(true)} className="rounded-full border border-border bg-canvas px-2.5 py-0.5 text-[12px] font-medium text-prose hover:bg-surface-hover hover:text-ink">Retry</button>
             </div>
           ) : null}
+          {muteError ? <p role="alert" className="mt-2 text-[12.5px] text-crimson">{muteError}</p> : null}
         </div>
       ) : null}
     </div>
