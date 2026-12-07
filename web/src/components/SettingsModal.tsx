@@ -3,7 +3,7 @@ import type { APIToken, AuthStatus, CreateTokenResult, PasskeyRecord, PromptSett
 import type { ReleaseNoteEntry } from '../lib/changelog'
 import type {
   CardViewPreference, CollapseSourcesPreference, DuoGutterPreference,
-  SwipeAction, TextSizePreference, ThemePreference, UxSettings,
+  CollapseVoicesPreference, SwipeAction, TextSizePreference, ThemePreference, UxSettings,
 } from '../lib/uxSettings'
 import { isPasskeySupported, suggestedPasskeyDeviceName } from '../lib/webauthn'
 
@@ -55,6 +55,11 @@ const CARD_VIEW_OPTIONS: ReadonlyArray<PillOption<CardViewPreference>> = [
 ]
 
 const COLLAPSE_SOURCES_OPTIONS: ReadonlyArray<PillOption<CollapseSourcesPreference>> = [
+  { value: 'mobile', label: 'Mobile only' }, { value: 'always', label: 'Always' },
+  { value: 'never', label: 'Never' },
+]
+
+const COLLAPSE_VOICES_OPTIONS: ReadonlyArray<PillOption<CollapseVoicesPreference>> = [
   { value: 'mobile', label: 'Mobile only' }, { value: 'always', label: 'Always' },
   { value: 'never', label: 'Never' },
 ]
@@ -705,6 +710,10 @@ export function SettingsModal({
                 description="Keep multi-source story links closed until you expand them."
                 value={settings.collapseSources} options={COLLAPSE_SOURCES_OPTIONS}
                 onChange={(collapseSources) => onChange({ collapseSources })} />
+              <PillGroup label="Collapse Bluesky voices"
+                description="Keep Bluesky commentary folded into a compact bar until you tap to expand."
+                value={settings.collapseVoices} options={COLLAPSE_VOICES_OPTIONS}
+                onChange={(collapseVoices) => onChange({ collapseVoices })} />
             </div>
           </section>
 

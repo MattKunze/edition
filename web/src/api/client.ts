@@ -4,6 +4,7 @@ import type {
   AuthStatus,
   BulkReadResult,
   Category,
+  ConnectBlueskyInput,
   CreateTokenResult,
   DeviceAuthDecision,
   DeviceAuthLookup,
@@ -27,6 +28,10 @@ import type {
   SaveResult,
   SidebarData,
   SidebarFeed,
+  SocialAccount,
+  SocialSource,
+  SocialSourcesResponse,
+  StoryVoicesSummary,
   StreamFilter,
   StreamItem,
   StreamPage,
@@ -36,6 +41,7 @@ import type {
   TopicPreview,
   TopicRecord,
   UpdateSavedInput,
+  UpdateSocialSourceInput,
 } from './types'
 
 export class ApiError extends Error {
@@ -86,11 +92,22 @@ function arrayOrEmpty<T>(value: T[] | null | undefined): T[] {
   return Array.isArray(value) ? value : []
 }
 
+function normalizeStoryVoices(voices: StoryVoicesSummary): StoryVoicesSummary {
+  return {
+    ...voices,
+    inline_voices: arrayOrEmpty(voices.inline_voices).map((voice) =>
+      voice.reposted_by !== undefined ? { ...voice, reposted_by: arrayOrEmpty(voice.reposted_by) } : voice,
+    ),
+    also_voices: arrayOrEmpty(voices.also_voices),
+  }
+}
+
 function normalizeStreamItem(item: StreamItem): StreamItem {
   return {
     ...item,
     articles: arrayOrEmpty(item.articles),
     topics: arrayOrEmpty(item.topics),
+    ...(item.voices ? { voices: normalizeStoryVoices(item.voices) } : {}),
   }
 }
 
@@ -534,4 +551,21 @@ export const apiClient = {
     jsonRequest<CreateTokenResult>('/api/settings/tokens', 'POST', { name }),
   deleteToken: (id: number) =>
     request<void>(`/api/settings/tokens/${id}`, { method: 'DELETE' }),
+
+  async listSocialSources(): Promise<SocialSourcesResponse> {
+    const data = await request<SocialSourcesResponse>('/api/social/sources')
+    return { sources: arrayOrEmpty(data.sources), muted_accounts: arrayOrEmpty(data.muted_accounts) }
+  },
+  connectBluesky: async (input: ConnectBlueskyInput): Promise<SocialSource> =>
+    (await jsonRequest<{ source: SocialSource }>('/api/social/sources/bluesky', 'POST', input)).source,
+  updateSocialSource: async (id: number, patch: UpdateSocialSourceInput): Promise<SocialSource> =>
+    (await jsonRequest<{ source: SocialSource }>(`/api/social/sources/${id}`, 'PATCH', patch)).source,
+  disconnectSocialSource: (id: number): Promise<{ status: string }> =>
+    request<{ status: string }>(`/api/social/sources/${id}`, { method: 'DELETE' }),
+  syncSocialSource: (id: number): Promise<{ status: string }> =>
+    request<{ status: string }>(`/api/social/sources/${id}/sync`, { method: 'POST' }),
+  setSocialAccountMuted: async (id: number, muted: boolean): Promise<SocialAccount> =>
+    (await jsonRequest<{ account: SocialAccount }>(`/api/social/accounts/${id}/mute`, 'POST', { muted })).account,
+  getStoryVoices: async (kind: 'cluster' | 'article', id: number, refresh = false): Promise<StoryVoicesSummary> =>
+    normalizeStoryVoices(await request<StoryVoicesSummary>(`/api/stories/${kind}/${id}/voices?refresh=${refresh ? '1' : '0'}`)),
 }

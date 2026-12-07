@@ -4,12 +4,14 @@ import {
   DEFAULT_UX_SETTINGS,
   STORAGE_KEY,
   areSourcesCollapsedByDefault,
+  areVoicesCollapsedByDefault,
   isCompactCardView,
   loadUxSettings,
   saveUxSettings,
   useUxSettings,
   type CardViewPreference,
   type CollapseSourcesPreference,
+  type CollapseVoicesPreference,
   type UxSettings,
 } from './uxSettings'
 
@@ -17,6 +19,7 @@ const CUSTOM: UxSettings = {
   autoMarkReadOnScroll: false,
   cardView: 'full',
   collapseSources: 'never',
+  collapseVoices: 'never',
   swipeRightAction: 'mute',
   swipeLeftAction: 'off',
   duoGutterMode: 'bottom',
@@ -64,6 +67,7 @@ describe('uxSettings storage', () => {
         autoMarkReadOnScroll: 'yes',
         cardView: 'huge',
         collapseSources: 'sometimes',
+        collapseVoices: 'sometimes',
         swipeRightAction: 'mute',
         swipeLeftAction: 'delete',
         duoGutterMode: 'diagonal',
@@ -90,6 +94,27 @@ describe('uxSettings storage', () => {
       cardView: 'compact',
       collapseSources: 'always',
     })
+  })
+
+  it('defaults collapseVoices to mobile and supports round-trip and legacy coercion', () => {
+    expect(DEFAULT_UX_SETTINGS.collapseVoices).toBe('mobile')
+    expect(loadUxSettings().collapseVoices).toBe('mobile')
+
+    const legacy: Partial<UxSettings> = { ...DEFAULT_UX_SETTINGS }
+    delete legacy.collapseVoices
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(legacy))
+    expect(loadUxSettings()).toEqual(DEFAULT_UX_SETTINGS)
+
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ collapseVoices: 'invalid' }),
+    )
+    expect(loadUxSettings().collapseVoices).toBe('mobile')
+
+    for (const value of ['mobile', 'always', 'never'] as const) {
+      saveUxSettings({ ...DEFAULT_UX_SETTINGS, collapseVoices: value })
+      expect(loadUxSettings().collapseVoices).toBe(value)
+    }
   })
 
   it('defaults the theme preference to system', () => {
@@ -166,6 +191,17 @@ describe('viewport preference helpers', () => {
     ['never', false, false],
   ]
 
+  const COLLAPSE_VOICES_CASES: ReadonlyArray<
+    [CollapseVoicesPreference, boolean, boolean]
+  > = [
+    ['mobile', true, true],
+    ['mobile', false, false],
+    ['always', true, true],
+    ['always', false, true],
+    ['never', true, false],
+    ['never', false, false],
+  ]
+
   it.each(CARD_VIEW_CASES)(
     'isCompactCardView(%s, mobile=%s) is %s',
     (cardView, mobile, expected) => {
@@ -177,6 +213,13 @@ describe('viewport preference helpers', () => {
     'areSourcesCollapsedByDefault(%s, mobile=%s) is %s',
     (collapseSources, mobile, expected) => {
       expect(areSourcesCollapsedByDefault(collapseSources, mobile)).toBe(expected)
+    },
+  )
+
+  it.each(COLLAPSE_VOICES_CASES)(
+    'areVoicesCollapsedByDefault(%s, mobile=%s) is %s',
+    (collapseVoices, mobile, expected) => {
+      expect(areVoicesCollapsedByDefault(collapseVoices, mobile)).toBe(expected)
     },
   )
 })

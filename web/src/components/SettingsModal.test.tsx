@@ -250,6 +250,25 @@ describe('SettingsModal', () => {
     expect(props.onChange).toHaveBeenCalledWith({ collapseSources: 'mobile' })
   })
 
+  it('shows Collapse Bluesky voices default and updates every option', async () => {
+    const user = userEvent.setup()
+    const props = renderModal()
+    const group = screen.getByRole('group', {
+      name: 'Collapse Bluesky voices',
+    })
+
+    expect(within(group).getByRole('button', { name: 'Mobile only' })).toHaveAttribute('aria-pressed', 'true')
+
+    await user.click(within(group).getByRole('button', { name: 'Always' }))
+    expect(props.onChange).toHaveBeenCalledWith({ collapseVoices: 'always' })
+
+    await user.click(within(group).getByRole('button', { name: 'Never' }))
+    expect(props.onChange).toHaveBeenCalledWith({ collapseVoices: 'never' })
+
+    await user.click(within(group).getByRole('button', { name: 'Mobile only' }))
+    expect(props.onChange).toHaveBeenCalledWith({ collapseVoices: 'mobile' })
+  })
+
   it('changes every swipe right action', async () => {
     const user = userEvent.setup()
     const props = renderModal()

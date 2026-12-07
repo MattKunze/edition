@@ -7,7 +7,7 @@
 const SHELL_CACHE = 'edition-shell-v3'
 const ASSET_CACHE = 'edition-assets-v2'
 const FONT_CACHE = 'edition-fonts-v1'
-const API_CACHE = 'edition-api-v3'
+const API_CACHE = 'edition-api-v4'
 const IMAGE_CACHE = 'edition-images-v1'
 const ACTIVE_CACHES = new Set([
   SHELL_CACHE,
@@ -520,6 +520,7 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/api/') &&
     !url.pathname.startsWith('/api/auth/') &&
     !url.pathname.startsWith('/api/settings/') &&
+    !url.pathname.startsWith('/api/social/sources') &&
     url.pathname !== '/api/sync' &&
     url.pathname !== '/api/health' &&
     url.pathname !== '/api/feeds/opml'

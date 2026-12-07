@@ -134,7 +134,7 @@ export function Sidebar({
 
   function isSelected(scope: StreamScope, id?: number): boolean {
     if (activeScope !== scope) return false
-    if (scope === 'frontpage' || scope === 'all' || scope === 'saved') return true
+    if (scope === 'frontpage' || scope === 'all' || scope === 'saved' || scope === 'social') return true
     return scopeId === id
   }
 
@@ -196,6 +196,20 @@ export function Sidebar({
                 {sidebar?.saved_count ?? 0}
               </span>
             </button>
+            {sidebar?.social_connected ? (
+              <button
+                type="button"
+                data-testid="scope-social"
+                aria-current={isSelected('social') ? 'page' : undefined}
+                onClick={() => onSelectScope('social')}
+                className={`${rowBase} ${isSelected('social') ? rowSelected : rowIdle}`}
+              >
+                <span className="min-w-0 flex-1 truncate">Social Links</span>{' '}
+                <span className="shrink-0 text-[13px] tabular-nums text-muted">
+                  {sidebar.social_unread ?? 0}
+                </span>
+              </button>
+            ) : null}
           </nav>
 
           <section className="mt-6">

@@ -1,7 +1,8 @@
 import { useEffect, useState, type JSX } from 'react'
-import type { Article } from '../api/types'
+import type { Article, StoryVoicesSummary } from '../api/types'
 import { sanitizeHtml } from '../lib/sanitizeHtml'
 import { safeExternalUrl } from '../lib/url'
+import { StoryVoicesPanel } from './StoryVoicesPanel'
 
 export interface ExpandedArticleProps {
   article: Article
@@ -22,6 +23,10 @@ export interface ExpandedArticleProps {
    * nested card padding so the prose sits flush inside its parent.
    */
   embedded?: boolean
+  voices?: StoryVoicesSummary
+  defaultVoicesCollapsed?: boolean
+  onLoadAllVoices?: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
+  onMuteSocialAccount?: (accountId: number) => Promise<void> | void
 }
 
 const actionButtonClass =
@@ -57,6 +62,10 @@ export function ExpandedArticle({
   onDeleteSaved,
   showFeedback = true,
   embedded = false,
+  voices,
+  defaultVoicesCollapsed = false,
+  onLoadAllVoices,
+  onMuteSocialAccount,
 }: ExpandedArticleProps): JSX.Element {
   const [showExtracted, setShowExtracted] = useState(true)
   const [busy, setBusy] = useState<'' | 'refetch' | 'note' | 'delete'>('')
@@ -245,6 +254,10 @@ export function ExpandedArticle({
         ) : (
           <p className="mt-4 text-sm text-muted">No content available.</p>
         )}
+
+        {!embedded && voices && voices.total_voices > 0 ? (
+          <StoryVoicesPanel storyKind="article" storyId={article.id} voices={voices} defaultCollapsed={defaultVoicesCollapsed} onLoadAllVoices={onLoadAllVoices} onMuteAccount={onMuteSocialAccount} />
+        ) : null}
 
         <div
           role="group"

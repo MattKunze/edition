@@ -10,6 +10,7 @@ import type {
   SidebarData,
   StreamItem,
   StreamPage,
+  StoryVoicesSummary,
   SyncSnapshot,
   TopicBadge,
 } from '../api/types'
@@ -3082,5 +3083,275 @@ describe('useReaderStore', () => {
     expect(result.current.items).toEqual([])
     expect(result.current.sidebar).toBeNull()
     expect(await baseStore.loadAuth()).toMatchObject({ authenticated: false })
+  })
+
+  it('TestSocialScopeFilterSortUnreadAndOfflineStreamCache', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    let online = true
+    const onLineSpy = vi
+      .spyOn(navigator, 'onLine', 'get')
+      .mockImplementation(() => online)
+
+    const socialItem: StreamItem = {
+      ...standaloneItem(90, 50),
+      feed_kind: 'social',
+      feed_title: 'Bluesky',
+      headline: 'Shared link from Bluesky',
+    }
+    const socialSidebar: SidebarData = {
+      ...clone(sidebarFixture),
+      social_unread: 3,
+      social_connected: true,
+      feeds: [
+        ...clone(sidebarFixture.feeds),
+        {
+          id: 50,
+          kind: 'social',
+          title: 'Bluesky',
+          url: 'https://bsky.app',
+          unread_count: 3,
+          error_count: 0,
+          paused: false,
+        },
+      ],
+    }
+
+    let socialUnread = 3
+    let settleMark!: (r: Response) => void
+    installFetch(
+      readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse(clone({ ...socialSidebar, social_unread: socialUnread })),
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('scope') === 'social'
+            ? jsonResponse({
+                items: [clone(socialItem)],
+                next_cursor: null,
+                has_more: false,
+              })
+            : jsonResponse(clone(streamPageFixture)),
+        'POST /api/articles/90/read': () => {
+          socialUnread = 2
+          return jsonResponse({ is_read: true, article_id: 90 })
+        },
+        'POST /api/stream/mark-all-read': () =>
+          new Promise<Response>((resolve) => {
+            settleMark = resolve
+          }),
+        'GET /api/sync': () =>
+          jsonResponse({
+            server_time: '2026-12-07T01:00:00Z',
+            full: true,
+            sidebar: clone(socialSidebar),
+            clusters: [],
+            articles: [articleFixture(10, 1, 'Non-social corpus item')],
+            active_cluster_ids: [],
+          }),
+      }),
+    )
+
+    try {
+      const { result, unmount } = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() => expect(result.current.authLoading).toBe(false))
+      await waitFor(() =>
+        expect(result.current.syncMeta?.articleCount).toBe(1),
+      )
+
+      // Leaving saved -> social restores ranked sort and unread filter.
+      act(() => {
+        result.current.selectScope('saved', null)
+      })
+      expect(result.current.sort).toBe('chrono')
+      act(() => {
+        result.current.selectScope('social', null)
+      })
+      expect(result.current.scope).toBe('social')
+      expect(result.current.filter).toBe('unread')
+      expect(result.current.sort).toBe('ranked')
+
+      await act(async () => {
+        await result.current.refresh()
+      })
+      expect(result.current.items.map((i) => i.id)).toEqual([90])
+      expect(result.current.sidebar?.social_unread).toBe(3)
+
+      // Reading a social item decrements social_unread.
+      await act(async () => {
+        await result.current.toggleArticleRead(90, true)
+      })
+      expect(result.current.sidebar?.social_unread).toBe(2)
+
+      // Mark all read in social scope zeroes social_unread.
+      let markPromise!: Promise<void>
+      act(() => {
+        markPromise = result.current.markAllRead()
+      })
+      expect(result.current.sidebar?.social_unread).toBe(0)
+      await act(async () => {
+        socialUnread = 0
+        settleMark(jsonResponse({ affected_article_ids: [90] }))
+        await markPromise
+      })
+      expect(result.current.sidebar?.social_unread).toBe(0)
+      unmount()
+
+      // Offline cold boot with populated corpus still falls back to cached social stream.
+      online = false
+      const offlineHook = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() =>
+        expect(offlineHook.result.current.auth?.authenticated).toBe(true),
+      )
+      act(() => {
+        offlineHook.result.current.selectScope('social', null)
+      })
+      await act(async () => {
+        await offlineHook.result.current.refresh()
+      })
+      expect(offlineHook.result.current.items.map((i) => i.id)).toEqual([90])
+      offlineHook.unmount()
+    } finally {
+      onLineSpy.mockRestore()
+    }
+  })
+
+  it('TestLoadStoryVoicesUpdatesMatchingItem', async () => {
+    const voices: StoryVoicesSummary = {
+      total_voices: 2,
+      followed_count: 1,
+      inline_voices: [
+        {
+          post_id: 1,
+          account_id: 501,
+          platform: 'bluesky',
+          remote_id: 'at://did:plc:501/app.bsky.feed.post/1',
+          post_url: 'https://bsky.app/profile/alice.bsky.social/post/1',
+          handle: 'alice.bsky.social',
+          is_followed: true,
+          text: 'Great read',
+          match_kind: 'link',
+          like_count: 5,
+          repost_count: 1,
+          reply_count: 0,
+          quote_count: 0,
+          posted_at: '2026-12-07T01:00:00Z',
+        },
+      ],
+      also_voices: [
+        {
+          account_id: 502,
+          platform: 'bluesky',
+          handle: 'carol.bsky.social',
+          post_url: 'https://bsky.app/profile/carol.bsky.social/post/2',
+          is_followed: false,
+        },
+      ],
+    }
+    const fetchMock = installFetch(
+      readerRoutes({
+        'GET /api/stories/cluster/100/voices': () => jsonResponse(clone(voices)),
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+
+    let loaded!: StoryVoicesSummary
+    await act(async () => {
+      loaded = await result.current.loadStoryVoices('cluster', 100, true)
+    })
+
+    expect(loaded).toEqual(voices)
+    expect(findItem(result.current.items, 'cluster', 100).voices).toEqual(voices)
+    expect(findItem(result.current.items, 'article', 20).voices).toBeUndefined()
+    const call = fetchMock.mock.calls.find(([input]) =>
+      String(input).startsWith('/api/stories/cluster/100/voices'),
+    )
+    expect(String(call?.[0])).toBe('/api/stories/cluster/100/voices?refresh=1')
+  })
+
+  it('TestMuteSocialAccountOptimisticallyRemovesVoicesAndRollsBackOnError', async () => {
+    const initialVoices: StoryVoicesSummary = {
+      total_voices: 3,
+      followed_count: 2,
+      inline_voices: [
+        {
+          post_id: 1,
+          account_id: 501,
+          platform: 'bluesky',
+          remote_id: 'at://did:plc:501/app.bsky.feed.post/1',
+          post_url: 'https://bsky.app/profile/alice.bsky.social/post/1',
+          handle: 'alice.bsky.social',
+          is_followed: true,
+          match_kind: 'link',
+          like_count: 5,
+          repost_count: 1,
+          reply_count: 0,
+          quote_count: 0,
+          posted_at: '2026-12-07T01:00:00Z',
+        },
+        {
+          post_id: 2,
+          account_id: 502,
+          platform: 'bluesky',
+          remote_id: 'at://did:plc:502/app.bsky.feed.post/2',
+          post_url: 'https://bsky.app/profile/bob.bsky.social/post/2',
+          handle: 'bob.bsky.social',
+          is_followed: true,
+          match_kind: 'quote_link',
+          like_count: 2,
+          repost_count: 0,
+          reply_count: 0,
+          quote_count: 0,
+          posted_at: '2026-12-07T01:10:00Z',
+        },
+      ],
+      also_voices: [
+        {
+          account_id: 503,
+          platform: 'bluesky',
+          handle: 'carol.bsky.social',
+          post_url: 'https://bsky.app/profile/carol.bsky.social/post/3',
+          is_followed: false,
+        },
+      ],
+    }
+    let settleMute!: {
+      resolve: (r: Response) => void
+      reject: (e: unknown) => void
+    }
+    const mutePage: StreamPage = {
+      items: [{ ...clone(clusterItem), voices: clone(initialVoices) }, clone(articleItem)],
+      has_more: false,
+    }
+    installFetch(
+      readerRoutes({
+        'GET /api/stream': () => jsonResponse(clone(mutePage)),
+        'POST /api/social/accounts/501/mute': () =>
+          new Promise<Response>((resolve, reject) => {
+            settleMute = { resolve, reject }
+          }),
+      }),
+    )
+
+    const { result } = await renderLoadedStore()
+
+    let mutePromise!: Promise<void>
+    act(() => {
+      mutePromise = result.current.muteSocialAccount(501)
+    })
+
+    const optimisticVoices = findItem(result.current.items, 'cluster', 100).voices!
+    expect(optimisticVoices.total_voices).toBe(2)
+    expect(optimisticVoices.followed_count).toBe(1)
+    expect(optimisticVoices.inline_voices?.map((v) => v.account_id)).toEqual([502])
+    expect(optimisticVoices.also_voices?.map((v) => v.account_id)).toEqual([503])
+
+    await act(async () => {
+      settleMute.reject(new Error('network error'))
+      await mutePromise
+    })
+
+    const rolledBackVoices = findItem(result.current.items, 'cluster', 100).voices!
+    expect(rolledBackVoices).toEqual(initialVoices)
+    expect(result.current.error).toBe("Couldn't mute Bluesky account. Please try again.")
   })
 })

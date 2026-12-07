@@ -14,6 +14,7 @@ import type {
   SaveUrlInput,
   SaveUrlResult,
   SidebarData,
+  StoryVoicesSummary,
   StreamFilter,
   StreamItem,
   StreamScope,
@@ -100,6 +101,8 @@ export interface ReaderStore {
     id: number,
     refresh?: boolean,
   ) => Promise<void>
+  loadStoryVoices: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
+  muteSocialAccount: (accountId: number) => Promise<void>
 
   toggleArticleRead: (articleId: number, isRead?: boolean) => Promise<void>
   toggleClusterRead: (
@@ -295,6 +298,9 @@ function adjustSidebarReadCounts(
   return {
     ...sidebar,
     all_unread: manual ? sidebar.all_unread : clampZero(sidebar.all_unread + delta),
+    ...(item.feed_kind === 'social' && sidebar.social_unread !== undefined
+      ? { social_unread: clampZero(sidebar.social_unread + delta) }
+      : {}),
     saved_count: clampZero(sidebar.saved_count + savedDelta),
     topics: manual ? sidebar.topics : sidebar.topics.map((topic) =>
       topicIds.has(topic.id)
@@ -347,6 +353,11 @@ function zeroScopeUnread(
         topic.id === scopeId ? { ...topic, unread_count: 0 } : topic,
       ),
     }
+  }
+  if (scope === 'social') {
+    return sidebar.social_unread === undefined
+      ? sidebar
+      : { ...sidebar, social_unread: 0 }
   }
   return sidebar
 }
@@ -641,7 +652,7 @@ export function useReaderStore(
       }
 
       const hasCorpus = corpus.articles.length > 0 || corpus.clusters.length > 0
-      if (hasCorpus) {
+      if (hasCorpus && streamQuery.scope !== 'social') {
         const local = queryLocalStream(corpus, { ...streamQuery, limit: 250 })
         if (local.sidebar) {
           setSidebar(local.sidebar)
@@ -1031,6 +1042,51 @@ export function useReaderStore(
     [offlineStore],
   )
 
+  const loadStoryVoices = useCallback(
+    async (kind: 'cluster' | 'article', id: number, refresh = false): Promise<StoryVoicesSummary> => {
+      const summary = await apiClient.getStoryVoices(kind, id, refresh)
+      setItems((prev) => prev.map((item) => (item.kind === kind && item.id === id ? { ...item, voices: summary } : item)))
+      return summary
+    },
+    [],
+  )
+
+  const muteSocialAccount = useCallback(
+    async (accountId: number): Promise<void> => {
+      const snapshot = captureSnapshot()
+      setError(null)
+      setItems((prev) =>
+        prev.map((item) => {
+          const { voices } = item
+          if (!voices) return item
+          const inline = voices.inline_voices ?? []
+          const also = voices.also_voices ?? []
+          const removedInline = inline.filter((v) => v.account_id === accountId)
+          const removedAlso = also.filter((v) => v.account_id === accountId)
+          if (removedInline.length === 0 && removedAlso.length === 0) return item
+          const removedFollowed = [...removedInline, ...removedAlso].filter((v) => v.is_followed).length
+          return {
+            ...item,
+            voices: {
+              ...voices,
+              total_voices: clampZero(voices.total_voices - 1),
+              followed_count: clampZero(voices.followed_count - removedFollowed),
+              inline_voices: inline.filter((v) => v.account_id !== accountId),
+              also_voices: also.filter((v) => v.account_id !== accountId),
+            },
+          }
+        }),
+      )
+      try {
+        await apiClient.setSocialAccountMuted(accountId, true)
+      } catch (err) {
+        restoreSnapshot(snapshot)
+        setError(describeError(err, 'mute Bluesky account'))
+      }
+    },
+    [captureSnapshot, restoreSnapshot],
+  )
+
   const clearLocalSession = useCallback(async () => {
     sessionGenRef.current += 1
     refreshGenRef.current += 1
@@ -1182,7 +1238,7 @@ export function useReaderStore(
       setScopeIdState(nextScopeId)
       setFilterState(defaultFilterForScope(nextScope))
       const leavingSaved = streamQueryRef.current.scope === 'saved' &&
-        (nextScope === 'all' || nextScope === 'topic')
+        (nextScope === 'all' || nextScope === 'topic' || nextScope === 'social')
       setSortState((prev) =>
         nextScope === 'saved' ? 'chrono' : leavingSaved ? 'ranked' : prev,
       )
@@ -2446,6 +2502,8 @@ export function useReaderStore(
     loadingCoverageKeys,
     coverageErrorsByKey,
     loadPreviousCoverage,
+    loadStoryVoices,
+    muteSocialAccount,
 
     toggleArticleRead,
     toggleClusterRead,

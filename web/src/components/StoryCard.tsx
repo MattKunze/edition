@@ -4,6 +4,7 @@ import type {
   Article,
   CoverageKind,
   PreviousCoverage,
+  StoryVoicesSummary,
   StreamItem,
 } from '../api/types'
 import type { FocusTarget } from '../hooks/useKeyboardNav'
@@ -30,6 +31,7 @@ import {
   IconThumbUp,
 } from './Icons'
 import { PreviousCoveragePanel } from './PreviousCoveragePanel'
+import { StoryVoicesPanel } from './StoryVoicesPanel'
 import { SubArticleRow } from './SubArticleRow'
 import type { SwipeRowHandlers } from './StreamList'
 
@@ -75,6 +77,9 @@ export interface StoryCardProps {
   swipeRightAction?: SwipeAction
   swipeLeftAction?: SwipeAction
   compactCards?: boolean
+  defaultVoicesCollapsed?: boolean
+  onLoadAllVoices?: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
+  onMuteSocialAccount?: (accountId: number) => Promise<void> | void
 }
 
 const pillBaseClass =
@@ -382,6 +387,9 @@ export function StoryCard({
   swipeRightAction = 'read',
   swipeLeftAction = 'save',
   compactCards = false,
+  defaultVoicesCollapsed = false,
+  onLoadAllVoices,
+  onMuteSocialAccount,
 }: StoryCardProps): JSX.Element {
   const [overviewExpanded, setOverviewExpanded] = useState(false)
   const [coverageOpen, setCoverageOpen] = useState(false)
@@ -704,6 +712,10 @@ export function StoryCard({
             )}
           </div>
         )}
+
+        {item.voices && item.voices.total_voices > 0 ? (
+          <StoryVoicesPanel storyKind={item.kind} storyId={item.id} voices={item.voices} defaultCollapsed={defaultVoicesCollapsed} onLoadAllVoices={onLoadAllVoices} onMuteAccount={onMuteSocialAccount} />
+        ) : null}
 
         <footer
           role="group"

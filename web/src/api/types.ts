@@ -69,9 +69,10 @@ export interface StreamItem {
   article_count: number
   topics: TopicBadge[]
   articles: Article[]
+  voices?: StoryVoicesSummary
 }
 
-export type StreamScope = 'frontpage' | 'all' | 'topic' | 'feed' | 'saved'
+export type StreamScope = 'frontpage' | 'all' | 'topic' | 'feed' | 'saved' | 'social'
 
 export type StreamSort = 'ranked' | 'chrono'
 
@@ -140,6 +141,8 @@ export interface SidebarData {
   all_unread: number
   saved_count: number
   saved_total?: number
+  social_unread?: number
+  social_connected?: boolean
   topics: SidebarTopic[]
   feeds: SidebarFeed[]
   categories: Category[]
@@ -380,4 +383,105 @@ export interface PromptSetting {
 
 export interface PromptSettingsResponse {
   prompts: PromptSetting[]
+}
+
+export type SocialVoiceScope = 'follows_and_network' | 'follows_only'
+
+export interface SocialSourceConfig {
+  voice_scope: SocialVoiceScope
+  include_reposts: boolean
+  include_replies: boolean
+  show_inline_desktop: boolean
+}
+
+export interface SocialSource {
+  id: number
+  platform: string
+  account_id: string
+  handle: string
+  service_url?: string
+  auth_mode: string
+  config: SocialSourceConfig
+  follows_count: number
+  last_post_at?: string
+  follows_synced_at?: string
+  last_synced_at?: string
+  last_error?: string
+  error_count: number
+  enabled: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface SocialAccount {
+  id: number
+  platform: string
+  remote_id: string
+  handle: string
+  display_name?: string
+  avatar_url?: string
+  profile_url?: string
+  is_followed: boolean
+  muted: boolean
+}
+
+export interface SocialVoice {
+  post_id: number
+  account_id: number
+  platform: string
+  remote_id: string
+  post_url: string
+  handle: string
+  display_name?: string
+  avatar_url?: string
+  profile_url?: string
+  is_followed: boolean
+  text?: string
+  quoted_text?: string
+  quoted_url?: string
+  quoted_author_handle?: string
+  reposted_by?: string[]
+  match_kind: 'link' | 'quote_link' | 'semantic'
+  like_count: number
+  repost_count: number
+  reply_count: number
+  quote_count: number
+  posted_at: string
+}
+
+export interface SocialVoiceRef {
+  account_id: number
+  platform: string
+  handle: string
+  display_name?: string
+  avatar_url?: string
+  profile_url?: string
+  post_url: string
+  is_followed: boolean
+}
+
+export interface StoryVoicesSummary {
+  total_voices: number
+  followed_count: number
+  inline_voices?: SocialVoice[]
+  also_voices?: SocialVoiceRef[]
+  fetched_at?: string
+}
+
+export interface SocialSourcesResponse {
+  sources: SocialSource[]
+  muted_accounts: SocialAccount[]
+}
+
+export interface ConnectBlueskyInput {
+  handle: string
+  app_password: string
+  voice_scope?: SocialVoiceScope
+  include_reposts?: boolean
+  include_replies?: boolean
+}
+
+export interface UpdateSocialSourceInput {
+  enabled?: boolean
+  config?: Partial<SocialSourceConfig>
 }

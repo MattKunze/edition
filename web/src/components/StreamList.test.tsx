@@ -6,9 +6,10 @@ import {
   within,
 } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Article, PreviousCoverage, StreamItem } from '../api/types'
+import type { Article, PreviousCoverage, StoryVoicesSummary, StreamItem } from '../api/types'
 import type { FocusTarget } from '../hooks/useKeyboardNav'
 import { formatAge } from '../lib/format'
+import { ExpandedArticle } from './ExpandedArticle'
 import StreamList, { type StreamListProps } from './StreamList'
 
 const BASE_NOW = new Date('2026-11-27T20:42:00.000Z')
@@ -1789,6 +1790,150 @@ describe('StreamList', () => {
       ).not.toBeInTheDocument(),
     )
     expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+  })
+
+  it('TestVoicesPanelRendersInStoryCardWhenPresentAndForwardsCallbacks', async () => {
+    vi.useRealTimers()
+    const voices: StoryVoicesSummary = {
+      total_voices: 4,
+      followed_count: 1,
+      inline_voices: [
+        {
+          post_id: 901,
+          account_id: 501,
+          platform: 'bluesky',
+          remote_id: 'at://did:plc:u1/app.bsky.feed.post/1',
+          post_url: 'https://bsky.app/profile/alice.bsky.social/post/1',
+          handle: 'alice.bsky.social',
+          display_name: 'Alice',
+          is_followed: true,
+          text: 'Important context from the author.',
+          match_kind: 'link',
+          like_count: 5,
+          repost_count: 1,
+          reply_count: 0,
+          quote_count: 0,
+          posted_at: hoursAgo(1),
+        },
+      ],
+      also_voices: [
+        {
+          account_id: 502,
+          platform: 'bluesky',
+          handle: 'bob.bsky.social',
+          post_url: 'https://bsky.app/profile/bob.bsky.social/post/2',
+          is_followed: false,
+        },
+      ],
+    }
+    const clusterWithVoices = makeCluster({ voices })
+    const itemWithoutVoices = makeItem({ id: 109, headline: 'Quiet story' })
+    const onLoadAllVoices = vi.fn().mockResolvedValue(voices)
+    const onMuteSocialAccount = vi.fn()
+
+    const { rerender } = render(
+      <StreamList
+        {...baseProps([clusterWithVoices, itemWithoutVoices], {
+          defaultVoicesCollapsed: false,
+          onLoadAllVoices,
+          onMuteSocialAccount,
+        })}
+      />,
+    )
+
+    const card0 = document.querySelector<HTMLElement>('[data-focus-key="item-0"]')!
+    const card1 = document.querySelector<HTMLElement>('[data-focus-key="item-1"]')!
+    expect(within(card0).getByTestId('story-voices-toggle')).toHaveTextContent(
+      '1 from follows · 4 voices',
+    )
+    expect(within(card0).getByTestId('story-voices-tray')).toHaveTextContent(
+      'Important context from the author.',
+    )
+    expect(within(card1).queryByTestId('story-voices-toggle')).not.toBeInTheDocument()
+
+    fireEvent.click(within(card0).getByRole('button', { name: 'All 4 voices' }))
+    await waitFor(() => expect(onLoadAllVoices).toHaveBeenCalledWith('cluster', 500))
+
+    fireEvent.click(within(card0).getByRole('button', { name: 'Mute @alice.bsky.social' }))
+    expect(onMuteSocialAccount).toHaveBeenCalledWith(501)
+
+    rerender(
+      <StreamList
+        {...baseProps([clusterWithVoices], {
+          defaultVoicesCollapsed: true,
+          onLoadAllVoices,
+          onMuteSocialAccount,
+        })}
+      />,
+    )
+    expect(screen.getByTestId('story-voices-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('story-voices-tray')).not.toBeInTheDocument()
+  })
+
+  it('TestExpandedArticleRendersVoicesOnlyWhenNotEmbedded', () => {
+    const article = makeArticle({ id: 601, title: 'Standalone with voices' })
+    const voices: StoryVoicesSummary = {
+      total_voices: 1,
+      followed_count: 1,
+      inline_voices: [
+        {
+          post_id: 902,
+          account_id: 503,
+          platform: 'bluesky',
+          remote_id: 'at://did:plc:u3/app.bsky.feed.post/2',
+          post_url: 'https://bsky.app/profile/carol.bsky.social/post/2',
+          handle: 'carol.bsky.social',
+          display_name: 'Carol',
+          is_followed: true,
+          text: 'Standalone commentary.',
+          match_kind: 'link',
+          like_count: 2,
+          repost_count: 0,
+          reply_count: 0,
+          quote_count: 0,
+          posted_at: hoursAgo(1),
+        },
+      ],
+    }
+
+    const { rerender } = render(
+      <ExpandedArticle
+        article={article}
+        voices={voices}
+        onToggleRead={vi.fn()}
+        onToggleSave={vi.fn()}
+        onFeedback={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('story-voices-tray')).toHaveTextContent('Standalone commentary.')
+
+    rerender(
+      <ExpandedArticle
+        article={article}
+        voices={voices}
+        embedded
+        onToggleRead={vi.fn()}
+        onToggleSave={vi.fn()}
+        onFeedback={vi.fn()}
+      />,
+    )
+    expect(screen.queryByTestId('story-voices-toggle')).not.toBeInTheDocument()
+
+    const standaloneItem = makeItem({
+      id: 601,
+      headline: 'Standalone with voices',
+      articles: [article],
+      voices,
+    })
+    rerender(
+      <StreamList
+        {...baseProps([standaloneItem], {
+          openArticles: new Set([601]),
+          articlesById: { 601: article },
+        })}
+      />,
+    )
+    expect(screen.getAllByTestId('story-voices-toggle')).toHaveLength(1)
   })
 })
 

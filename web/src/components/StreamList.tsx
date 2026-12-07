@@ -4,6 +4,7 @@ import type {
   Article,
   CoverageKind,
   PreviousCoverage,
+  StoryVoicesSummary,
   StreamItem,
   StreamSort,
 } from '../api/types'
@@ -67,6 +68,9 @@ export interface StreamListProps {
   expandedClusters?: ReadonlySet<number>
   swipeRightAction?: SwipeAction
   swipeLeftAction?: SwipeAction
+  defaultVoicesCollapsed?: boolean
+  onLoadAllVoices?: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
+  onMuteSocialAccount?: (accountId: number) => Promise<void> | void
 }
 
 export function itemKey(item: StreamItem): string {
@@ -133,6 +137,9 @@ export function StreamList({
   expandedClusters,
   swipeRightAction = 'read',
   swipeLeftAction = 'save',
+  defaultVoicesCollapsed = false,
+  onLoadAllVoices,
+  onMuteSocialAccount,
 }: StreamListProps): JSX.Element {
   const compactViewport = useCompactViewport()
   const effectiveCompact = compactCards ?? compactViewport
@@ -211,6 +218,9 @@ export function StreamList({
             swipeRightAction={swipeRightAction}
             swipeLeftAction={swipeLeftAction}
             compactCards={effectiveCompact}
+            defaultVoicesCollapsed={defaultVoicesCollapsed}
+            onLoadAllVoices={onLoadAllVoices}
+            onMuteSocialAccount={onMuteSocialAccount}
           />
         </Fragment>
       ))}

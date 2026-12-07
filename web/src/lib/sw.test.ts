@@ -21,8 +21,8 @@ function stripLineComments(source: string): string {
 }
 
 describe('service worker security hygiene', () => {
-  it('bumps the API cache to v3 so old settings responses are pruned', () => {
-    expect(swSource).toContain("const API_CACHE = 'edition-api-v3'")
+  it('bumps the API cache to v4 so stale social source responses are pruned', () => {
+    expect(swSource).toContain("const API_CACHE = 'edition-api-v4'")
   })
 
   it('bumps the shell cache to v3 so pre-dark-mode HTML is evicted on activate', () => {
@@ -33,6 +33,24 @@ describe('service worker security hygiene', () => {
     expect(swSource).toContain(
       "!url.pathname.startsWith('/api/settings/')",
     )
+  })
+
+  it('never caches /api/social/sources responses in CacheStorage', () => {
+    expect(swSource).toContain(
+      "!url.pathname.startsWith('/api/social/sources')",
+    )
+    const start = swSource.indexOf("url.pathname.startsWith('/api/')")
+    const end = swSource.indexOf(') {', start)
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
+    const predicate = new Function(
+      'url',
+      `return ${swSource.slice(start, end)}`,
+    ) as unknown as (url: { pathname: string }) => boolean
+    expect(predicate({ pathname: '/api/social/sources' })).toBe(false)
+    expect(predicate({ pathname: '/api/social/sources/1' })).toBe(false)
+    expect(predicate({ pathname: '/api/stream' })).toBe(true)
+    expect(predicate({ pathname: '/api/stories/cluster/1/voices' })).toBe(true)
   })
 
   it('does not cache /device or /device/ navigation URLs in the shell cache', () => {

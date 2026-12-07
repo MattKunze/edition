@@ -216,6 +216,7 @@ describe('createSyncClient', () => {
         'edition-api-v1',
         'edition-api-v2',
         'edition-api-v3',
+        'edition-api-v4',
         'edition-images-v1',
       ]),
     )

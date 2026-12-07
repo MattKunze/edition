@@ -35,6 +35,7 @@ import { useSwipeTriage } from './hooks/useSwipeTriage'
 import { RELEASE_NOTES } from './lib/changelog'
 import {
   areSourcesCollapsedByDefault,
+  areVoicesCollapsedByDefault,
   isCompactCardView,
   useUxSettings,
   type SwipeAction,
@@ -51,6 +52,9 @@ function streamTitle(store: ReaderStore): string {
   }
   if (store.scope === 'saved') {
     return 'Saved'
+  }
+  if (store.scope === 'social') {
+    return 'Social Links'
   }
   if (store.scope === 'topic') {
     return (
@@ -299,9 +303,10 @@ function Reader({
     gutterSide === 'right' ? 'gutter-right' : gutterSide === 'left' ? 'gutter-left' : 'bottom'
   const compactCards = isCompactCardView(settings.cardView, isMobileViewport)
   const defaultSourcesCollapsed = areSourcesCollapsedByDefault(settings.collapseSources, isMobileViewport)
+  const defaultVoicesCollapsed = areVoicesCollapsedByDefault(settings.collapseVoices, isMobileViewport)
   const autoReadEnabled =
     settings.autoMarkReadOnScroll &&
-    (scope === 'all' || scope === 'topic' || scope === 'feed') &&
+    (scope === 'all' || scope === 'topic' || scope === 'feed' || scope === 'social') &&
     !feedManagerOpen &&
     !topicManagerOpen &&
     !settingsOpen &&
@@ -840,7 +845,9 @@ function Reader({
           ? 'articles in this feed'
           : store.scope === 'topic'
             ? 'articles in this topic'
-            : 'stories'
+            : store.scope === 'social'
+              ? 'social links'
+              : 'stories'
       const confirmed = window.confirm(
         `Mark all ${wholeScopeUnreadCount} unread ${subject} read?`,
       )
@@ -974,13 +981,17 @@ function Reader({
       ? 'Mark whole feed as read'
       : store.scope === 'topic'
         ? 'Mark whole topic as read'
-        : 'Mark all stories as read'
+        : store.scope === 'social'
+          ? 'Mark all social links as read'
+          : 'Mark all stories as read'
   const wholeScopeUnreadCount =
     store.scope === 'feed'
       ? (activeFeed?.unread_count ?? 0)
       : store.scope === 'topic'
         ? (activeTopic?.unread_count ?? 0)
-        : (store.sidebar?.all_unread ?? 0)
+        : store.scope === 'social'
+          ? (store.sidebar?.social_unread ?? 0)
+          : (store.sidebar?.all_unread ?? 0)
   const loadedUnreadCount = items.filter((item) => !item.is_read).length
   const activeCustomTopic =
     store.scope === 'topic' && store.scopeId != null
@@ -1389,7 +1400,7 @@ function Reader({
             data-testid="mobile-header-row"
             className="edition-mobile-header-row flex min-h-[52px] items-center gap-1.5 pl-2 pr-[calc(0.5rem+var(--safe-right))] py-1"
           >
-            {store.scope === 'topic' || store.scope === 'feed' ? (
+            {store.scope === 'topic' || store.scope === 'feed' || store.scope === 'social' ? (
               <button
                 type="button"
                 data-testid="mobile-back-to-edition"
@@ -1436,7 +1447,8 @@ function Reader({
                 {store.scope === 'all' ||
                 store.scope === 'topic' ||
                 store.scope === 'feed' ||
-                store.scope === 'saved' ? (
+                store.scope === 'saved' ||
+                store.scope === 'social' ? (
                   <div
                     role="group"
                     aria-label="Mobile read filter"
@@ -1500,7 +1512,8 @@ function Reader({
                       <div className="my-1 h-px bg-border/70" />
                       {store.scope === 'all' ||
                       store.scope === 'topic' ||
-                      store.scope === 'feed' ? (
+                      store.scope === 'feed' ||
+                      store.scope === 'social' ? (
                         <>
                           <StreamOptionButton
                             label={`Mark loaded as read${
@@ -1738,6 +1751,9 @@ function Reader({
                 compactCards={compactCards}
                 defaultSourcesCollapsed={defaultSourcesCollapsed}
                 expandedClusters={expandedClusters}
+                defaultVoicesCollapsed={defaultVoicesCollapsed}
+                onLoadAllVoices={(kind, id, refreshVoices) => store.loadStoryVoices(kind, id, refreshVoices)}
+                onMuteSocialAccount={(accountId) => store.muteSocialAccount(accountId)}
                 swipeRightAction={settings.swipeRightAction}
                 swipeLeftAction={settings.swipeLeftAction}
                 peekUnfolded={peekUnfolded}
@@ -1861,6 +1877,32 @@ function Reader({
         onImportOPML={async (file) => {
           await apiClient.importOPML(file)
           await store.refreshSidebar()
+        }}
+        onLoadSocialSources={apiClient.listSocialSources}
+        onConnectBluesky={async (input) => {
+          const source = await apiClient.connectBluesky(input)
+          await Promise.all([store.refreshSidebar(), store.refresh()])
+          return source
+        }}
+        onUpdateSocialSource={async (id, patch) => {
+          const source = await apiClient.updateSocialSource(id, patch)
+          await Promise.all([store.refreshSidebar(), store.refresh()])
+          return source
+        }}
+        onDisconnectSocialSource={async (id) => {
+          await apiClient.disconnectSocialSource(id)
+          await store.refreshSidebar()
+          if (store.scope === 'social') selectScope('all', null)
+          else await store.refresh()
+        }}
+        onSyncSocialSource={async (id) => {
+          await apiClient.syncSocialSource(id)
+          await Promise.all([store.refreshSidebar(), store.refresh()])
+        }}
+        onSetSocialAccountMuted={async (id, muted) => {
+          const account = await apiClient.setSocialAccountMuted(id, muted)
+          await store.refresh()
+          return account
         }}
       />
       <TopicManagerModal

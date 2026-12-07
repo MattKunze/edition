@@ -735,4 +735,174 @@ describe('apiClient', () => {
       approve: true,
     })
   })
+
+  it('normalizes stream item voices only when present', async () => {
+    installFetch(() =>
+      jsonResponse({
+        items: [
+          { ...streamItem, id: 100 },
+          {
+            ...streamItem,
+            id: 101,
+            voices: {
+              total_voices: 2,
+              followed_count: 1,
+              inline_voices: [
+                {
+                  post_id: 1,
+                  account_id: 10,
+                  platform: 'bluesky',
+                  remote_id: 'at://did:plc:abc/app.bsky.feed.post/1',
+                  post_url: 'https://bsky.app/profile/alice.bsky.social/post/1',
+                  handle: 'alice.bsky.social',
+                  is_followed: true,
+                  reposted_by: null,
+                  match_kind: 'link',
+                  like_count: 3,
+                  repost_count: 1,
+                  reply_count: 0,
+                  quote_count: 0,
+                  posted_at: '2026-12-07T01:00:00Z',
+                },
+              ],
+              also_voices: null,
+            },
+          },
+        ],
+        has_more: false,
+      }),
+    )
+
+    const page = await apiClient.getStream({ scope: 'social' })
+    expect('voices' in page.items[0]).toBe(false)
+    expect(page.items[0].voices).toBeUndefined()
+    expect(page.items[1].voices).toEqual({
+      total_voices: 2,
+      followed_count: 1,
+      inline_voices: [
+        expect.objectContaining({
+          post_id: 1,
+          reposted_by: [],
+        }),
+      ],
+      also_voices: [],
+    })
+  })
+
+  it('manages Bluesky social sources, account muting, and story voices', async () => {
+    const source = {
+      id: 3,
+      platform: 'bluesky',
+      account_id: 'did:plc:owner',
+      handle: 'owner.bsky.social',
+      auth_mode: 'app_password',
+      config: {
+        voice_scope: 'follows_and_network',
+        include_reposts: true,
+        include_replies: false,
+        show_inline_desktop: true,
+      },
+      follows_count: 42,
+      error_count: 0,
+      enabled: true,
+      created_at: '2026-12-07T00:00:00Z',
+      updated_at: '2026-12-07T00:00:00Z',
+    }
+    const account = {
+      id: 19,
+      platform: 'bluesky',
+      remote_id: 'did:plc:bob',
+      handle: 'bob.bsky.social',
+      is_followed: true,
+      muted: true,
+    }
+    const fetchMock = installFetch((url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/api/social/sources' && method === 'GET') {
+        return jsonResponse({ sources: null, muted_accounts: null })
+      }
+      if (url.pathname === '/api/social/sources/bluesky' && method === 'POST') {
+        return jsonResponse({ source }, 201)
+      }
+      if (url.pathname === '/api/social/sources/3' && method === 'PATCH') {
+        return jsonResponse({
+          source: { ...source, enabled: false },
+        })
+      }
+      if (url.pathname === '/api/social/sources/3' && method === 'DELETE') {
+        return jsonResponse({ status: 'deleted' })
+      }
+      if (url.pathname === '/api/social/sources/3/sync' && method === 'POST') {
+        return jsonResponse({ status: 'queued' }, 202)
+      }
+      if (url.pathname === '/api/social/accounts/19/mute' && method === 'POST') {
+        return jsonResponse({ account })
+      }
+      if (url.pathname === '/api/stories/cluster/100/voices') {
+        return jsonResponse({
+          total_voices: 1,
+          followed_count: 1,
+          inline_voices: null,
+          also_voices: null,
+        })
+      }
+      if (url.pathname === '/api/stories/article/20/voices') {
+        return jsonResponse({
+          total_voices: 0,
+          followed_count: 0,
+          inline_voices: [],
+          also_voices: [],
+          fetched_at: '2026-12-07T02:00:00Z',
+        })
+      }
+      throw new Error(`No mock route for ${method} ${url.pathname}`)
+    })
+
+    await expect(apiClient.listSocialSources()).resolves.toEqual({
+      sources: [],
+      muted_accounts: [],
+    })
+    await expect(
+      apiClient.connectBluesky({
+        handle: 'owner.bsky.social',
+        app_password: 'xxxx-xxxx-xxxx-xxxx',
+        voice_scope: 'follows_and_network',
+        include_reposts: true,
+        include_replies: false,
+      }),
+    ).resolves.toEqual(source)
+    await expect(
+      apiClient.updateSocialSource(3, { enabled: false }),
+    ).resolves.toMatchObject({ id: 3, enabled: false })
+    await expect(apiClient.disconnectSocialSource(3)).resolves.toEqual({
+      status: 'deleted',
+    })
+    await expect(apiClient.syncSocialSource(3)).resolves.toEqual({
+      status: 'queued',
+    })
+    await expect(apiClient.setSocialAccountMuted(19, true)).resolves.toEqual(
+      account,
+    )
+    await expect(apiClient.getStoryVoices('cluster', 100)).resolves.toEqual({
+      total_voices: 1,
+      followed_count: 1,
+      inline_voices: [],
+      also_voices: [],
+    })
+    await expect(apiClient.getStoryVoices('article', 20, true)).resolves.toEqual({
+      total_voices: 0,
+      followed_count: 0,
+      inline_voices: [],
+      also_voices: [],
+      fetched_at: '2026-12-07T02:00:00Z',
+    })
+
+    const voiceUrls = fetchMock.mock.calls
+      .map(([input]) => String(input))
+      .filter((u) => u.includes('/voices'))
+    expect(voiceUrls).toEqual([
+      '/api/stories/cluster/100/voices?refresh=0',
+      '/api/stories/article/20/voices?refresh=1',
+    ])
+  })
 })

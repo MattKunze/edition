@@ -101,8 +101,8 @@ async function registerPeriodicSync(): Promise<void> {
   }
 }
 
-const LEGACY_API_CACHES = ['edition-api-v1', 'edition-api-v2']
-const API_CACHE_NAME = 'edition-api-v3'
+const LEGACY_API_CACHES = ['edition-api-v1', 'edition-api-v2', 'edition-api-v3']
+const API_CACHE_NAME = 'edition-api-v4'
 
 async function clearRuntimeCaches(): Promise<void> {
   if (typeof caches !== 'undefined') {

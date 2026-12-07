@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { StrictMode } from 'react'
+import { createElement, StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   APIToken,
@@ -9,8 +9,11 @@ import type {
   EditionSummary,
   PromptSetting,
   SidebarData,
+  SocialAccount,
+  SocialSource,
   StreamItem,
   StreamPage,
+  StoryVoicesSummary,
   TopicBadge,
 } from './api/types'
 import App from './App'
@@ -18,9 +21,24 @@ import { defaultOfflineStore } from './lib/offlineStore'
 
 const passkeySupport = vi.hoisted(() => ({ supported: false }))
 
+const streamListSpy = vi.hoisted(() => ({
+  lastProps: null as Record<string, unknown> | null,
+}))
+
 vi.mock('./lib/webauthn', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./lib/webauthn')>()
   return { ...actual, isPasskeySupported: () => passkeySupport.supported }
+})
+
+vi.mock('./components/StreamList', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./components/StreamList')>()
+  return {
+    ...actual,
+    StreamList: (props: Record<string, unknown>) => {
+      streamListSpy.lastProps = props
+      return createElement(actual.StreamList as unknown as React.ComponentType<Record<string, unknown>>, props)
+    },
+  }
 })
 
 type FetchRoute = (context: { url: URL; init?: RequestInit }) => Response | Promise<Response>
@@ -1982,7 +2000,10 @@ describe('App', () => {
     })
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Compact' }))
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Always' }))
+    fireEvent.click(
+      within(within(dialog).getByRole('group', { name: 'Collapse cluster sources' }))
+        .getByRole('button', { name: 'Always' }),
+    )
     fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
     await waitFor(() =>
       expect(
@@ -2006,7 +2027,10 @@ describe('App', () => {
     const reopened = await screen.findByRole('dialog', {
       name: 'Reading & UX settings',
     })
-    fireEvent.click(within(reopened).getByRole('button', { name: 'Never' }))
+    fireEvent.click(
+      within(within(reopened).getByRole('group', { name: 'Collapse cluster sources' }))
+        .getByRole('button', { name: 'Never' }),
+    )
     fireEvent.click(within(reopened).getByRole('button', { name: 'Done' }))
     await waitFor(() =>
       expect(
@@ -3097,5 +3121,245 @@ describe('App', () => {
         'Release notes, Dark mode, and Passkey sign-in',
       ),
     ).toBeInTheDocument()
+  })
+
+  it('TestSocialLinksScopeNavigationTitleAndStreamQuery', async () => {
+    const socialItem: StreamItem = {
+      ...clone(standaloneItem),
+      id: 77,
+      headline: 'Bluesky Shared Story',
+      feed_kind: 'social',
+      articles: [],
+    }
+    const fetchMock = await renderFrontPageApp(
+      readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse({
+            ...clone(sidebarFixture),
+            social_connected: true,
+            social_unread: 4,
+          }),
+        'GET /api/stream': ({ url }) =>
+          url.searchParams.get('scope') === 'social'
+            ? jsonResponse({ items: [socialItem], has_more: false })
+            : jsonResponse(clone(streamPageFixture)),
+      }),
+    )
+
+    const socialNav = within(screen.getByTestId('sidebar')).getByTestId('scope-social')
+    expect(socialNav).toHaveTextContent('Social Links')
+    expect(socialNav).toHaveTextContent('4')
+
+    fireEvent.click(socialNav)
+    expect(await screen.findByText('Bluesky Shared Story')).toBeInTheDocument()
+    expect(
+      screen.getAllByRole('heading', { name: 'Social Links' }).length,
+    ).toBeGreaterThan(0)
+
+    const socialStreamCall = fetchMock.mock.calls.find(([input]) => {
+      const url = new URL(String(input), 'http://localhost')
+      return url.pathname === '/api/stream' && url.searchParams.get('scope') === 'social'
+    })
+    expect(socialStreamCall).toBeDefined()
+
+    expect(screen.getByTestId('mobile-back-to-edition')).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('mobile-header-row')).getByRole('group', {
+        name: 'Mobile read filter',
+      }),
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('mobile-stream-options'))
+    expect(
+      within(screen.getByTestId('mobile-stream-options-popover')).getByRole('button', {
+        name: /Mark all social links as read \(4\)/,
+      }),
+    ).toBeInTheDocument()
+  })
+
+  it('TestManageFeedsSocialTabConnectUpdateSyncUnmuteAndDisconnect', async () => {
+    let connected = false
+    const sourceFixture: SocialSource = {
+      id: 9,
+      platform: 'bluesky',
+      account_id: 'did:plc:jesse',
+      handle: 'jesse.bsky.social',
+      auth_mode: 'app_password',
+      config: {
+        voice_scope: 'follows_and_network',
+        include_reposts: true,
+        include_replies: false,
+        show_inline_desktop: true,
+      },
+      follows_count: 88,
+      error_count: 0,
+      enabled: true,
+      created_at: '2026-12-06T12:00:00Z',
+      updated_at: '2026-12-07T01:00:00Z',
+    }
+    let mutedAccounts: SocialAccount[] = [
+      {
+        id: 42,
+        platform: 'bluesky',
+        remote_id: 'did:plc:muted42',
+        handle: 'muted.bsky.social',
+        is_followed: true,
+        muted: true,
+      },
+    ]
+    const fetchMock = await renderLoadedApp(
+      readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse({
+            ...clone(sidebarFixture),
+            social_connected: connected,
+            social_unread: connected ? 2 : 0,
+          }),
+        'GET /api/social/sources': () =>
+          jsonResponse({
+            sources: connected ? [clone(sourceFixture)] : [],
+            muted_accounts: clone(mutedAccounts),
+          }),
+        'POST /api/social/sources/bluesky': () => {
+          connected = true
+          return jsonResponse({ source: clone(sourceFixture) }, 201)
+        },
+        'PATCH /api/social/sources/9': ({ init }) => {
+          const body = JSON.parse(String(init?.body)) as { config?: Partial<SocialSource['config']> }
+          return jsonResponse({
+            source: {
+              ...clone(sourceFixture),
+              config: { ...sourceFixture.config, ...body.config },
+            },
+          })
+        },
+        'POST /api/social/sources/9/sync': () => jsonResponse({ status: 'ok' }),
+        'POST /api/social/accounts/42/mute': () => {
+          mutedAccounts = []
+          return jsonResponse({
+            account: {
+              id: 42,
+              platform: 'bluesky',
+              remote_id: 'did:plc:muted42',
+              handle: 'muted.bsky.social',
+              is_followed: true,
+              muted: false,
+            },
+          })
+        },
+        'DELETE /api/social/sources/9': () => {
+          connected = false
+          return jsonResponse({ status: 'disconnected' })
+        },
+      }),
+    )
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Manage feeds' }),
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'Manage feeds' })
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Social' }))
+
+    fireEvent.change(await within(dialog).findByLabelText('Bluesky handle'), {
+      target: { value: 'jesse.bsky.social' },
+    })
+    fireEvent.change(within(dialog).getByLabelText('App Password'), {
+      target: { value: 'abcd-efgh-ijkl-mnop' },
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Connect Bluesky' }))
+
+    expect(await within(dialog).findByText('@jesse.bsky.social')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(within(screen.getByTestId('sidebar')).getByTestId('scope-social')).toBeInTheDocument(),
+    )
+
+    const card = within(dialog).getByTestId('social-source-9')
+    fireEvent.change(within(card).getByLabelText('Voice scope'), {
+      target: { value: 'follows_only' },
+    })
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([input, init]) =>
+            String(input) === '/api/social/sources/9' &&
+            (init?.method ?? 'GET').toUpperCase() === 'PATCH',
+        ),
+      ).toBe(true),
+    )
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Sync now' }))
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.some(
+          ([input, init]) =>
+            String(input) === '/api/social/sources/9/sync' &&
+            (init?.method ?? 'GET').toUpperCase() === 'POST',
+        ),
+      ).toBe(true),
+    )
+
+    fireEvent.click(within(dialog).getByRole('button', { name: /Unmute @muted\.bsky\.social/i }))
+    await waitFor(() =>
+      expect(within(dialog).queryByText('@muted.bsky.social')).not.toBeInTheDocument(),
+    )
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Disconnect' }))
+    fireEvent.click(within(card).getByRole('button', { name: 'Confirm disconnect' }))
+    await waitFor(() =>
+      expect(within(dialog).queryByTestId('social-source-9')).not.toBeInTheDocument(),
+    )
+  })
+
+  it('TestStreamListReceivesVoicesCollapseSettingAndVoiceCallbacks', async () => {
+    installMatchMedia(false)
+    const voicesSummary: StoryVoicesSummary = {
+      total_voices: 1,
+      followed_count: 1,
+      inline_voices: [],
+      also_voices: [],
+    }
+    const fetchMock = await renderLoadedApp(
+      readerRoutes({
+        'GET /api/stories/cluster/100/voices': () => jsonResponse(voicesSummary),
+        'POST /api/social/accounts/42/mute': () =>
+          jsonResponse({
+            account: {
+              id: 42,
+              platform: 'bluesky',
+              remote_id: 'did:plc:muted42',
+              handle: 'muted.bsky.social',
+              is_followed: true,
+              muted: true,
+            },
+          }),
+      }),
+    )
+
+    expect(streamListSpy.lastProps?.defaultVoicesCollapsed).toBe(false)
+    const onLoadAllVoices = streamListSpy.lastProps?.onLoadAllVoices as
+      | ((kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>)
+      | undefined
+    const onMuteSocialAccount = streamListSpy.lastProps?.onMuteSocialAccount as
+      | ((accountId: number) => Promise<void> | void)
+      | undefined
+    expect(typeof onLoadAllVoices).toBe('function')
+    expect(typeof onMuteSocialAccount).toBe('function')
+
+    await act(async () => {
+      await onLoadAllVoices?.('cluster', 100, true)
+      await onMuteSocialAccount?.(42)
+    })
+    expect(
+      fetchMock.mock.calls.some(([input]) => String(input) === '/api/stories/cluster/100/voices?refresh=1'),
+    ).toBe(true)
+    expect(postBody(fetchMock, '/api/social/accounts/42/mute')).toEqual({ muted: true })
+
+    fireEvent.click(
+      within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Settings' }),
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'Reading & UX settings' })
+    const voicesGroup = within(dialog).getByRole('group', { name: 'Collapse Bluesky voices' })
+    fireEvent.click(within(voicesGroup).getByRole('button', { name: 'Always' }))
+    expect(streamListSpy.lastProps?.defaultVoicesCollapsed).toBe(true)
   })
 })

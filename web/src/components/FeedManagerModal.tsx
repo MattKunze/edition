@@ -8,7 +8,8 @@ import {
   type FormEvent,
 } from 'react'
 import type { FeedPatch } from '../api/client'
-import type { Category, DiscoveredFeed, SidebarFeed } from '../api/types'
+import type { Category, ConnectBlueskyInput, DiscoveredFeed, SidebarFeed, SocialAccount, SocialSource, SocialSourcesResponse, SocialVoiceScope, UpdateSocialSourceInput } from '../api/types'
+import { formatAge } from '../lib/format'
 
 export interface FeedManagerActions {
   onDiscover: (url: string) => Promise<DiscoveredFeed[]>
@@ -29,7 +30,17 @@ export interface FeedManagerModalProps extends FeedManagerActions {
   initialEditFeedId?: number | null
   onClose: () => void
   exportOPMLUrl?: string
+  initialTab?: 'feeds' | 'social'
+  onLoadSocialSources?: () => Promise<SocialSourcesResponse>
+  onConnectBluesky?: (input: ConnectBlueskyInput) => Promise<SocialSource>
+  onUpdateSocialSource?: (id: number, patch: UpdateSocialSourceInput) => Promise<SocialSource>
+  onDisconnectSocialSource?: (id: number) => Promise<void>
+  onSyncSocialSource?: (id: number) => Promise<void>
+  onSetSocialAccountMuted?: (id: number, muted: boolean) => Promise<SocialAccount>
 }
+
+const fieldInputClass = 'mt-1 min-h-[44px] w-full rounded-md border border-border bg-canvas px-3 py-1.5 text-sm font-normal text-ink placeholder:text-subtle focus:border-cobalt focus:outline-none sm:min-h-[36px]'
+const INITIAL_CONNECT_FORM = { handle: '', password: '', voice_scope: 'follows_and_network' as SocialVoiceScope, include_reposts: true, include_replies: false }
 
 interface EditDraft {
   title: string
@@ -64,6 +75,31 @@ function hostLabel(rawURL: string): string {
   } catch {
     return ''
   }
+}
+
+function syncedLabel(timestamp?: string): string {
+  if (!timestamp) return 'not yet'
+  const age = formatAge(timestamp)
+  return age === 'now' ? 'just now' : `${age} ago`
+}
+
+type VoiceConfigPatch = Partial<{ voice_scope: SocialVoiceScope; include_reposts: boolean; include_replies: boolean }>
+function VoiceOptionsFields({ value, disabled = false, onChange }: {
+  value: { voice_scope: SocialVoiceScope; include_reposts: boolean; include_replies: boolean }; disabled?: boolean; onChange: (patch: VoiceConfigPatch) => void
+}) {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2">
+      <label className="block text-[13px] font-medium text-prose">Voice scope
+        <select aria-label="Voice scope" disabled={disabled} value={value.voice_scope} onChange={(e) => onChange({ voice_scope: e.target.value as SocialVoiceScope })} className={fieldInputClass}>
+          <option value="follows_and_network">People I follow + top Bluesky voices</option><option value="follows_only">People I follow only</option>
+        </select>
+      </label>
+      <div className="flex flex-wrap items-center gap-4 pt-1 sm:pt-5">
+        <label className="flex min-h-[44px] items-center gap-2 text-[13px] text-prose sm:min-h-[32px]"><input type="checkbox" checked={value.include_reposts} disabled={disabled} onChange={(e) => onChange({ include_reposts: e.target.checked })} />Include reposts</label>
+        <label className="flex min-h-[44px] items-center gap-2 text-[13px] text-prose sm:min-h-[32px]"><input type="checkbox" checked={value.include_replies} disabled={disabled} onChange={(e) => onChange({ include_replies: e.target.checked })} />Include replies</label>
+      </div>
+    </div>
+  )
 }
 
 function feedCategoryIdentity(
@@ -147,7 +183,15 @@ export function FeedManagerModal({
   onUpdateFeed,
   onDeleteFeed,
   onImportOPML,
+  initialTab = 'feeds',
+  onLoadSocialSources,
+  onConnectBluesky,
+  onUpdateSocialSource,
+  onDisconnectSocialSource,
+  onSyncSocialSource,
+  onSetSocialAccountMuted,
 }: FeedManagerModalProps) {
+  const [activeTab, setActiveTab] = useState<'feeds' | 'social'>('feeds')
   const [activeView, setActiveView] = useState<RailView>('all')
   const [filterText, setFilterText] = useState('')
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
@@ -170,9 +214,15 @@ export function FeedManagerModal({
   const [draggingFeedId, setDraggingFeedId] = useState<number | null>(null)
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [socialData, setSocialData] = useState<{ loaded: boolean; loading: boolean; loadError: string | null; sources: SocialSource[]; muted: SocialAccount[] }>({ loaded: false, loading: false, loadError: null, sources: [], muted: [] })
+  const [socialStatus, setSocialStatus] = useState<string | null>(null)
+  const [connectForm, setConnectForm] = useState(INITIAL_CONNECT_FORM)
+  const [socialBusy, setSocialBusy] = useState<string | null>(null)
+  const [confirmDisconnectId, setConfirmDisconnectId] = useState<number | null>(null)
 
   const listRef = useRef<HTMLDivElement>(null)
   const addInputRef = useRef<HTMLInputElement>(null)
+  const socialGenRef = useRef(0)
 
   const sortedCategories = useMemo(
     () => [...categories].sort((a, b) => a.name.localeCompare(b.name)),
@@ -248,7 +298,12 @@ export function FeedManagerModal({
   // Reset modal state on open or when opening directly on a target feed.
   useEffect(() => {
     if (!open) return
+    socialGenRef.current += 1
+    setActiveTab(initialTab === 'social' && onLoadSocialSources ? 'social' : 'feeds')
     setError(null)
+    setSocialData((prev) => ({ ...prev, loaded: false, loading: false, loadError: null }))
+    setSocialStatus(null)
+    setConfirmDisconnectId(null)
     setActiveView('all')
     setFilterText('')
     setCollapsedGroups(new Set())
@@ -276,7 +331,28 @@ export function FeedManagerModal({
     setDraft(null)
     // Reset only when the modal opens or target feed changes; keep drafts alive across sidebar refreshes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialEditFeedId])
+  }, [open, initialEditFeedId, initialTab])
+
+  async function loadSocialSources() {
+    if (!onLoadSocialSources) return
+    const gen = socialGenRef.current
+    setSocialData((prev) => ({ ...prev, loading: true, loadError: null }))
+    try {
+      const data = await onLoadSocialSources()
+      if (gen !== socialGenRef.current) return
+      setSocialData({ loaded: true, loading: false, loadError: null, sources: data.sources, muted: data.muted_accounts })
+    } catch (loadErr) {
+      if (gen !== socialGenRef.current) return
+      setSocialData((prev) => ({ ...prev, loading: false, loadError: describeError(loadErr) }))
+    }
+  }
+
+  useEffect(() => {
+    if (open && activeTab === 'social' && onLoadSocialSources && !socialData.loaded && !socialData.loading && !socialData.loadError) {
+      void loadSocialSources()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, activeTab, socialData.loaded])
 
   useEffect(() => {
     if (!open || initialEditFeedId == null) return
@@ -316,6 +392,11 @@ export function FeedManagerModal({
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
+      if (activeTab === 'social') {
+        if (socialBusy?.startsWith('disconnect:')) return
+        if (confirmDisconnectId !== null) { setConfirmDisconnectId(null); return }
+        onClose(); return
+      }
       if (deletingFeedId !== null) return
       if (confirmingDelete !== null) {
         setConfirmingDelete(null)
@@ -334,7 +415,7 @@ export function FeedManagerModal({
     }
     document.addEventListener('keydown', handleKeyDown)
     return () => document.removeEventListener('keydown', handleKeyDown)
-  }, [open, confirmingDelete, editingFeedId, addOpen, deletingFeedId, onClose])
+  }, [open, activeTab, confirmDisconnectId, socialBusy, confirmingDelete, editingFeedId, addOpen, deletingFeedId, onClose])
 
   const visibleGroups = useMemo<CategoryBucket[]>(() => {
     const query = filterText.trim().toLowerCase()
@@ -597,6 +678,33 @@ export function FeedManagerModal({
     }
   }
 
+  async function runSocialAction(busyKey: string, action: () => Promise<void>) {
+    if (socialBusy !== null) return
+    setSocialBusy(busyKey)
+    setError(null)
+    try { await action() } catch (err) { setError(describeError(err)) } finally { setSocialBusy(null) }
+  }
+
+  async function handleConnectBluesky(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const handle = connectForm.handle.trim()
+    if (!onConnectBluesky || !handle || !connectForm.password) return
+    setSocialStatus(null)
+    await runSocialAction('connect', async () => {
+      const { password, voice_scope, include_reposts, include_replies } = connectForm
+      const source = await onConnectBluesky({ handle, app_password: password, voice_scope, include_reposts, include_replies })
+      setSocialData((prev) => ({ ...prev, sources: [...prev.sources.filter((s) => s.id !== source.id), source] }))
+      setConnectForm(INITIAL_CONNECT_FORM)
+      setSocialStatus(`Connected @${source.handle}.`)
+    })
+  }
+
+  const updateSourceConfig = (source: SocialSource, patch: Partial<SocialSource['config']>) =>
+    onUpdateSocialSource && runSocialAction(`update:${source.id}`, async () => {
+      const updated = await onUpdateSocialSource(source.id, { config: { ...source.config, ...patch } })
+      setSocialData((prev) => ({ ...prev, sources: prev.sources.map((s) => (s.id === updated.id ? updated : s)) }))
+    })
+
   if (!open) return null
 
   const isSearching = filterText.trim() !== ''
@@ -627,43 +735,125 @@ export function FeedManagerModal({
         className="flex h-full w-full flex-col overflow-hidden bg-canvas safe-modal-sheet shadow-2xl sm:h-[88dvh] sm:max-h-[820px] sm:max-w-5xl sm:rounded-xl sm:border sm:border-border"
       >
         {/* Top bar */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-5 py-3.5">
-          <div className="flex items-baseline gap-2.5">
-            <h2 className="text-base font-semibold tracking-[-0.015em] text-ink">
-              Manage feeds
-            </h2>
-            <span className="text-[13px] tabular-nums text-muted">
-              {feeds.length}
-              <span className="hidden sm:inline">
-                {' '}
-                {feeds.length === 1 ? 'subscription' : 'subscriptions'}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-5 py-3.5">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-base font-semibold tracking-[-0.015em] text-ink">Manage feeds</h2>
+            {onLoadSocialSources ? (
+              <div role="tablist" aria-label="Feed sources" className="flex items-center gap-0.5 rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80">
+                {(['feeds', 'social'] as const).map((tab) => (
+                  <button key={tab} type="button" role="tab" aria-selected={activeTab === tab}
+                    onClick={() => { setError(null); setActiveTab(tab) }}
+                    className={`inline-flex min-h-[44px] items-center rounded-[6px] px-3 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[32px] ${activeTab === tab ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)]' : 'text-muted hover:text-ink'}`}>
+                    {tab === 'feeds' ? 'RSS Feeds' : 'Social'}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="text-[13px] tabular-nums text-muted">
+                {feeds.length}
+                <span className="hidden sm:inline"> {feeds.length === 1 ? 'subscription' : 'subscriptions'}</span>
               </span>
-            </span>
+            )}
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              aria-expanded={addOpen}
-              onClick={toggleAddPanel}
-              className={
-                addOpen
-                  ? quietButton
-                  : 'rounded-lg bg-cobalt-fill px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-cobalt-fill-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
-              }
-            >
-              Add feed
-            </button>
-            <button
-              type="button"
-              aria-label="Close feed manager"
-              onClick={onClose}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-lg leading-none text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt"
-            >
+            {activeTab === 'feeds' ? (
+              <button type="button" aria-expanded={addOpen} onClick={toggleAddPanel} className={addOpen ? quietButton : 'rounded-lg bg-cobalt-fill px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-cobalt-fill-hover focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'}>Add feed</button>
+            ) : null}
+            <button type="button" aria-label="Close feed manager" onClick={onClose} className="flex h-11 w-11 items-center justify-center rounded-lg text-lg leading-none text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:h-8 sm:w-8">
               &times;
             </button>
           </div>
         </div>
 
+        {activeTab === 'social' ? (
+          <div className="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-5 py-4">
+            <div className="mx-auto w-full max-w-2xl space-y-5">
+              {error ? (
+                <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-crimson-border bg-crimson-soft px-3.5 py-2.5 text-[13px] font-medium text-crimson">
+                  <span>{error}</span><button type="button" aria-label="Dismiss error" onClick={() => setError(null)} className="rounded px-1.5 py-0.5 text-crimson hover:bg-crimson-soft-hover">&times;</button>
+                </div>
+              ) : null}
+              {socialStatus ? <p role="status" className="rounded-lg border border-border-subtle bg-surface px-3.5 py-2 text-[13px] text-prose">{socialStatus}</p> : null}
+              {socialData.loading ? <p role="status" className="text-sm text-muted">Loading social sources...</p> : null}
+              {socialData.loadError ? (
+                <div role="alert" className="rounded-lg border border-crimson-border bg-crimson-soft px-4 py-3 text-[13px] text-crimson">
+                  <p>{socialData.loadError}</p>
+                  <button type="button" onClick={() => void loadSocialSources()} className={`${quietButton} mt-2 min-h-[44px] sm:min-h-[34px]`}>Retry</button>
+                </div>
+              ) : null}
+              {!socialData.loading && !socialData.loadError ? (
+                <>
+                  {socialData.sources.map((source) => (
+                    <section key={source.id} data-testid={`social-source-${source.id}`} className="space-y-3 rounded-xl border border-border bg-surface/50 p-4">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-ink">@{source.handle}</p>
+                          <p className="mt-0.5 text-[13px] text-muted">
+                            {source.error_count > 0 || source.last_error ? `Error · ${source.follows_count} follows` : `Connected · ${source.follows_count} follows · synced ${syncedLabel(source.last_synced_at)}`}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button type="button" disabled={socialBusy === `sync:${source.id}`} onClick={() => onSyncSocialSource && void runSocialAction(`sync:${source.id}`, async () => { setSocialStatus(null); await onSyncSocialSource(source.id); setSocialStatus('Bluesky sync started.') })} className={`${quietButton} min-h-[44px] sm:min-h-[34px]`}>
+                            {socialBusy === `sync:${source.id}` ? 'Syncing...' : 'Sync now'}
+                          </button>
+                          {confirmDisconnectId === source.id ? (
+                            <>
+                              <button type="button" disabled={socialBusy === `disconnect:${source.id}`} onClick={() => onDisconnectSocialSource && void runSocialAction(`disconnect:${source.id}`, async () => { await onDisconnectSocialSource(source.id); setSocialData((prev) => ({ ...prev, sources: prev.sources.filter((s) => s.id !== source.id) })); setConfirmDisconnectId(null) })} className="min-h-[44px] rounded-lg bg-crimson-fill px-3 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-crimson-fill-hover disabled:opacity-60 sm:min-h-[34px]">
+                                {socialBusy === `disconnect:${source.id}` ? 'Disconnecting...' : 'Confirm disconnect'}
+                              </button>
+                              <button type="button" disabled={socialBusy === `disconnect:${source.id}`} onClick={() => setConfirmDisconnectId(null)} className={`${quietButton} min-h-[44px] sm:min-h-[34px]`}>Cancel</button>
+                            </>
+                          ) : (
+                            <button type="button" onClick={() => setConfirmDisconnectId(source.id)} className="min-h-[44px] rounded-lg border border-crimson-border px-3 py-1.5 text-[13px] font-medium text-crimson transition-colors duration-150 hover:bg-crimson-soft sm:min-h-[34px]">Disconnect</button>
+                          )}
+                        </div>
+                      </div>
+                      {source.error_count > 0 || source.last_error ? <p role="alert" className="rounded-lg border border-crimson-border bg-crimson-soft px-3 py-2 text-[13px] text-crimson">{source.last_error || 'Sync failed'}</p> : null}
+                      <VoiceOptionsFields value={source.config} disabled={socialBusy === `update:${source.id}`} onChange={(patch) => void updateSourceConfig(source, patch)} />
+                    </section>
+                  ))}
+                  <section aria-label="Connect Bluesky" className="rounded-xl border border-border bg-surface/40 p-4">
+                    <h3 className="text-sm font-semibold text-ink">{socialData.sources.length > 0 ? 'Connect another Bluesky account' : 'Connect Bluesky'}</h3>
+                    <form onSubmit={(e) => void handleConnectBluesky(e)} className="mt-3 space-y-3">
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <label className="block text-[13px] font-medium text-prose">Bluesky handle<input type="text" aria-label="Bluesky handle" placeholder="e.g. jesse.bsky.social" value={connectForm.handle} onChange={(e) => setConnectForm((prev) => ({ ...prev, handle: e.target.value }))} className={fieldInputClass} /></label>
+                        <label className="block text-[13px] font-medium text-prose">App Password<input type="password" aria-label="App Password" placeholder="xxxx-xxxx-xxxx-xxxx" value={connectForm.password} onChange={(e) => setConnectForm((prev) => ({ ...prev, password: e.target.value }))} className={fieldInputClass} /></label>
+                      </div>
+                      <p className="text-[12px] text-muted">
+                        Generate an <a href="https://bsky.app/settings/app-passwords" target="_blank" rel="noopener noreferrer" className="font-medium text-cobalt underline hover:text-cobalt-hover">App Password in Bluesky settings</a> instead of your main password.
+                      </p>
+                      <VoiceOptionsFields value={connectForm} onChange={(patch) => setConnectForm((prev) => ({ ...prev, ...patch }))} />
+                      <button type="submit" disabled={socialBusy === 'connect' || !connectForm.handle.trim() || !connectForm.password} className="inline-flex min-h-[44px] items-center rounded-lg bg-cobalt-fill px-4 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-cobalt-fill-hover disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[36px]">
+                        {socialBusy === 'connect' ? 'Connecting...' : 'Connect Bluesky'}
+                      </button>
+                    </form>
+                  </section>
+                  <section aria-label="Muted accounts" className="rounded-xl border border-border bg-surface/40 p-4">
+                    <h3 className="text-sm font-semibold text-ink">Muted accounts</h3>
+                    {socialData.muted.length === 0 ? (
+                      <p className="mt-2 text-[13px] text-muted">No muted Bluesky accounts.</p>
+                    ) : (
+                      <ul className="mt-2.5 divide-y divide-border-subtle rounded-lg border border-border-subtle bg-canvas">
+                        {socialData.muted.map((account) => (
+                          <li key={account.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-medium text-ink">@{account.handle}</p>
+                              {account.display_name ? <p className="truncate text-[12px] text-muted">{account.display_name}</p> : null}
+                            </div>
+                            <button type="button" disabled={socialBusy === `unmute:${account.id}`} aria-label={`Unmute @${account.handle}`} onClick={() => onSetSocialAccountMuted && void runSocialAction(`unmute:${account.id}`, async () => { await onSetSocialAccountMuted(account.id, false); setSocialData((prev) => ({ ...prev, muted: prev.muted.filter((a) => a.id !== account.id) })) })} className={`${quietButton} min-h-[44px] shrink-0 sm:min-h-[32px]`}>
+                              {socialBusy === `unmute:${account.id}` ? 'Unmuting...' : 'Unmute'}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </section>
+                </>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <>
         {/* Two-pane workspace: category rail + grouped feed directory */}
         <div className="flex min-h-0 flex-1 flex-col md:flex-row">
           <aside className="flex shrink-0 flex-col border-b border-border bg-surface md:w-56 md:border-b-0 md:border-r">
@@ -1318,6 +1508,8 @@ export function FeedManagerModal({
             Click a feed to edit or drag it onto a category on the left.
           </p>
         </div>
+          </>
+        )}
       </div>
     </div>
   )

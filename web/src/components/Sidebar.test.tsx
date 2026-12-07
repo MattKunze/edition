@@ -356,6 +356,38 @@ describe('Sidebar', () => {
     await user.click(syncButton)
     expect(onSyncNow).toHaveBeenCalledTimes(1)
   })
+
+  it('shows Social Links below Saved only when social_connected is true, displays social_unread, and selects social scope', async () => {
+    const user = userEvent.setup()
+    const disconnected = renderSidebar({
+      sidebar: makeSidebar({ social_connected: false, social_unread: 3 }),
+    })
+    expect(screen.queryByTestId('scope-social')).not.toBeInTheDocument()
+    expect(disconnected.onSelectScope).not.toHaveBeenCalled()
+
+    const onSelectScope = vi.fn()
+    render(
+      <Sidebar
+        sidebar={makeSidebar({ social_connected: true, social_unread: 5 })}
+        activeScope="social"
+        scopeId={null}
+        onSelectScope={onSelectScope}
+        onTopicFeedback={vi.fn()}
+        onAddFeed={vi.fn()}
+      />,
+    )
+
+    const socialButton = screen.getByTestId('scope-social')
+    expect(socialButton).toHaveTextContent('Social Links')
+    expect(socialButton).toHaveTextContent('5')
+    expect(socialButton).toHaveAttribute('aria-current', 'page')
+    expect(screen.getAllByTestId('scope-saved')[1].compareDocumentPosition(socialButton)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    )
+
+    await user.click(socialButton)
+    expect(onSelectScope).toHaveBeenCalledWith('social')
+  })
 })
 
 describe('FeedManagerModal', () => {
