@@ -23,6 +23,7 @@ import (
 	"github.com/obra/edition/internal/model"
 	"github.com/obra/edition/internal/ranking"
 	"github.com/obra/edition/internal/service"
+	"github.com/obra/edition/internal/social"
 	"github.com/obra/edition/web"
 )
 
@@ -61,6 +62,18 @@ const (
 	shutdownTimeout = 10 * time.Second
 	// feedHTTPTimeout bounds each outbound feed or article request.
 	feedHTTPTimeout = 30 * time.Second
+	// socialHTTPTimeout bounds outbound social connector requests when no client is supplied.
+	socialHTTPTimeout = 15 * time.Second
+	// socialSchedulerInterval checks for due social polls, follow syncs, and backlinks.
+	socialSchedulerInterval = 5 * time.Minute
+	// socialPollInterval bounds how often each enabled social source polls its timeline.
+	socialPollInterval = 10 * time.Minute
+	// socialFollowsInterval bounds how often each enabled social source refreshes follows.
+	socialFollowsInterval = 12 * time.Hour
+	// socialBacklinkWindow limits automatic backlink enrichment to recent clusters.
+	socialBacklinkWindow = 72 * time.Hour
+	// socialBacklinkBatchLimit caps backlink enrichment jobs enqueued per tick.
+	socialBacklinkBatchLimit = 15
 )
 
 // App holds every wired subsystem of an Edition server.
@@ -78,6 +91,7 @@ type App struct {
 	Overviewer       *clustering.OverviewGenerator
 	Topics           *clustering.TopicManager
 	EditionGenerator *clustering.EditionGenerator
+	SocialClusterer  *clustering.SocialClusterer
 	Ranker           *ranking.Ranker
 	Stream           *service.StreamService
 	Mutations        *service.MutationService
@@ -86,6 +100,7 @@ type App struct {
 	Editions         *service.EditionService
 	Coverage         *service.CoverageService
 	PromptService    *service.PromptService
+	Social           *service.SocialService
 	Auth             *api.AuthManager
 	AuthService      *service.AuthService
 	Passkeys         *service.PasskeyService
@@ -98,12 +113,13 @@ type App struct {
 
 // options collects the overrides New accepts.
 type options struct {
-	db         *db.DB
-	httpClient *http.Client
-	embedder   model.Embedder
-	decider    model.Decider
-	llm        model.TextGenerator
-	baseURL    string
+	db          *db.DB
+	httpClient  *http.Client
+	blueskyOpts social.BlueskyOptions
+	embedder    model.Embedder
+	decider     model.Decider
+	llm         model.TextGenerator
+	baseURL     string
 }
 
 // Option overrides one dependency of New, primarily for tests.
@@ -118,6 +134,11 @@ func WithDB(d *db.DB) Option {
 // WithHTTPClient makes the app use client for feed fetching and LunaRoute.
 func WithHTTPClient(client *http.Client) Option {
 	return func(o *options) { o.httpClient = client }
+}
+
+// WithBlueskyOptions overrides the Bluesky connector options, primarily for tests.
+func WithBlueskyOptions(opts social.BlueskyOptions) Option {
+	return func(o *options) { o.blueskyOpts = opts }
 }
 
 // WithLunaRouteClients replaces the LunaRoute-backed AI clients. Any nil
@@ -226,7 +247,23 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 	editionService := service.NewEditionService(d, queue, aiReady)
 	coverageService := service.NewCoverageService(d, coverageEmbedder, coverageDecider,
 		cfg.EmbedModel, cfg.DeciderModel)
-	stream := service.NewStreamService(d).WithEditions(editionService)
+	bskyOpts := o.blueskyOpts
+	if bskyOpts.HTTPClient == nil {
+		if o.httpClient != nil {
+			bskyOpts.HTTPClient = o.httpClient
+		} else {
+			bskyOpts.HTTPClient = feeds.NewSafeHTTPClient(socialHTTPTimeout, cfg.AllowPrivateFeeds)
+		}
+	}
+	blueskyConnector := social.NewBlueskyConnector(bskyOpts)
+	socialService := service.NewSocialService(d, map[string]social.SocialConnector{
+		"bluesky": blueskyConnector,
+	}, queue, aiReady)
+	socialClusterer := clustering.NewSocialClusterer(d, embedder, decider, promptService, clustering.SocialClusterConfig{
+		EmbedModel:   cfg.EmbedModel,
+		DeciderModel: cfg.DeciderModel,
+	})
+	stream := service.NewStreamService(d).WithEditions(editionService).WithSocial(socialService)
 	mutations := service.NewMutationService(d, ranker)
 	feedService := service.NewFeedService(d, discoverer, poller, opml).
 		WithEmbedModel(cfg.EmbedModel)
@@ -301,6 +338,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Prompts:              promptService,
 		Saved:                savedService,
 		Tokens:               tokenService,
+		Social:               socialService,
 		SPAFS:                spaFS,
 	})
 
@@ -318,6 +356,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Overviewer:       overviewer,
 		Topics:           topics,
 		EditionGenerator: editionGenerator,
+		SocialClusterer:  socialClusterer,
 		Ranker:           ranker,
 		Stream:           stream,
 		Mutations:        mutations,
@@ -326,6 +365,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Editions:         editionService,
 		Coverage:         coverageService,
 		PromptService:    promptService,
+		Social:           socialService,
 		Auth:             auth,
 		AuthService:      authService,
 		Passkeys:         passkeyService,
@@ -414,6 +454,21 @@ type topicDiscoverPayload struct {
 type topicBackfillPayload struct {
 	TopicID      int64 `json:"topic_id"`
 	LookbackDays int   `json:"lookback_days"`
+}
+
+// socialSourcePayload is the job payload for source-scoped social jobs.
+type socialSourcePayload struct {
+	SourceID int64 `json:"source_id"`
+}
+
+// socialBacklinkPayload is the job payload for social backlink lookups.
+type socialBacklinkPayload struct {
+	CanonicalURL string `json:"canonical_url"`
+}
+
+// socialPostPayload is the job payload for social post embedding and clustering.
+type socialPostPayload struct {
+	SocialPostID int64 `json:"social_post_id"`
 }
 
 // registerHandlers installs every background pipeline handler on the queue.
@@ -541,6 +596,71 @@ func (a *App) registerHandlers() {
 		slog.Info("edition generated", "edition_id", edition.ID, "title", edition.Title)
 		return nil
 	})
+
+	a.Queue.Register(service.JobKindSocialFollowsSync, func(ctx context.Context, payload []byte) error {
+		var p socialSourcePayload
+		if err := decodeJobPayload(payload, &p); err != nil {
+			return err
+		}
+		if err := a.Social.RunSyncFollows(ctx, p.SourceID); err != nil {
+			return fmt.Errorf("sync follows for source %d: %w", p.SourceID, err)
+		}
+		return nil
+	})
+
+	a.Queue.Register(service.JobKindSocialTimelinePoll, func(ctx context.Context, payload []byte) error {
+		var p socialSourcePayload
+		if err := decodeJobPayload(payload, &p); err != nil {
+			return err
+		}
+		if err := a.Social.RunPollTimeline(ctx, p.SourceID); err != nil {
+			return fmt.Errorf("poll timeline for source %d: %w", p.SourceID, err)
+		}
+		if err := a.Queue.Enqueue(ctx, jobs.KindRankRefresh, rankRefreshDedupeKey(time.Now()), struct{}{}); err != nil {
+			return fmt.Errorf("enqueue rank refresh after social poll %d: %w", p.SourceID, err)
+		}
+		return nil
+	})
+
+	a.Queue.Register(service.JobKindSocialBacklink, func(ctx context.Context, payload []byte) error {
+		var p socialBacklinkPayload
+		if err := decodeJobPayload(payload, &p); err != nil {
+			return err
+		}
+		if err := a.Social.RunBacklinkFetch(ctx, p.CanonicalURL); err != nil {
+			return fmt.Errorf("fetch social backlinks for %q: %w", p.CanonicalURL, err)
+		}
+		return nil
+	})
+
+	a.registerAIHandler(service.JobKindSocialEmbedPost, func(ctx context.Context, payload []byte) error {
+		var p socialPostPayload
+		if err := decodeJobPayload(payload, &p); err != nil {
+			return err
+		}
+		if err := a.SocialClusterer.EmbedPost(ctx, p.SocialPostID); err != nil {
+			return fmt.Errorf("embed social post %d: %w", p.SocialPostID, err)
+		}
+		dedupeKey := fmt.Sprintf("social_cluster_post:%d", p.SocialPostID)
+		if err := a.Queue.Enqueue(ctx, service.JobKindSocialClusterPost, dedupeKey, p); err != nil {
+			return fmt.Errorf("enqueue cluster for social post %d: %w", p.SocialPostID, err)
+		}
+		return nil
+	})
+
+	a.registerAIHandler(service.JobKindSocialClusterPost, func(ctx context.Context, payload []byte) error {
+		var p socialPostPayload
+		if err := decodeJobPayload(payload, &p); err != nil {
+			return err
+		}
+		if err := a.SocialClusterer.ClusterPost(ctx, p.SocialPostID); err != nil {
+			return fmt.Errorf("cluster social post %d: %w", p.SocialPostID, err)
+		}
+		if err := a.SocialClusterer.AssignTopics(ctx, p.SocialPostID); err != nil {
+			return fmt.Errorf("assign topics for social post %d: %w", p.SocialPostID, err)
+		}
+		return nil
+	})
 }
 
 // editionEmptyContent reports whether the generator found nothing to publish.
@@ -622,6 +742,12 @@ func (a *App) RunServer(ctx context.Context) error {
 		slog.Warn("AI jobs are disabled: set LUNAROUTE_API_KEY to run embedding, clustering, and topic jobs")
 	}
 
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		a.runSocialScheduler(ctx)
+	}()
+
 	if a.aiReady {
 		wg.Add(1)
 		go func() {
@@ -673,6 +799,158 @@ func (a *App) RunServer(ctx context.Context) error {
 
 	if shutdownErr != nil {
 		return fmt.Errorf("app: shut down HTTP server: %w", shutdownErr)
+	}
+	return nil
+}
+
+// runSocialScheduler checks for due social polls, follow syncs, and backlink
+// enrichment at startup and every socialSchedulerInterval.
+func (a *App) runSocialScheduler(ctx context.Context) {
+	if err := a.enqueueDueSocialJobs(ctx, time.Now().UTC()); err != nil && ctx.Err() == nil {
+		slog.Error("enqueue initial social jobs", "error", err)
+	}
+
+	ticker := time.NewTicker(socialSchedulerInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := a.enqueueDueSocialJobs(ctx, time.Now().UTC()); err != nil && ctx.Err() == nil {
+				slog.Error("enqueue periodic social jobs", "error", err)
+			}
+		}
+	}
+}
+
+// enqueueDueSocialJobs schedules due timeline polls, follow syncs, and
+// multi-source cluster backlink lookups.
+func (a *App) enqueueDueSocialJobs(ctx context.Context, now time.Time) error {
+	nowUTC := now.UTC()
+	pollCutoff := nowUTC.Add(-socialPollInterval)
+	followsCutoff := nowUTC.Add(-socialFollowsInterval)
+
+	type dueSource struct {
+		id              int64
+		platform        string
+		authMode        string
+		cfgJSON         string
+		followsSyncedAt *time.Time
+		lastSyncedAt    *time.Time
+	}
+	rows, err := a.DB.Query(ctx, `
+		SELECT id, platform, auth_mode, config_json, follows_synced_at, last_synced_at
+		FROM social_sources
+		WHERE enabled = 1
+		ORDER BY id ASC`)
+	if err != nil {
+		return fmt.Errorf("query enabled social sources: %w", err)
+	}
+	var sources []dueSource
+	for rows.Next() {
+		var s dueSource
+		if err := rows.Scan(&s.id, &s.platform, &s.authMode, &s.cfgJSON,
+			db.ScanNullTime(&s.followsSyncedAt), db.ScanNullTime(&s.lastSyncedAt)); err != nil {
+			rows.Close()
+			return fmt.Errorf("scan social source: %w", err)
+		}
+		sources = append(sources, s)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return fmt.Errorf("iterate social sources: %w", err)
+	}
+	rows.Close()
+
+	var networkPlatform string
+	pollBucket := nowUTC.Unix() / int64(socialPollInterval/time.Second)
+	followsBucket := nowUTC.Unix() / int64(socialFollowsInterval/time.Second)
+	for _, s := range sources {
+		if s.authMode == "push_only" {
+			continue
+		}
+		cfg := model.SocialSourceConfig{VoiceScope: "follows_and_network"}
+		if strings.TrimSpace(s.cfgJSON) != "" && s.cfgJSON != "{}" {
+			_ = json.Unmarshal([]byte(s.cfgJSON), &cfg)
+		}
+		if cfg.VoiceScope == "" {
+			cfg.VoiceScope = "follows_and_network"
+		}
+		if networkPlatform == "" && cfg.VoiceScope == "follows_and_network" {
+			networkPlatform = s.platform
+		}
+		if s.lastSyncedAt == nil || !s.lastSyncedAt.After(pollCutoff) {
+			dedupeKey := fmt.Sprintf("social_timeline_poll:%d:%d", s.id, pollBucket)
+			if err := a.Queue.Enqueue(ctx, service.JobKindSocialTimelinePoll, dedupeKey, socialSourcePayload{SourceID: s.id}); err != nil {
+				return fmt.Errorf("enqueue social timeline poll for source %d: %w", s.id, err)
+			}
+		}
+		if s.followsSyncedAt == nil || !s.followsSyncedAt.After(followsCutoff) {
+			dedupeKey := fmt.Sprintf("social_follows_sync:%d:%d", s.id, followsBucket)
+			if err := a.Queue.Enqueue(ctx, service.JobKindSocialFollowsSync, dedupeKey, socialSourcePayload{SourceID: s.id}); err != nil {
+				return fmt.Errorf("enqueue social follows sync for source %d: %w", s.id, err)
+			}
+		}
+	}
+
+	if networkPlatform == "" {
+		return nil
+	}
+
+	nowStr := db.FormatTime(nowUTC)
+	windowStart := db.FormatTime(nowUTC.Add(-socialBacklinkWindow))
+	urlRows, err := a.DB.Query(ctx, `
+		SELECT COALESCE(NULLIF(trim(a.canonical_url), ''), a.url) AS target_url
+		FROM story_clusters sc
+		JOIN story_cluster_articles sca ON sca.cluster_id = sc.id
+		JOIN articles a ON a.id = sca.article_id
+		JOIN feeds f ON f.id = a.feed_id
+		WHERE sc.distinct_feed_count >= 2
+		  AND sc.last_published_at >= ?
+		  AND f.kind NOT IN ('manual', 'social')
+		  AND COALESCE(NULLIF(trim(a.canonical_url), ''), a.url) LIKE 'http%'
+		  AND NOT EXISTS (
+			SELECT 1 FROM social_backlink_cache sbc
+			WHERE sbc.platform = ?
+			  AND sbc.canonical_url = COALESCE(NULLIF(trim(a.canonical_url), ''), a.url)
+			  AND sbc.expires_at > ?
+		  )
+		ORDER BY sc.last_published_at DESC, sc.id DESC, a.published_at DESC, a.id ASC
+		LIMIT 60`, windowStart, networkPlatform, nowStr)
+	if err != nil {
+		return fmt.Errorf("query cluster backlink candidates: %w", err)
+	}
+	var candidates []string
+	seenURLs := make(map[string]bool)
+	for urlRows.Next() {
+		var rawURL string
+		if err := urlRows.Scan(&rawURL); err != nil {
+			urlRows.Close()
+			return fmt.Errorf("scan cluster backlink URL: %w", err)
+		}
+		cu := feeds.CanonicalizeURL(feeds.SafeHTTPURL(rawURL))
+		if cu == "" || seenURLs[cu] {
+			continue
+		}
+		seenURLs[cu] = true
+		candidates = append(candidates, cu)
+		if len(candidates) >= socialBacklinkBatchLimit {
+			break
+		}
+	}
+	if err := urlRows.Err(); err != nil {
+		urlRows.Close()
+		return fmt.Errorf("iterate cluster backlink URLs: %w", err)
+	}
+	urlRows.Close()
+
+	backlinkBucket := nowUTC.Unix() / int64(socialSchedulerInterval/time.Second)
+	for _, cu := range candidates {
+		dedupeKey := fmt.Sprintf("social_backlink_fetch:%s:%d", cu, backlinkBucket)
+		if err := a.Queue.Enqueue(ctx, service.JobKindSocialBacklink, dedupeKey, socialBacklinkPayload{CanonicalURL: cu}); err != nil {
+			return fmt.Errorf("enqueue backlink fetch for %q: %w", cu, err)
+		}
 	}
 	return nil
 }

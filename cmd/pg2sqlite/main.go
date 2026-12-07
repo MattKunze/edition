@@ -256,7 +256,7 @@ func bulkLoad(ctx context.Context, pool *pgxpool.Pool, target *db.DB, opts Optio
 
 	// Clear the migration-seeded manual system feed so Postgres feed IDs (including id=1)
 	// copy without colliding and row counts match Postgres; SavedService re-seeds it lazily.
-	if _, err := target.Exec(ctx, `DELETE FROM feeds WHERE kind = 'manual' AND url = 'edition://saved-urls'`); err != nil {
+	if _, err := target.Exec(ctx, `DELETE FROM feeds WHERE (kind = 'manual' AND url = 'edition://saved-urls') OR (kind = 'social' AND url = 'edition://social-links')`); err != nil {
 		return fmt.Errorf("clear seeded manual feed: %w", err)
 	}
 

@@ -317,3 +317,53 @@ func TestStreamServiceSyncManualSavedAndHydrationDelta(t *testing.T) {
 		t.Fatalf("delta sync missed post-hydration update for article %d", manualSaved)
 	}
 }
+
+func TestStreamServiceSyncSocialFeedAndSidebarCounts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	streamSvc := service.NewStreamService(d).WithSocial(service.NewSocialService(d, nil, nil, false))
+
+	var socialFeed int64
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'social'`).Scan(&socialFeed); err != nil {
+		t.Fatalf("load social feed: %v", err)
+	}
+	if _, err := d.Exec(ctx, `INSERT INTO social_sources (platform, account_id, handle, enabled) VALUES ('bluesky', 'did:me', 'me.bsky.social', 1)`); err != nil {
+		t.Fatalf("seed social source: %v", err)
+	}
+	now := time.Now().UTC()
+	socialArt := queryID(t, ctx, d, `
+		INSERT INTO articles (
+			feed_id, guid, url, canonical_url, title, content_text, extraction_status,
+			source_meta, published_at, fetched_at, state_updated_at
+		) VALUES (?, 'https://social.example/post', 'https://social.example/post', 'https://social.example/post',
+			'Social Sync Story', 'Short social link.', 'ok', '{"site_name":"Social Site"}', ?, ?, ?)
+		RETURNING id`,
+		socialFeed, db.FormatTime(now.Add(-time.Hour)), db.FormatTime(now.Add(-time.Hour)), db.FormatTime(now.Add(-time.Hour)))
+
+	full, err := streamSvc.GetSync(ctx, nil, 100)
+	if err != nil {
+		t.Fatalf("GetSync full: %v", err)
+	}
+	for _, f := range full.Sidebar.Feeds {
+		if f.Kind == "social" || f.URL == "edition://social-links" {
+			t.Errorf("Sync Sidebar.Feeds leaked social feed: %+v", f)
+		}
+	}
+	if !full.Sidebar.SocialConnected || full.Sidebar.SocialUnread != 1 {
+		t.Errorf("Sync Sidebar social = (%v, %d), want (true, 1)", full.Sidebar.SocialConnected, full.Sidebar.SocialUnread)
+	}
+	var found bool
+	for _, a := range full.Articles {
+		if a.ID == socialArt {
+			found = true
+			if a.FeedKind != "social" || a.FeedTitle != "Social Site" {
+				t.Errorf("synced social article FeedKind/FeedTitle = %q/%q, want social/Social Site", a.FeedKind, a.FeedTitle)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("full sync missing edition://social-links article %d", socialArt)
+	}
+}

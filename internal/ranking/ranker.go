@@ -13,14 +13,15 @@ import (
 )
 
 const (
-	rankRecentWindow          = 30 * 24 * time.Hour
-	rankSimilarityFloor       = 0.55
-	rankTopFeedbackSources    = 3
-	rankFeedbackHalfLifeDays  = 90.0
-	rankTopicWeight           = 0.55
-	rankEmbedWeight           = 0.45
-	rankAgeHalfLifeHours      = 36.0
-	rankFeedCorroborationCoef = 0.35
+	rankRecentWindow            = 30 * 24 * time.Hour
+	rankSimilarityFloor         = 0.55
+	rankTopFeedbackSources      = 3
+	rankFeedbackHalfLifeDays    = 90.0
+	rankTopicWeight             = 0.55
+	rankEmbedWeight             = 0.45
+	rankAgeHalfLifeHours        = 36.0
+	rankFeedCorroborationCoef   = 0.35
+	rankSocialCorroborationCoef = 0.25
 )
 
 // Ranker recomputes article affinity and dim state from explicit feedback,
@@ -43,9 +44,16 @@ func NewRanker(d *db.DB, embedModel string, dimThreshold float64) *Ranker {
 // published dates produce a negative age, which clamps to zero so recency
 // credit never exceeds 1.0.
 func (r *Ranker) ComputeRankScore(affinity float64, ageHours float64, distinctFeedCount int) float64 {
+	return r.ComputeRankScoreWithSocial(affinity, ageHours, distinctFeedCount, 0)
+}
+
+// ComputeRankScoreWithSocial extends ComputeRankScore with a bounded logarithmic
+// boost from distinct followed social sharers.
+func (r *Ranker) ComputeRankScoreWithSocial(affinity float64, ageHours float64, distinctFeedCount int, followedSharerCount int) float64 {
 	return 2.0*affinity +
 		math.Exp(-math.Max(ageHours, 0)/rankAgeHalfLifeHours) +
-		rankFeedCorroborationCoef*math.Log(math.Max(float64(distinctFeedCount), 1))
+		rankFeedCorroborationCoef*math.Log(math.Max(float64(distinctFeedCount), 1)) +
+		rankSocialCorroborationCoef*math.Log1p(float64(max(followedSharerCount, 0)))
 }
 
 // rankArticleState is one unread article in the recompute window. FeedID,
@@ -57,6 +65,7 @@ type rankArticleState struct {
 	publishedAt       time.Time
 	clusterID         int64
 	distinctFeedCount int
+	followedSharers   int
 }
 
 type rankFeedbackSource struct {
@@ -97,6 +106,10 @@ func (r *Ranker) RecomputeRecent(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	followedSharers, err := r.FollowedSharerCounts(ctx, ids)
+	if err != nil {
+		return err
+	}
 	for i := range targets {
 		if clusterID, ok := clusterByArticle[targets[i].id]; ok {
 			targets[i].clusterID = clusterID
@@ -104,6 +117,7 @@ func (r *Ranker) RecomputeRecent(ctx context.Context) error {
 		} else {
 			targets[i].distinctFeedCount = 1
 		}
+		targets[i].followedSharers = followedSharers[targets[i].id]
 	}
 
 	clusterIDs := make([]int64, 0, len(feedsByCluster))
@@ -209,6 +223,29 @@ func (r *Ranker) loadClusterContext(ctx context.Context, articleIDs []int64) (ma
 		return nil, nil, fmt.Errorf("rank: read cluster membership: %w", err)
 	}
 	return clusterByArticle, feedsByCluster, nil
+}
+
+// FollowedSharerCounts returns the number of distinct followed, non-muted
+// social accounts attached to each requested article ID.
+func (r *Ranker) FollowedSharerCounts(ctx context.Context, articleIDs []int64) (map[int64]int, error) {
+	counts := make(map[int64]int, len(articleIDs))
+	if len(articleIDs) == 0 {
+		return counts, nil
+	}
+	rows, err := r.db.Query(ctx, `SELECT spa.article_id, COUNT(DISTINCT sp.author_id) FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id WHERE spa.article_id IN (SELECT value FROM json_each(?)) AND sa.is_followed = 1 AND sa.muted = 0 GROUP BY spa.article_id`, db.JSONInt64s(articleIDs))
+	if err != nil {
+		return nil, fmt.Errorf("rank: load followed sharer counts: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var articleID int64
+		var count int
+		if err := rows.Scan(&articleID, &count); err != nil {
+			return nil, fmt.Errorf("rank: scan followed sharer count: %w", err)
+		}
+		counts[articleID] = count
+	}
+	return counts, rows.Err()
 }
 
 func (r *Ranker) loadExplicitFeedback(ctx context.Context, articleIDs, clusterIDs []int64) (map[int64]int16, map[int64]int16, error) {

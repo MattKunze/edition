@@ -264,7 +264,7 @@ func (s *SavedService) findSavedTarget(ctx context.Context, canonical string, ra
 	row := s.db.QueryRow(ctx, savedTargetSelectSQL+`
 		WHERE (a.canonical_url IS NOT NULL AND a.canonical_url IN (?, ?))
 			OR a.url IN (?, ?)
-		ORDER BY CASE WHEN f.kind = 'manual' THEN 1 ELSE 0 END, a.id ASC
+		ORDER BY CASE f.kind WHEN 'manual' THEN 2 WHEN 'social' THEN 1 ELSE 0 END, a.id ASC
 		LIMIT 1`,
 		canonical, rawURL, canonical, rawURL)
 	target, err := scanSavedTarget(row)

@@ -23,6 +23,7 @@ import (
 type StreamService struct {
 	db       *db.DB
 	editions *EditionService
+	social   *SocialService
 }
 
 // NewStreamService returns a StreamService backed by d.
@@ -34,6 +35,12 @@ func NewStreamService(d *db.DB) *StreamService {
 // leaves LatestEdition out of every snapshot.
 func (s *StreamService) WithEditions(editions *EditionService) *StreamService {
 	s.editions = editions
+	return s
+}
+
+// WithSocial enables batch voice hydration on GetStream pages.
+func (s *StreamService) WithSocial(social *SocialService) *StreamService {
+	s.social = social
 	return s
 }
 
@@ -51,6 +58,12 @@ SELECT (
 	     AND a.feed_id NOT IN (SELECT id FROM feeds WHERE kind = 'manual')
 	     AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id))
 )`
+
+const (
+	socialClusterMatchSQL  = `(EXISTS (SELECT 1 FROM story_cluster_articles m JOIN articles ma ON ma.id = m.article_id JOIN feeds mf ON mf.id = ma.feed_id WHERE m.cluster_id = sc.id AND mf.kind = 'social') OR EXISTS (SELECT 1 FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id LEFT JOIN story_cluster_articles m ON m.article_id = spa.article_id WHERE sa.is_followed = 1 AND sa.muted = 0 AND (spa.cluster_id = sc.id OR m.cluster_id = sc.id)))`
+	socialArticleMatchSQL  = `(f.kind = 'social' OR EXISTS (SELECT 1 FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id WHERE spa.article_id = a.id AND sa.is_followed = 1 AND sa.muted = 0))`
+	sidebarSocialUnreadSQL = `SELECT ((SELECT count(*) FROM story_clusters sc WHERE EXISTS (SELECT 1 FROM story_cluster_articles sca JOIN articles a ON a.id = sca.article_id WHERE sca.cluster_id = sc.id AND NOT a.is_read) AND ` + socialClusterMatchSQL + `) + (SELECT count(*) FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE NOT a.is_read AND f.kind != 'manual' AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id) AND ` + socialArticleMatchSQL + `))`
+)
 
 const sidebarTopicsSQL = `
 SELECT t.id, t.slug, t.name, t.description, t.source, t.prompt,
@@ -112,6 +125,10 @@ func (s *StreamService) GetSidebar(ctx context.Context) (*model.SidebarData, err
 		`SELECT count(*) FROM articles WHERE is_saved = true`).
 		Scan(&data.SavedTotal); err != nil {
 		return nil, fmt.Errorf("count saved articles: %w", err)
+	}
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM social_sources WHERE enabled = 1), (`+sidebarSocialUnreadSQL+`)`).
+		Scan(&data.SocialConnected, &data.SocialUnread); err != nil {
+		return nil, fmt.Errorf("count social sidebar: %w", err)
 	}
 
 	topics, err := s.loadSidebarTopics(ctx)
@@ -236,7 +253,7 @@ const streamMaxLimit = 200
 
 // GetStream returns one cursor-paginated page of a reading stream.
 func (s *StreamService) GetStream(ctx context.Context, q model.StreamQuery) (*model.StreamPage, error) {
-	if q.Scope != "all" && q.Scope != "topic" && q.Scope != "feed" && q.Scope != "saved" {
+	if q.Scope != "all" && q.Scope != "topic" && q.Scope != "feed" && q.Scope != "saved" && q.Scope != "social" {
 		return nil, ErrInvalidInput
 	}
 	if q.Sort == "" {
@@ -282,7 +299,7 @@ func (s *StreamService) GetStream(ctx context.Context, q model.StreamQuery) (*mo
 
 	entries := make([]streamEntry, 0)
 	switch q.Scope {
-	case "all", "topic":
+	case "all", "topic", "social":
 		clusterEntries, err := s.loadClusterEntries(ctx, q)
 		if err != nil {
 			return nil, err
@@ -301,14 +318,8 @@ func (s *StreamService) GetStream(ctx context.Context, q model.StreamQuery) (*mo
 		entries = append(entries, articleEntries...)
 	}
 
-	now := time.Now().UTC()
-	for i := range entries {
-		entries[i].item.RankScore = rankScore(
-			entries[i].item.AffinityScore,
-			entries[i].publishedAt,
-			entries[i].item.DistinctFeedCount,
-			now,
-		)
+	if err := s.scoreStreamEntries(ctx, entries); err != nil {
+		return nil, err
 	}
 
 	switch q.Sort {
@@ -344,7 +355,7 @@ func (s *StreamService) GetStream(ctx context.Context, q model.StreamQuery) (*mo
 		page.HasMore = true
 		page.NextCursor = encodeStreamCursor(end)
 	}
-	if err := s.hydrateLeadImages(ctx, page.Items); err != nil {
+	if err := s.hydratePageMediaAndVoices(ctx, page.Items); err != nil {
 		return nil, err
 	}
 	return page, nil
@@ -371,7 +382,7 @@ func streamCandidateLimit(offset, limit int) int {
 
 // rankScore clamps affinity to [-1, 1] and combines it with recency and feed
 // diversity. Articles always pass distinctFeedCount 1.
-func rankScore(affinity float32, publishedAt time.Time, distinctFeedCount int, now time.Time) float64 {
+func rankScore(affinity float32, publishedAt time.Time, distinctFeedCount, followedSharers int, now time.Time) float64 {
 	clamped := float64(affinity)
 	if clamped > 1 {
 		clamped = 1
@@ -386,7 +397,54 @@ func rankScore(affinity float32, publishedAt time.Time, distinctFeedCount int, n
 	if feeds < 1 {
 		feeds = 1
 	}
-	return 2.0*clamped + math.Exp(-ageHours/36.0) + 0.35*math.Log(float64(feeds))
+	return 2.0*clamped + math.Exp(-ageHours/36.0) + 0.35*math.Log(float64(feeds)) + 0.25*math.Log1p(float64(max(followedSharers, 0)))
+}
+
+func (s *StreamService) scoreStreamEntries(ctx context.Context, entries []streamEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	var cIDs, aIDs []int64
+	for _, e := range entries {
+		if e.item.Kind == "cluster" {
+			cIDs = append(cIDs, e.item.ID)
+		} else {
+			aIDs = append(aIDs, e.item.ID)
+		}
+	}
+	counts, cJSON, aJSON := make(map[string]int), db.JSONInt64s(cIDs), db.JSONInt64s(aIDs)
+	rows, err := s.db.Query(ctx, `SELECT 'cluster', COALESCE(spa.cluster_id, sca.cluster_id), COUNT(DISTINCT sp.author_id) FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id LEFT JOIN story_cluster_articles sca ON sca.article_id = spa.article_id WHERE sa.is_followed = 1 AND sa.muted = 0 AND (spa.cluster_id IN (SELECT value FROM json_each(?)) OR sca.cluster_id IN (SELECT value FROM json_each(?))) GROUP BY 2
+		UNION ALL
+		SELECT 'article', spa.article_id, COUNT(DISTINCT sp.author_id) FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id WHERE sa.is_followed = 1 AND sa.muted = 0 AND spa.article_id IN (SELECT value FROM json_each(?)) GROUP BY 2`, cJSON, cJSON, aJSON)
+	if err != nil {
+		return fmt.Errorf("load followed sharer counts: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k string
+		var id int64
+		var n int
+		if err := rows.Scan(&k, &id, &n); err != nil {
+			return err
+		}
+		counts[fmt.Sprintf("%s:%d", k, id)] = n
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	for i := range entries {
+		entries[i].item.RankScore = rankScore(entries[i].item.AffinityScore, entries[i].publishedAt, entries[i].item.DistinctFeedCount, counts[fmt.Sprintf("%s:%d", entries[i].item.Kind, entries[i].item.ID)], now)
+	}
+	return nil
+}
+
+func (s *StreamService) hydratePageMediaAndVoices(ctx context.Context, items []model.StreamItem) error {
+	err := s.hydrateLeadImages(ctx, items)
+	if err == nil && s.social != nil {
+		err = s.social.LoadVoicesForStreamItems(ctx, items)
+	}
+	return err
 }
 
 // rankedLess orders non-dimmed items above dimmed items, then by rank score,
@@ -620,6 +678,10 @@ func articleConditions(builder *statementBuilder, q model.StreamQuery) []string 
 		conditions = append(conditions,
 			"f.kind != 'manual'",
 			`NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id)`)
+	case "social":
+		conditions = append(conditions,
+			"f.kind != 'manual'",
+			`NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id)`, socialArticleMatchSQL)
 	case "feed":
 		conditions = append(conditions, "f.kind != 'manual'", "a.feed_id = "+builder.arg(q.ScopeID))
 	case "saved":
@@ -664,22 +726,18 @@ func (s *StreamService) getChronoArticlePage(ctx context.Context, q model.Stream
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now().UTC()
+	if err := s.scoreStreamEntries(ctx, entries); err != nil {
+		return nil, err
+	}
 	page := &model.StreamPage{Items: make([]model.StreamItem, 0, len(entries))}
 	for i := range entries {
-		entries[i].item.RankScore = rankScore(
-			entries[i].item.AffinityScore,
-			entries[i].publishedAt,
-			entries[i].item.DistinctFeedCount,
-			now,
-		)
 		page.Items = append(page.Items, entries[i].item)
 	}
 	if hasMore {
 		page.HasMore = true
 		page.NextCursor = encodeStreamCursor(offset + len(page.Items))
 	}
-	if err := s.hydrateLeadImages(ctx, page.Items); err != nil {
+	if err := s.hydratePageMediaAndVoices(ctx, page.Items); err != nil {
 		return nil, err
 	}
 	return page, nil
@@ -885,6 +943,11 @@ func (s *StreamService) loadClusterEntries(ctx context.Context, q model.StreamQu
 			JOIN article_topics mt ON mt.article_id = m.article_id
 			WHERE m.cluster_id = sc.id AND mt.topic_id = `+builder.arg(q.ScopeID)+`
 		)`)
+		if q.Filter == "unread" {
+			conditions = append(conditions, clusterHasUnreadMemberSQL)
+		}
+	case "social":
+		conditions = append(conditions, socialClusterMatchSQL)
 		if q.Filter == "unread" {
 			conditions = append(conditions, clusterHasUnreadMemberSQL)
 		}

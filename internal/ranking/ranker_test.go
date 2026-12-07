@@ -339,3 +339,75 @@ func TestRankerRecomputeRecentSkipsManualFeedArticles(t *testing.T) {
 		t.Error("manual article has an article_scores row, want it skipped")
 	}
 }
+
+func TestRankerComputeRankScoreWithSocialAndFollowedSharerCounts(t *testing.T) {
+	ctx := context.Background()
+	d := db.NewTestDB(t)
+	ranker := NewRanker(d, "emb-test", -0.35)
+
+	base := ranker.ComputeRankScore(0.4, 12, 2)
+	if got := ranker.ComputeRankScoreWithSocial(0.4, 12, 2, 0); math.Abs(got-base) > 1e-9 {
+		t.Errorf("ComputeRankScoreWithSocial(..., 0) = %v, want %v", got, base)
+	}
+	if got := ranker.ComputeRankScoreWithSocial(0.4, 12, 2, -3); math.Abs(got-base) > 1e-9 {
+		t.Errorf("ComputeRankScoreWithSocial(..., -3) = %v, want %v", got, base)
+	}
+	boost3 := ranker.ComputeRankScoreWithSocial(0.4, 12, 2, 3)
+	want3 := base + 0.25*math.Log1p(3)
+	if math.Abs(boost3-want3) > 1e-9 {
+		t.Errorf("ComputeRankScoreWithSocial(..., 3) = %v, want %v", boost3, want3)
+	}
+
+	rssFeed := rankerTestSeedFeed(t, ctx, d, "https://example.com/s.xml", "RSS Feed")
+	var socialFeedID int64
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'social'`).Scan(&socialFeedID); err != nil {
+		t.Fatalf("load social system feed: %v", err)
+	}
+	now := time.Now().UTC()
+	art1 := rankerTestSeedArticle(t, ctx, d, rssFeed, "rss-1", "RSS 1", now.Add(-time.Hour), false)
+	art2 := rankerTestSeedArticle(t, ctx, d, socialFeedID, "soc-1", "Social 1", now.Add(-time.Hour), false)
+
+	// Seed 2 followed non-muted accounts, 1 followed muted, 1 unfollowed.
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_accounts (id, platform, remote_id, handle, is_followed, muted) VALUES
+		(1, 'bluesky', 'did:1', 'f1.bsky.social', 1, 0),
+		(2, 'bluesky', 'did:2', 'f2.bsky.social', 1, 0),
+		(3, 'bluesky', 'did:3', 'muted.bsky.social', 1, 1),
+		(4, 'bluesky', 'did:4', 'net.bsky.social', 0, 0)`); err != nil {
+		t.Fatalf("seed social accounts: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_posts (id, platform, remote_id, author_id, post_url, text, posted_at) VALUES
+		(10, 'bluesky', 'p10', 1, 'https://bsky.app/profile/f1/post/10', 'first', ?),
+		(11, 'bluesky', 'p11', 1, 'https://bsky.app/profile/f1/post/11', 'same author second post', ?),
+		(12, 'bluesky', 'p12', 2, 'https://bsky.app/profile/f2/post/12', 'second author', ?),
+		(13, 'bluesky', 'p13', 3, 'https://bsky.app/profile/muted/post/13', 'muted author', ?),
+		(14, 'bluesky', 'p14', 4, 'https://bsky.app/profile/net/post/14', 'unfollowed author', ?)`,
+		db.FormatTime(now), db.FormatTime(now), db.FormatTime(now), db.FormatTime(now), db.FormatTime(now)); err != nil {
+		t.Fatalf("seed social posts: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, canonical_url, match_kind) VALUES
+		(10, ?, 'https://example.com/rss-1', 'link'),
+		(11, ?, 'https://example.com/rss-1', 'link'),
+		(12, ?, 'https://example.com/rss-1', 'link'),
+		(13, ?, 'https://example.com/rss-1', 'link'),
+		(14, ?, 'https://example.com/rss-1', 'link')`,
+		art1, art1, art1, art1, art1); err != nil {
+		t.Fatalf("seed attachments: %v", err)
+	}
+
+	counts, err := ranker.FollowedSharerCounts(ctx, []int64{art1, art2})
+	if err != nil {
+		t.Fatalf("FollowedSharerCounts: %v", err)
+	}
+	if counts[art1] != 2 || counts[art2] != 0 {
+		t.Errorf("FollowedSharerCounts = %v, want art1=2 art2=0", counts)
+	}
+	if err := ranker.RecomputeRecent(ctx); err != nil {
+		t.Fatalf("RecomputeRecent: %v", err)
+	}
+	if _, _, ok := rankerTestScore(t, ctx, d, art2); !ok {
+		t.Error("kind='social' article has no article_scores row, want it scored")
+	}
+}

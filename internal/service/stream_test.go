@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -1574,4 +1575,124 @@ func mustStream(t *testing.T, svc *service.StreamService, q model.StreamQuery) *
 		t.Fatalf("GetStream %+v: %v", q, err)
 	}
 	return page
+}
+
+func TestStreamSocialScopeSidebarCountsRankBoostAndVoices(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	socialSvc := service.NewSocialService(d, nil, nil, false)
+	svc := service.NewStreamService(d).WithSocial(socialSvc)
+
+	now := time.Now().UTC()
+	rssFeed := seedFeed(t, d, "RSS Social Test")
+	var socialFeedID, manualFeedID int64
+	_ = d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'social'`).Scan(&socialFeedID)
+	_ = d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'manual'`).Scan(&manualFeedID)
+
+	// Initially no enabled social source -> SocialConnected=false.
+	sb0, err := svc.GetSidebar(ctx)
+	if err != nil {
+		t.Fatalf("GetSidebar initial: %v", err)
+	}
+	if sb0.SocialConnected {
+		t.Error("SocialConnected = true before connecting source, want false")
+	}
+
+	// Seed enabled social source.
+	execSeed(t, d, `INSERT INTO social_sources (platform, account_id, handle, enabled) VALUES ('bluesky', 'did:me', 'me.bsky.social', 1)`)
+
+	// Seed social accounts: 2 followed active, 1 followed muted, 1 unfollowed.
+	f1 := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('bluesky', 'did:f1', 'f1.example', 1, 0) RETURNING id`)
+	f2 := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('bluesky', 'did:f2', 'f2.example', 1, 0) RETURNING id`)
+	fm := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('bluesky', 'did:fm', 'fm.example', 1, 1) RETURNING id`)
+	net := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('bluesky', 'did:net', 'net.example', 0, 0) RETURNING id`)
+
+	socialOnlyUnread := seedSavedArticle(t, d, socialFeedID, "Social Link Unread", now.Add(-time.Hour),
+		false, false, nil, `{"site_name":"Example News"}`, "ok", "<p>body</p>")
+	rssFollowedUnread := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "RSS Followed Unread", ContentText: "RSS body", PublishedAt: now.Add(-time.Hour),
+	})
+	rssPlainUnread := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "RSS Plain Unread", ContentText: "RSS plain", PublishedAt: now.Add(-time.Hour),
+	})
+	rssUnfollowedUnread := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "RSS Unfollowed", ContentText: "Unfollowed", PublishedAt: now.Add(-2 * time.Hour),
+	})
+	rssMutedUnread := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "RSS Muted", ContentText: "Muted", PublishedAt: now.Add(-2 * time.Hour),
+	})
+	clusterSocialArt := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "Cluster Shared", ContentText: "Cluster body", PublishedAt: now.Add(-30 * time.Minute),
+	})
+	socialClusterID := seedCluster(t, d, "Social Cluster", now.Add(-30*time.Minute), clusterSocialArt)
+	manualArt := seedSavedArticle(t, d, manualFeedID, "Manual Only", now.Add(-time.Hour), false, true, &now, `null`, "ok", "<p>m</p>")
+
+	p1 := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, posted_at) VALUES ('bluesky', 'sp1', ?, 'https://bsky.app/profile/f1/post/1', 'Great engineering deep dive worth reading today.', ?) RETURNING id`, f1, db.FormatTime(now))
+	p2 := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, posted_at) VALUES ('bluesky', 'sp2', ?, 'https://bsky.app/profile/f2/post/2', 'Second followed commentary with lots of context.', ?) RETURNING id`, f2, db.FormatTime(now))
+	pm := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, posted_at) VALUES ('bluesky', 'spm', ?, 'https://bsky.app/profile/fm/post/m', 'Muted author commentary.', ?) RETURNING id`, fm, db.FormatTime(now))
+	pn := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, like_count, posted_at) VALUES ('bluesky', 'spn', ?, 'https://bsky.app/profile/net/post/n', 'Network commentary.', 10, ?) RETURNING id`, net, db.FormatTime(now))
+	execSeed(t, d, `INSERT INTO social_post_attachments (social_post_id, article_id, canonical_url, match_kind, is_substantive) VALUES
+		(?, ?, 'https://ex/rss', 'link', 1),
+		(?, ?, 'https://ex/rss', 'link', 1),
+		(?, ?, 'https://ex/cluster', 'link', 1),
+		(?, ?, 'https://ex/muted', 'link', 1),
+		(?, ?, 'https://ex/net', 'link', 1)`,
+		p1, rssFollowedUnread, p2, rssFollowedUnread, p1, clusterSocialArt, pm, rssMutedUnread, pn, rssUnfollowedUnread)
+
+	// Check Sidebar SocialConnected & SocialUnread (socialOnlyUnread + rssFollowedUnread + socialClusterID = 3).
+	sb, err := svc.GetSidebar(ctx)
+	if err != nil {
+		t.Fatalf("GetSidebar: %v", err)
+	}
+	if !sb.SocialConnected {
+		t.Error("SocialConnected = false, want true")
+	}
+	if sb.SocialUnread != 3 {
+		t.Errorf("SocialUnread = %d, want 3 (social article + followed rss article + followed cluster)", sb.SocialUnread)
+	}
+
+	// Check scope="social".
+	socialPage, err := svc.GetStream(ctx, model.StreamQuery{Scope: "social", Filter: "unread"})
+	if err != nil {
+		t.Fatalf("GetStream social: %v", err)
+	}
+	gotSocial := pageItemIDs(socialPage)
+	slices.Sort(gotSocial)
+	wantSocial := []int64{socialClusterID, socialOnlyUnread, rssFollowedUnread}
+	slices.Sort(wantSocial)
+	if !slices.Equal(gotSocial, wantSocial) {
+		t.Fatalf("scope=social IDs = %v, want %v", gotSocial, wantSocial)
+	}
+	for _, bad := range []int64{rssPlainUnread, rssUnfollowedUnread, rssMutedUnread, manualArt} {
+		if slices.Contains(gotSocial, bad) {
+			t.Errorf("scope=social leaked article %d", bad)
+		}
+	}
+
+	// Check RankScore boost and Voices hydration on scope="all" and chrono feed page.
+	allPage, err := svc.GetStream(ctx, model.StreamQuery{Scope: "all", Filter: "unread", Sort: "ranked"})
+	if err != nil {
+		t.Fatalf("GetStream all ranked: %v", err)
+	}
+	sharedItem := streamItem(t, allPage, "article", rssFollowedUnread)
+	plainItem := streamItem(t, allPage, "article", rssPlainUnread)
+	wantBoost := 0.25 * math.Log1p(2)
+	if diff := (sharedItem.RankScore - plainItem.RankScore) - wantBoost; math.Abs(diff) > 1e-4 {
+		t.Errorf("RankScore boost = %v, want ~%v (shared=%v plain=%v)", sharedItem.RankScore-plainItem.RankScore, wantBoost, sharedItem.RankScore, plainItem.RankScore)
+	}
+	if sharedItem.Voices == nil || len(sharedItem.Voices.InlineVoices) != 2 || sharedItem.Voices.FollowedCount != 2 {
+		t.Errorf("sharedItem Voices = %+v, want 2 inline followed voices", sharedItem.Voices)
+	}
+	if plainItem.Voices != nil {
+		t.Errorf("plainItem Voices = %+v, want nil", plainItem.Voices)
+	}
+
+	feedChrono, err := svc.GetStream(ctx, model.StreamQuery{Scope: "feed", ScopeID: rssFeed, Sort: "chrono", Filter: "unread"})
+	if err != nil {
+		t.Fatalf("GetStream feed chrono: %v", err)
+	}
+	chronoItem := streamItem(t, feedChrono, "article", rssFollowedUnread)
+	if chronoItem.Voices == nil || len(chronoItem.Voices.InlineVoices) != 2 {
+		t.Errorf("chrono feed Voices = %+v, want 2 inline voices", chronoItem.Voices)
+	}
 }

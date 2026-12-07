@@ -36,6 +36,7 @@ type RouterDeps struct {
 	Prompts              *service.PromptService
 	Saved                *service.SavedService
 	Tokens               *service.TokenService
+	Social               *service.SocialService
 	SPAFS                fs.FS
 }
 
@@ -59,6 +60,7 @@ type handlers struct {
 	prompts              *service.PromptService
 	saved                *service.SavedService
 	tokens               *service.TokenService
+	social               *service.SocialService
 }
 
 // NewRouter mounts Edition's JSON API and the SPA fallback on a ServeMux.
@@ -89,6 +91,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 		prompts:              deps.Prompts,
 		saved:                deps.Saved,
 		tokens:               deps.Tokens,
+		social:               deps.Social,
 	}
 	mux := http.NewServeMux()
 
@@ -141,6 +144,14 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("PATCH /api/saved/{id}", auth.RequireAuth(http.HandlerFunc(h.updateSaved)))
 	mux.Handle("POST /api/saved/{id}/refetch", auth.RequireAuth(http.HandlerFunc(h.refetchSaved)))
 	mux.Handle("DELETE /api/saved/{id}", auth.RequireAuth(http.HandlerFunc(h.deleteSaved)))
+	mux.Handle("GET /api/stories/{kind}/{id}/voices", auth.RequireAuth(http.HandlerFunc(h.storyVoices)))
+	mux.Handle("POST /api/social/ingest", auth.RequireAuth(http.HandlerFunc(h.ingestSocialPosts)))
+	mux.Handle("GET /api/social/sources", auth.RequireSession(http.HandlerFunc(h.listSocialSources)))
+	mux.Handle("POST /api/social/sources/bluesky", auth.RequireSession(http.HandlerFunc(h.connectBluesky)))
+	mux.Handle("PATCH /api/social/sources/{id}", auth.RequireSession(http.HandlerFunc(h.updateSocialSource)))
+	mux.Handle("DELETE /api/social/sources/{id}", auth.RequireSession(http.HandlerFunc(h.disconnectSocialSource)))
+	mux.Handle("POST /api/social/sources/{id}/sync", auth.RequireSession(http.HandlerFunc(h.syncSocialSource)))
+	mux.Handle("POST /api/social/accounts/{id}/mute", auth.RequireSession(http.HandlerFunc(h.muteSocialAccount)))
 	mux.Handle("POST /api/auth/password", auth.RequireSession(http.HandlerFunc(h.changePassword)))
 	mux.Handle("POST /api/auth/logout-all", auth.RequireSession(http.HandlerFunc(h.logoutAll)))
 	mux.Handle("POST /api/auth/passkey/register/begin", auth.RequireSession(http.HandlerFunc(h.beginPasskeyRegistration)))

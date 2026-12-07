@@ -190,7 +190,7 @@ func (c *sqlOPMLCodec) ImportOPML(ctx context.Context, r io.Reader) (int, error)
 }
 
 func (c *sqlOPMLCodec) ExportOPML(ctx context.Context, w io.Writer) error {
-	rows, err := c.db.Query(ctx, `SELECT url, title FROM feeds WHERE kind != 'manual' AND unsubscribed_at IS NULL ORDER BY lower(title), id`)
+	rows, err := c.db.Query(ctx, `SELECT url, title FROM feeds WHERE kind NOT IN ('manual', 'social') AND unsubscribed_at IS NULL ORDER BY lower(title), id`)
 	if err != nil {
 		return fmt.Errorf("query OPML feeds: %w", err)
 	}
