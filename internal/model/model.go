@@ -138,32 +138,33 @@ type Feedback struct {
 // StreamItem is one row in a reading stream: a story cluster or a standalone
 // article. Kind is "cluster" or "article".
 type StreamItem struct {
-	Kind              string       `json:"kind"`
-	ID                int64        `json:"id"`
-	Headline          string       `json:"headline"`
-	OverviewHTML      string       `json:"overview_html,omitempty"`
-	Snippet           string       `json:"snippet,omitempty"`
-	PreviewHTML       string       `json:"preview_html,omitempty"`
-	ImageURL          string       `json:"image_url,omitempty"`
-	PublishedAt       time.Time    `json:"published_at"`
-	FeedID            int64        `json:"feed_id,omitempty"`
-	FeedTitle         string       `json:"feed_title,omitempty"`
-	FeedKind          string       `json:"feed_kind,omitempty"`
-	URL               string       `json:"url,omitempty"`
-	Author            string       `json:"author,omitempty"`
-	IsRead            bool         `json:"is_read"`
-	IsSaved           bool         `json:"is_saved"`
-	SavedAt           *time.Time   `json:"saved_at,omitempty"`
-	Note              string       `json:"note,omitempty"`
-	ExtractionStatus  string       `json:"extraction_status,omitempty"`
-	IsDimmed          bool         `json:"is_dimmed"`
-	AffinityScore     float32      `json:"affinity_score"`
-	RankScore         float64      `json:"rank_score"`
-	FeedbackValue     int16        `json:"feedback_value"`
-	DistinctFeedCount int          `json:"distinct_feed_count"`
-	ArticleCount      int          `json:"article_count"`
-	Topics            []TopicBadge `json:"topics,omitempty"`
-	Articles          []Article    `json:"articles,omitempty"`
+	Kind              string              `json:"kind"`
+	ID                int64               `json:"id"`
+	Headline          string              `json:"headline"`
+	OverviewHTML      string              `json:"overview_html,omitempty"`
+	Snippet           string              `json:"snippet,omitempty"`
+	PreviewHTML       string              `json:"preview_html,omitempty"`
+	ImageURL          string              `json:"image_url,omitempty"`
+	PublishedAt       time.Time           `json:"published_at"`
+	FeedID            int64               `json:"feed_id,omitempty"`
+	FeedTitle         string              `json:"feed_title,omitempty"`
+	FeedKind          string              `json:"feed_kind,omitempty"`
+	URL               string              `json:"url,omitempty"`
+	Author            string              `json:"author,omitempty"`
+	IsRead            bool                `json:"is_read"`
+	IsSaved           bool                `json:"is_saved"`
+	SavedAt           *time.Time          `json:"saved_at,omitempty"`
+	Note              string              `json:"note,omitempty"`
+	ExtractionStatus  string              `json:"extraction_status,omitempty"`
+	IsDimmed          bool                `json:"is_dimmed"`
+	AffinityScore     float32             `json:"affinity_score"`
+	RankScore         float64             `json:"rank_score"`
+	FeedbackValue     int16               `json:"feedback_value"`
+	DistinctFeedCount int                 `json:"distinct_feed_count"`
+	ArticleCount      int                 `json:"article_count"`
+	Topics            []TopicBadge        `json:"topics,omitempty"`
+	Articles          []Article           `json:"articles,omitempty"`
+	Voices            *StoryVoicesSummary `json:"voices,omitempty"`
 }
 
 // StreamQuery parameterizes a reading-stream request. Scope is "all", "topic",
@@ -290,12 +291,14 @@ type SidebarFeed struct {
 
 // SidebarData is the full sidebar payload.
 type SidebarData struct {
-	AllUnread  int            `json:"all_unread"`
-	SavedCount int            `json:"saved_count"`
-	SavedTotal int            `json:"saved_total,omitempty"`
-	Topics     []SidebarTopic `json:"topics"`
-	Feeds      []SidebarFeed  `json:"feeds"`
-	Categories []Category     `json:"categories"`
+	AllUnread       int            `json:"all_unread"`
+	SavedCount      int            `json:"saved_count"`
+	SavedTotal      int            `json:"saved_total,omitempty"`
+	SocialUnread    int            `json:"social_unread,omitempty"`
+	SocialConnected bool           `json:"social_connected,omitempty"`
+	Topics          []SidebarTopic `json:"topics"`
+	Feeds           []SidebarFeed  `json:"feeds"`
+	Categories      []Category     `json:"categories"`
 }
 
 // APIToken is hashed Bearer token metadata. The plaintext value is shown only
@@ -438,6 +441,135 @@ type Job struct {
 	RunAfter  time.Time `json:"run_after"`
 	LastError string    `json:"last_error,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// SocialSourceConfig holds per-source display and polling preferences.
+type SocialSourceConfig struct {
+	VoiceScope        string `json:"voice_scope"`
+	IncludeReposts    bool   `json:"include_reposts"`
+	IncludeReplies    bool   `json:"include_replies"`
+	ShowInlineDesktop bool   `json:"show_inline_desktop"`
+}
+
+// SocialSource is a connected social account or external collector source.
+type SocialSource struct {
+	ID              int64              `json:"id"`
+	Platform        string             `json:"platform"`
+	AccountID       string             `json:"account_id"`
+	Handle          string             `json:"handle"`
+	ServiceURL      string             `json:"service_url,omitempty"`
+	AuthMode        string             `json:"auth_mode"`
+	Config          SocialSourceConfig `json:"config"`
+	FollowsCount    int                `json:"follows_count"`
+	LastPostAt      *time.Time         `json:"last_post_at,omitempty"`
+	FollowsSyncedAt *time.Time         `json:"follows_synced_at,omitempty"`
+	LastSyncedAt    *time.Time         `json:"last_synced_at,omitempty"`
+	LastError       string             `json:"last_error,omitempty"`
+	ErrorCount      int                `json:"error_count"`
+	Enabled         bool               `json:"enabled"`
+	CreatedAt       time.Time          `json:"created_at"`
+	UpdatedAt       time.Time          `json:"updated_at"`
+}
+
+// SocialAccount is a normalized social author across supported platforms.
+type SocialAccount struct {
+	ID           int64     `json:"id"`
+	Platform     string    `json:"platform"`
+	RemoteID     string    `json:"remote_id"`
+	Handle       string    `json:"handle"`
+	DisplayName  string    `json:"display_name,omitempty"`
+	AvatarURL    string    `json:"avatar_url,omitempty"`
+	ProfileURL   string    `json:"profile_url,omitempty"`
+	IsFollowed   bool      `json:"is_followed"`
+	Muted        bool      `json:"muted"`
+	AffinityBias float64   `json:"affinity_bias,omitempty"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
+// SocialVoice is one ranked social commentary post attached to a story.
+type SocialVoice struct {
+	PostID             int64     `json:"post_id"`
+	AccountID          int64     `json:"account_id"`
+	Platform           string    `json:"platform"`
+	RemoteID           string    `json:"remote_id"`
+	PostURL            string    `json:"post_url"`
+	Handle             string    `json:"handle"`
+	DisplayName        string    `json:"display_name,omitempty"`
+	AvatarURL          string    `json:"avatar_url,omitempty"`
+	ProfileURL         string    `json:"profile_url,omitempty"`
+	IsFollowed         bool      `json:"is_followed"`
+	Text               string    `json:"text,omitempty"`
+	QuotedText         string    `json:"quoted_text,omitempty"`
+	QuotedURL          string    `json:"quoted_url,omitempty"`
+	QuotedAuthorHandle string    `json:"quoted_author_handle,omitempty"`
+	RepostedBy         []string  `json:"reposted_by,omitempty"`
+	MatchKind          string    `json:"match_kind"`
+	LikeCount          int       `json:"like_count"`
+	RepostCount        int       `json:"repost_count"`
+	ReplyCount         int       `json:"reply_count"`
+	QuoteCount         int       `json:"quote_count"`
+	PostedAt           time.Time `json:"posted_at"`
+}
+
+// SocialVoiceRef is a compact author attribution entry for the overflow footer.
+type SocialVoiceRef struct {
+	AccountID   int64  `json:"account_id"`
+	Platform    string `json:"platform"`
+	Handle      string `json:"handle"`
+	DisplayName string `json:"display_name,omitempty"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
+	ProfileURL  string `json:"profile_url,omitempty"`
+	PostURL     string `json:"post_url"`
+	IsFollowed  bool   `json:"is_followed"`
+}
+
+// StoryVoicesSummary aggregates inline commentary and overflow attribution for a story.
+type StoryVoicesSummary struct {
+	TotalVoices   int              `json:"total_voices"`
+	FollowedCount int              `json:"followed_count"`
+	InlineVoices  []SocialVoice    `json:"inline_voices,omitempty"`
+	AlsoVoices    []SocialVoiceRef `json:"also_voices,omitempty"`
+	FetchedAt     *time.Time       `json:"fetched_at,omitempty"`
+}
+
+// SocialIngestLink is an outbound URL and optional link-card metadata extracted from a post.
+type SocialIngestLink struct {
+	URL         string `json:"url"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	ImageURL    string `json:"image_url,omitempty"`
+	IsQuoteLink bool   `json:"is_quote_link,omitempty"`
+}
+
+// SocialIngestAuthor carries author metadata on an ingested social post.
+type SocialIngestAuthor struct {
+	RemoteID    string `json:"remote_id"`
+	Handle      string `json:"handle"`
+	DisplayName string `json:"display_name,omitempty"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
+	ProfileURL  string `json:"profile_url,omitempty"`
+	IsFollowed  bool   `json:"is_followed,omitempty"`
+}
+
+// SocialIngestPost is the provider-agnostic push payload for POST /api/social/ingest.
+type SocialIngestPost struct {
+	Platform           string             `json:"platform"`
+	RemoteID           string             `json:"remote_id"`
+	PostURL            string             `json:"post_url"`
+	Author             SocialIngestAuthor `json:"author"`
+	Text               string             `json:"text,omitempty"`
+	QuotedText         string             `json:"quoted_text,omitempty"`
+	QuotedURL          string             `json:"quoted_url,omitempty"`
+	QuotedAuthorHandle string             `json:"quoted_author_handle,omitempty"`
+	ReplyRootRemoteID  string             `json:"reply_root_remote_id,omitempty"`
+	IsReply            bool               `json:"is_reply,omitempty"`
+	RepostedBy         []string           `json:"reposted_by,omitempty"`
+	OutboundURLs       []SocialIngestLink `json:"outbound_urls,omitempty"`
+	LikeCount          int                `json:"like_count,omitempty"`
+	RepostCount        int                `json:"repost_count,omitempty"`
+	ReplyCount         int                `json:"reply_count,omitempty"`
+	QuoteCount         int                `json:"quote_count,omitempty"`
+	PostedAt           time.Time          `json:"posted_at"`
 }
 
 // Embedder turns texts into embedding vectors using the named model.

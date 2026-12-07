@@ -64,7 +64,7 @@ func opmlTestLoadFeeds(t *testing.T, d *db.DB) map[string]opmlTestFeedRow {
 		SELECT f.url, f.title, COALESCE(f.site_url, ''), COALESCE(c.name, '')
 		FROM feeds f
 		LEFT JOIN categories c ON c.id = f.category_id
-		WHERE f.kind != 'manual'`)
+		WHERE f.kind NOT IN ('manual', 'social')`)
 	if err != nil {
 		t.Fatalf("query feeds: %v", err)
 	}
@@ -85,8 +85,8 @@ func opmlTestLoadFeeds(t *testing.T, d *db.DB) map[string]opmlTestFeedRow {
 	return feeds
 }
 
-// opmlTestRowCount returns the number of rows in a table, excluding the manual
-// system feed seeded by migration 005.
+// opmlTestRowCount returns the number of rows in a table, excluding system
+// container feeds (manual and social).
 func opmlTestRowCount(t *testing.T, d *db.DB, table string) int {
 	t.Helper()
 	if table != "feeds" && table != "categories" {
@@ -94,7 +94,7 @@ func opmlTestRowCount(t *testing.T, d *db.DB, table string) int {
 	}
 	query := "SELECT count(*) FROM " + table
 	if table == "feeds" {
-		query += " WHERE kind != 'manual'"
+		query += " WHERE kind NOT IN ('manual', 'social')"
 	}
 	var count int
 	if err := d.QueryRow(context.Background(), query).Scan(&count); err != nil {
@@ -159,6 +159,14 @@ func TestOPMLRoundTripWithCategories(t *testing.T) {
 	if manualFeeds != 1 {
 		t.Fatalf("manual feeds = %d, want the migration-005 system feed", manualFeeds)
 	}
+	var socialFeeds int
+	if err := d.QueryRow(context.Background(),
+		`SELECT count(*) FROM feeds WHERE kind = 'social'`).Scan(&socialFeeds); err != nil {
+		t.Fatalf("count social feeds: %v", err)
+	}
+	if socialFeeds != 1 {
+		t.Fatalf("social feeds = %d, want the migration-008 system feed", socialFeeds)
+	}
 	if got := opmlTestRowCount(t, d, "categories"); got != 2 {
 		t.Fatalf("categories rows = %d, want 2", got)
 	}
@@ -219,6 +227,10 @@ func TestOPMLRoundTripWithCategories(t *testing.T) {
 	if exported := buf.String(); strings.Contains(exported, "edition://saved-urls") ||
 		strings.Contains(exported, "Saved URLs") {
 		t.Errorf("ExportOPML contains the manual system feed:\n%s", exported)
+	}
+	if exported := buf.String(); strings.Contains(exported, "edition://social-links") ||
+		strings.Contains(exported, "Social Links") {
+		t.Errorf("ExportOPML contains the social system feed:\n%s", exported)
 	}
 
 	var exported opmlTestExported
@@ -384,5 +396,39 @@ func TestOPMLSkipsAndReactivatesUnsubscribedFeeds(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "https://lwn.net/headlines/rss") {
 		t.Errorf("ExportOPML after reactivation is missing the feed:\n%s", buf.String())
+	}
+}
+
+// TestOPMLDoesNotReactivateSocialFeed proves importing an OPML entry matching
+// an unsubscribed social feed URL does not reactivate that system row.
+func TestOPMLDoesNotReactivateSocialFeed(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	svc := NewOPMLService(d)
+
+	if _, err := d.Exec(ctx, `
+		UPDATE feeds SET unsubscribed_at = ? WHERE url = 'edition://social-links'`, db.Now()); err != nil {
+		t.Fatalf("mark social feed unsubscribed: %v", err)
+	}
+
+	doc := `<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <body>
+    <outline text="Social Links" title="Social Links" type="rss" xmlUrl="edition://social-links"/>
+  </body>
+</opml>`
+	imported, err := svc.ImportOPML(ctx, strings.NewReader(doc))
+	if err != nil {
+		t.Fatalf("ImportOPML: %v", err)
+	}
+	if imported != 0 {
+		t.Errorf("ImportOPML returned %d, want 0 (social feed not reactivated)", imported)
+	}
+	var unsubscribedAt string
+	if err := d.QueryRow(ctx, `SELECT COALESCE(unsubscribed_at, '') FROM feeds WHERE url = 'edition://social-links'`).Scan(&unsubscribedAt); err != nil {
+		t.Fatalf("read social feed unsubscribed_at: %v", err)
+	}
+	if unsubscribedAt == "" {
+		t.Error("ImportOPML cleared unsubscribed_at on social feed")
 	}
 }

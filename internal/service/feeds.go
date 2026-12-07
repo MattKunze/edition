@@ -78,10 +78,10 @@ func scanFeed(row rowScanner) (*model.Feed, error) {
 }
 
 // ListFeeds returns every subscribed feed ordered by title (case-insensitive)
-// and id. The read-it-later system feed is not a subscription and stays hidden.
+// and id. System container feeds (manual and social) stay hidden.
 func (s *FeedService) ListFeeds(ctx context.Context) ([]model.Feed, error) {
 	rows, err := s.db.Query(ctx, feedSelect+`
-		WHERE f.kind != 'manual' AND f.unsubscribed_at IS NULL
+		WHERE f.kind NOT IN ('manual', 'social') AND f.unsubscribed_at IS NULL
 		ORDER BY lower(f.title), f.id`)
 	if err != nil {
 		return nil, fmt.Errorf("list feeds: %w", err)
@@ -147,7 +147,7 @@ func (s *FeedService) CreateFeed(ctx context.Context, url string, title string, 
 		    category_id = COALESCE(?, category_id),
 		    error_count = 0, last_error = NULL, next_poll_at = NULL,
 		    etag = NULL, last_modified = NULL
-		WHERE url = ? AND kind != 'manual' AND unsubscribed_at IS NOT NULL
+		WHERE url = ? AND kind NOT IN ('manual', 'social') AND unsubscribed_at IS NOT NULL
 		RETURNING id`, title, categoryID, url).Scan(&id)
 	if errors.Is(err, db.ErrNoRows) {
 		err = s.db.WriteQueryRow(ctx, `
@@ -225,7 +225,7 @@ func (s *FeedService) UpdateFeed(ctx context.Context, id int64, patch FeedUpdate
 	var currentURL string
 	if err := tx.QueryRow(ctx, `
 		SELECT url FROM feeds
-		WHERE id = ? AND kind != 'manual' AND unsubscribed_at IS NULL`, id).Scan(&currentURL); err != nil {
+		WHERE id = ? AND kind NOT IN ('manual', 'social') AND unsubscribed_at IS NULL`, id).Scan(&currentURL); err != nil {
 		if errors.Is(err, db.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -332,7 +332,7 @@ func (s *FeedService) DeleteFeed(ctx context.Context, id int64) error {
 	tag, err := tx.Exec(ctx, `
 		UPDATE feeds
 		SET unsubscribed_at = ?, paused = 1
-		WHERE id = ? AND kind != 'manual' AND unsubscribed_at IS NULL`, now, id)
+		WHERE id = ? AND kind NOT IN ('manual', 'social') AND unsubscribed_at IS NULL`, now, id)
 	if err != nil {
 		return fmt.Errorf("unsubscribe feed %d: %w", id, err)
 	}
@@ -389,7 +389,7 @@ func (s *FeedService) GetHealth(ctx context.Context) (*model.HealthStatus, error
 		return nil, fmt.Errorf("count pending jobs: %w", err)
 	}
 	if err := s.db.QueryRow(ctx,
-		`SELECT count(*) FROM feeds WHERE kind != 'manual' AND unsubscribed_at IS NULL`).Scan(&status.FeedCount); err != nil {
+		`SELECT count(*) FROM feeds WHERE kind NOT IN ('manual', 'social') AND unsubscribed_at IS NULL`).Scan(&status.FeedCount); err != nil {
 		return nil, fmt.Errorf("count feeds: %w", err)
 	}
 	if err := s.db.QueryRow(ctx,

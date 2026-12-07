@@ -133,7 +133,7 @@ func (s *OPMLService) ImportOPML(ctx context.Context, r io.Reader) (int, error) 
 			    title = CASE WHEN ? <> '' THEN ? ELSE title END,
 			    site_url = CASE WHEN ? <> '' THEN ? ELSE site_url END,
 			    category_id = COALESCE(?, category_id)
-			WHERE url = ? AND kind != 'manual' AND unsubscribed_at IS NOT NULL`,
+			WHERE url = ? AND kind NOT IN ('manual', 'social') AND unsubscribed_at IS NOT NULL`,
 			entry.title, entry.title, entry.siteURL, entry.siteURL, categoryID, entry.url,
 		)
 		if err != nil {
@@ -175,7 +175,7 @@ func (s *OPMLService) ExportOPML(ctx context.Context, w io.Writer) error {
 		SELECT f.url, f.title, COALESCE(f.site_url, ''), COALESCE(c.name, '')
 		FROM feeds f
 		LEFT JOIN categories c ON c.id = f.category_id
-		WHERE f.kind != 'manual' AND f.unsubscribed_at IS NULL
+		WHERE f.kind NOT IN ('manual', 'social') AND f.unsubscribed_at IS NULL
 		ORDER BY c.name, f.title`)
 	if err != nil {
 		return fmt.Errorf("query feeds for OPML: %w", err)

@@ -88,7 +88,7 @@ SELECT f.id, f.kind, f.title, f.url, f.category_id, COALESCE(c.name, ''),
 	COALESCE(f.last_error, ''), f.error_count, f.paused
 FROM feeds f
 LEFT JOIN categories c ON c.id = f.category_id
-WHERE f.kind != 'manual' AND f.unsubscribed_at IS NULL
+WHERE f.kind NOT IN ('manual', 'social') AND f.unsubscribed_at IS NULL
 ORDER BY lower(f.title), f.id`
 
 const sidebarCategoriesSQL = `
@@ -463,9 +463,9 @@ func (b *statementBuilder) arg(value any) string {
 	return "?"
 }
 
-// feedTitleColumn displays the site name, domain, or "Saved" for read-it-later
-// bookmarks and the subscribed feed title for everything else.
-const feedTitleColumn = `CASE WHEN f.kind = 'manual' AND json_valid(COALESCE(a.source_meta, 'null')) THEN COALESCE(NULLIF(json_extract(a.source_meta, '$.site_name'), ''), NULLIF(json_extract(a.source_meta, '$.domain'), ''), 'Saved') ELSE f.title END`
+// feedTitleColumn displays the site name or domain from source_meta for manual
+// and social-link articles, falling back to "Saved" or f.title.
+const feedTitleColumn = `CASE WHEN f.kind IN ('manual', 'social') AND json_valid(COALESCE(a.source_meta, 'null')) THEN COALESCE(NULLIF(json_extract(a.source_meta, '$.site_name'), ''), NULLIF(json_extract(a.source_meta, '$.domain'), ''), CASE WHEN f.kind = 'social' THEN f.title ELSE 'Saved' END) ELSE f.title END`
 
 const articleColumns = `a.id, a.feed_id, ` + feedTitleColumn + `, f.kind, a.guid, a.url, COALESCE(a.canonical_url, ''),
 	a.linked_urls, a.title, COALESCE(a.author, ''),

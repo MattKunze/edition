@@ -740,7 +740,7 @@ func TestCreateFeedRejectsNonHTTPURLs(t *testing.T) {
 	}
 
 	var count int
-	if err := d.QueryRow(ctx, `SELECT count(*) FROM feeds WHERE kind != 'manual'`).Scan(&count); err != nil {
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM feeds WHERE kind NOT IN ('manual', 'social')`).Scan(&count); err != nil {
 		t.Fatalf("count feeds: %v", err)
 	}
 	if count != 0 {
@@ -796,6 +796,36 @@ func TestFeedServiceHidesAndProtectsManualFeed(t *testing.T) {
 	}
 	if manualCount != 1 {
 		t.Errorf("manual feed count = %d, want 1", manualCount)
+	}
+
+	var socialID int64
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE url = 'edition://social-links' AND kind = 'social'`).Scan(&socialID); err != nil {
+		t.Fatalf("load social feed: %v", err)
+	}
+	if _, err := svc.UpdateFeed(ctx, socialID, service.FeedUpdate{Title: &title}); !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("UpdateFeed(social) error = %v, want ErrNotFound", err)
+	}
+	if err := svc.DeleteFeed(ctx, socialID); !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("DeleteFeed(social) error = %v, want ErrNotFound", err)
+	}
+	var socialCount int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM feeds WHERE kind = 'social'`).Scan(&socialCount); err != nil {
+		t.Fatalf("count social feeds: %v", err)
+	}
+	if socialCount != 1 {
+		t.Errorf("social feed count = %d, want 1", socialCount)
+	}
+
+	// CreateFeed must not reactivate an unsubscribed social feed even with an HTTP URL.
+	var unsubSocialID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO feeds (kind, url, title, paused, unsubscribed_at)
+		VALUES ('social', 'https://social.example/links', 'Unsub Social', 1, ?)
+		RETURNING id`, db.Now()).Scan(&unsubSocialID); err != nil {
+		t.Fatalf("insert unsubscribed social feed: %v", err)
+	}
+	if _, err := svc.CreateFeed(ctx, "https://social.example/links", "Reactivated", nil); !errors.Is(err, service.ErrConflict) {
+		t.Errorf("CreateFeed on unsubscribed social URL error = %v, want ErrConflict (not reactivated)", err)
 	}
 }
 

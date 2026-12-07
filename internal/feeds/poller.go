@@ -67,8 +67,8 @@ type pollFeed struct {
 	unsubscribedAt  string
 }
 
-// PollFeedNow polls one feed once. A manual read-it-later feed and an
-// unsubscribed feed return without a request or any state change. Fetch, HTTP
+// PollFeedNow polls one feed once. Manual, social-links, and unsubscribed feeds
+// return without a request or any state change. Fetch, HTTP
 // status, parse, and enqueue failures are recorded in the feeds row; only
 // database errors are returned.
 func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
@@ -82,7 +82,7 @@ func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 	if err != nil {
 		return fmt.Errorf("load feed %d: %w", feedID, err)
 	}
-	if feed.kind == "manual" || feed.unsubscribedAt != "" {
+	if feed.kind == "manual" || feed.kind == "social" || feed.unsubscribedAt != "" {
 		return nil
 	}
 
@@ -162,7 +162,7 @@ func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 	if err != nil {
 		return fmt.Errorf("reload feed %d: %w", feedID, err)
 	}
-	if kind == "manual" || unsubscribedAt != "" {
+	if kind == "manual" || kind == "social" || unsubscribedAt != "" {
 		_ = tx.Rollback()
 		return nil
 	}
@@ -253,12 +253,12 @@ func (p *Poller) Run(ctx context.Context) error {
 	}
 }
 
-// pollDueFeeds polls every unpaused, subscribed non-manual feed that is due now
+// pollDueFeeds polls every unpaused, subscribed non-system feed that is due now
 // and waits for the round to finish before returning.
 func (p *Poller) pollDueFeeds(ctx context.Context) {
 	rows, err := p.db.Query(ctx, `
 		SELECT id FROM feeds
-		WHERE paused = 0 AND kind != 'manual' AND unsubscribed_at IS NULL
+		WHERE paused = 0 AND kind NOT IN ('manual', 'social') AND unsubscribed_at IS NULL
 		  AND (next_poll_at IS NULL OR next_poll_at <= ?)
 		ORDER BY id`, db.Now())
 	if err != nil {

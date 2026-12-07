@@ -221,7 +221,7 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 	wantVersions := []string{
 		"001_init.sql", "002_custom_topics.sql", "003_editions_and_coverage.sql",
 		"004_prompt_settings.sql", "005_read_it_later.sql", "006_feed_unsubscribe.sql",
-		"007_auth_passkeys_device_codes.sql",
+		"007_auth_passkeys_device_codes.sql", "008_social_voices_and_links.sql",
 	}
 	if len(versions) != len(wantVersions) {
 		t.Fatalf("applied migrations = %v, want %v", versions, wantVersions)
@@ -240,6 +240,9 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 		"editions", "edition_topic_briefs", "previous_coverage_cache",
 		"prompt_overrides", "api_tokens",
 		"app_settings", "users", "passkeys", "webauthn_challenges", "device_auth_codes",
+		"social_sources", "social_accounts", "social_follows", "social_posts",
+		"social_post_attachments", "social_backlink_cache",
+		"social_post_embeddings", "social_post_topics",
 		"schema_migrations",
 	}
 	for _, table := range tables {
@@ -273,6 +276,15 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 		"idx_passkeys_user",
 		"idx_webauthn_challenges_expires",
 		"idx_device_auth_codes_expires",
+		"idx_social_accounts_followed",
+		"idx_social_posts_posted",
+		"idx_social_posts_author",
+		"idx_spa_post_article",
+		"idx_spa_post_cluster",
+		"idx_spa_article",
+		"idx_spa_cluster",
+		"idx_spa_url",
+		"idx_social_backlink_expires",
 	}
 	for _, index := range indexes {
 		if got := queryInt64(t, ctx, d,
@@ -396,6 +408,266 @@ func TestMigrationSeedsManualFeedIdempotently(t *testing.T) {
 		if !strings.Contains(indexSQL, want) {
 			t.Errorf("idx_articles_saved_queue = %q, want it to contain %q", indexSQL, want)
 		}
+	}
+}
+
+func TestMigrationSeedsSocialFeedIdempotently(t *testing.T) {
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+
+	var kind, url, title string
+	var paused, pollInterval int
+	if err := d.QueryRow(ctx, `
+		SELECT kind, url, title, paused, poll_interval_sec
+		FROM feeds WHERE url = 'edition://social-links'`).
+		Scan(&kind, &url, &title, &paused, &pollInterval); err != nil {
+		t.Fatalf("read seeded social feed: %v", err)
+	}
+	if kind != "social" {
+		t.Errorf("social feed kind = %q, want %q", kind, "social")
+	}
+	if title != "Social Links" {
+		t.Errorf("social feed title = %q, want %q", title, "Social Links")
+	}
+	if paused != 1 {
+		t.Errorf("social feed paused = %d, want 1", paused)
+	}
+	if pollInterval != 86400 {
+		t.Errorf("social feed poll_interval_sec = %d, want 86400", pollInterval)
+	}
+
+	if err := db.Migrate(ctx, d); err != nil {
+		t.Fatalf("second Migrate: %v", err)
+	}
+	if got := queryInt64(t, ctx, d,
+		`SELECT count(*) FROM feeds WHERE kind = 'social' OR url = 'edition://social-links'`); got != 1 {
+		t.Errorf("social feed rows after re-migrate = %d, want 1", got)
+	}
+}
+
+func TestSocialPostAttachmentsConstraints(t *testing.T) {
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	feedID := insertFeed(t, ctx, d, "https://example.com/feed.xml", "Example")
+	articleA := insertArticle(t, ctx, d, feedID, "sa1", "A1", db.Now())
+	articleB := insertArticle(t, ctx, d, feedID, "sa2", "A2", db.Now())
+
+	var clusterA, clusterB int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO story_clusters (headline, first_published_at, last_published_at)
+		VALUES ('Cluster A', ?, ?) RETURNING id`, db.Now(), db.Now()).Scan(&clusterA); err != nil {
+		t.Fatalf("insert cluster A: %v", err)
+	}
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO story_clusters (headline, first_published_at, last_published_at)
+		VALUES ('Cluster B', ?, ?) RETURNING id`, db.Now(), db.Now()).Scan(&clusterB); err != nil {
+		t.Fatalf("insert cluster B: %v", err)
+	}
+
+	var accountID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_accounts (platform, remote_id, handle)
+		VALUES ('bluesky', 'did:plc:alice', 'alice.bsky.social') RETURNING id`).Scan(&accountID); err != nil {
+		t.Fatalf("insert social account: %v", err)
+	}
+	var postID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_posts (platform, remote_id, author_id, post_url, posted_at)
+		VALUES ('bluesky', 'at://did:plc:alice/app.bsky.feed.post/1', ?, 'https://bsky.app/profile/alice.bsky.social/post/1', ?)
+		RETURNING id`, accountID, db.Now()).Scan(&postID); err != nil {
+		t.Fatalf("insert social post: %v", err)
+	}
+
+	// spa_target_check rejects both article_id and cluster_id NULL.
+	_, err := d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, cluster_id, match_kind)
+		VALUES (?, NULL, NULL, 'link')`, postID)
+	if err == nil || !db.IsCheckViolation(err) {
+		t.Errorf("null article_id and cluster_id error = %v, want check violation", err)
+	}
+
+	// spa_match_kind_check rejects invalid match_kind.
+	_, err = d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, match_kind)
+		VALUES (?, ?, 'bogus')`, postID, articleA)
+	if err == nil || !db.IsCheckViolation(err) {
+		t.Errorf("invalid match_kind error = %v, want check violation", err)
+	}
+
+	// Accepts article-only, cluster-only, and both; allows multiple NULLs on the other target.
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, cluster_id, match_kind)
+		VALUES (?, ?, NULL, 'link')`, postID, articleA); err != nil {
+		t.Fatalf("insert article-only attachment A: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, cluster_id, match_kind)
+		VALUES (?, ?, NULL, 'quote_link')`, postID, articleB); err != nil {
+		t.Fatalf("insert second article-only attachment with NULL cluster_id: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, cluster_id, match_kind)
+		VALUES (?, NULL, ?, 'semantic')`, postID, clusterA); err != nil {
+		t.Fatalf("insert cluster-only attachment A: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, cluster_id, match_kind)
+		VALUES (?, NULL, ?, 'semantic')`, postID, clusterB); err != nil {
+		t.Fatalf("insert second cluster-only attachment with NULL article_id: %v", err)
+	}
+
+	// Partial unique indexes reject duplicates when non-NULL.
+	_, err = d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, cluster_id, match_kind)
+		VALUES (?, ?, NULL, 'link')`, postID, articleA)
+	if err == nil || !db.IsUniqueViolation(err) {
+		t.Errorf("duplicate (social_post_id, article_id) error = %v, want unique violation", err)
+	}
+	_, err = d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, cluster_id, match_kind)
+		VALUES (?, NULL, ?, 'semantic')`, postID, clusterA)
+	if err == nil || !db.IsUniqueViolation(err) {
+		t.Errorf("duplicate (social_post_id, cluster_id) error = %v, want unique violation", err)
+	}
+
+	var post2ID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_posts (platform, remote_id, author_id, post_url, posted_at)
+		VALUES ('bluesky', 'at://did:plc:alice/app.bsky.feed.post/2', ?, 'https://bsky.app/profile/alice.bsky.social/post/2', ?)
+		RETURNING id`, accountID, db.Now()).Scan(&post2ID); err != nil {
+		t.Fatalf("insert second social post: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, cluster_id, match_kind)
+		VALUES (?, ?, ?, 'link')`, post2ID, articleA, clusterA); err != nil {
+		t.Fatalf("insert both-target attachment: %v", err)
+	}
+}
+
+func TestSocialForeignKeyCascades(t *testing.T) {
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	feedID := insertFeed(t, ctx, d, "https://example.com/feed.xml", "Example")
+	articleID := insertArticle(t, ctx, d, feedID, "social-cascade", "Social Cascade", db.Now())
+	var clusterID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO story_clusters (headline, first_published_at, last_published_at)
+		VALUES ('Social Cluster', ?, ?) RETURNING id`, db.Now(), db.Now()).Scan(&clusterID); err != nil {
+		t.Fatalf("insert cluster: %v", err)
+	}
+	var topicID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO topics (slug, name, description) VALUES ('social-topic', 'Social', 'desc') RETURNING id`).
+		Scan(&topicID); err != nil {
+		t.Fatalf("insert topic: %v", err)
+	}
+
+	var sourceID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_sources (platform, account_id, handle)
+		VALUES ('bluesky', 'did:plc:me', 'me.bsky.social') RETURNING id`).Scan(&sourceID); err != nil {
+		t.Fatalf("insert social source: %v", err)
+	}
+	var account1ID, account2ID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_accounts (platform, remote_id, handle, is_followed)
+		VALUES ('bluesky', 'did:plc:one', 'one.bsky.social', 1) RETURNING id`).Scan(&account1ID); err != nil {
+		t.Fatalf("insert social account 1: %v", err)
+	}
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_accounts (platform, remote_id, handle, is_followed)
+		VALUES ('bluesky', 'did:plc:two', 'two.bsky.social', 1) RETURNING id`).Scan(&account2ID); err != nil {
+		t.Fatalf("insert social account 2: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_follows (source_id, account_id, synced_at) VALUES (?, ?, ?), (?, ?, ?)`,
+		sourceID, account1ID, db.Now(), sourceID, account2ID, db.Now()); err != nil {
+		t.Fatalf("insert social follows: %v", err)
+	}
+
+	var post1ID, post2ID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_posts (platform, remote_id, author_id, post_url, posted_at)
+		VALUES ('bluesky', 'at://1', ?, 'https://bsky.app/1', ?) RETURNING id`, account1ID, db.Now()).Scan(&post1ID); err != nil {
+		t.Fatalf("insert post 1: %v", err)
+	}
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_posts (platform, remote_id, author_id, post_url, posted_at)
+		VALUES ('bluesky', 'at://2', ?, 'https://bsky.app/2', ?) RETURNING id`, account2ID, db.Now()).Scan(&post2ID); err != nil {
+		t.Fatalf("insert post 2: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, match_kind) VALUES (?, ?, 'link')`,
+		post1ID, articleID); err != nil {
+		t.Fatalf("insert post 1 attachment: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, cluster_id, match_kind) VALUES (?, ?, 'semantic')`,
+		post2ID, clusterID); err != nil {
+		t.Fatalf("insert post 2 attachment: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_post_embeddings (social_post_id, model, dims, vector) VALUES (?, 'm', 2, ?)`,
+		post1ID, db.EncodeVector([]float32{1, 0})); err != nil {
+		t.Fatalf("insert post 1 embedding: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_post_topics (social_post_id, topic_id, confidence) VALUES (?, ?, 0.9)`,
+		post1ID, topicID); err != nil {
+		t.Fatalf("insert post 1 topic: %v", err)
+	}
+
+	// Deleting social_sources cascades to social_follows.
+	if _, err := d.Exec(ctx, `DELETE FROM social_sources WHERE id = ?`, sourceID); err != nil {
+		t.Fatalf("delete social source: %v", err)
+	}
+	if got := queryInt64(t, ctx, d, `SELECT count(*) FROM social_follows WHERE source_id = ?`, sourceID); got != 0 {
+		t.Errorf("social_follows after source delete = %d, want 0", got)
+	}
+
+	// Deleting social_accounts cascades to social_follows, social_posts, and its child tables.
+	if _, err := d.Exec(ctx, `DELETE FROM social_accounts WHERE id = ?`, account1ID); err != nil {
+		t.Fatalf("delete social account 1: %v", err)
+	}
+	for _, check := range []struct {
+		name  string
+		query string
+	}{
+		{"social_posts", `SELECT count(*) FROM social_posts WHERE id = ?`},
+		{"social_post_attachments", `SELECT count(*) FROM social_post_attachments WHERE social_post_id = ?`},
+		{"social_post_embeddings", `SELECT count(*) FROM social_post_embeddings WHERE social_post_id = ?`},
+		{"social_post_topics", `SELECT count(*) FROM social_post_topics WHERE social_post_id = ?`},
+	} {
+		if got := queryInt64(t, ctx, d, check.query, post1ID); got != 0 {
+			t.Errorf("%s after account delete = %d, want 0", check.name, got)
+		}
+	}
+
+	// Deleting story_clusters cascades to social_post_attachments.
+	if _, err := d.Exec(ctx, `DELETE FROM story_clusters WHERE id = ?`, clusterID); err != nil {
+		t.Fatalf("delete cluster: %v", err)
+	}
+	if got := queryInt64(t, ctx, d, `SELECT count(*) FROM social_post_attachments WHERE cluster_id = ?`, clusterID); got != 0 {
+		t.Errorf("social_post_attachments after cluster delete = %d, want 0", got)
+	}
+
+	// Deleting articles cascades to social_post_attachments.
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, match_kind) VALUES (?, ?, 'link')`,
+		post2ID, articleID); err != nil {
+		t.Fatalf("insert article attachment for post 2: %v", err)
+	}
+	if _, err := d.Exec(ctx, `DELETE FROM articles WHERE id = ?`, articleID); err != nil {
+		t.Fatalf("delete article: %v", err)
+	}
+	if got := queryInt64(t, ctx, d, `SELECT count(*) FROM social_post_attachments WHERE article_id = ?`, articleID); got != 0 {
+		t.Errorf("social_post_attachments after article delete = %d, want 0", got)
 	}
 }
 
@@ -600,6 +872,32 @@ func TestSchemaColumnInventory(t *testing.T) {
 			"approved_by_user_id", "poll_interval_sec", "last_polled_at",
 			"expires_at", "created_at", "updated_at",
 		},
+		"social_sources": {
+			"id", "platform", "account_id", "handle", "service_url", "auth_mode",
+			"credentials_enc", "config_json", "timeline_cursor", "last_post_at",
+			"follows_synced_at", "last_synced_at", "last_error", "error_count",
+			"enabled", "created_at", "updated_at",
+		},
+		"social_accounts": {
+			"id", "platform", "remote_id", "handle", "display_name", "avatar_url",
+			"profile_url", "is_followed", "muted", "affinity_bias", "updated_at",
+		},
+		"social_follows": {"source_id", "account_id", "synced_at"},
+		"social_posts": {
+			"id", "platform", "remote_id", "author_id", "post_url", "text",
+			"quoted_text", "quoted_url", "quoted_author_handle", "reply_root_remote_id",
+			"is_reply", "reposted_by_json", "like_count", "repost_count",
+			"reply_count", "quote_count", "ingest_origin", "posted_at", "fetched_at",
+		},
+		"social_post_attachments": {
+			"id", "social_post_id", "article_id", "cluster_id", "canonical_url",
+			"match_kind", "confidence", "is_substantive", "created_at",
+		},
+		"social_backlink_cache": {
+			"platform", "canonical_url", "hits_total", "fetched_at", "expires_at", "last_error",
+		},
+		"social_post_embeddings": {"social_post_id", "model", "dims", "vector", "created_at"},
+		"social_post_topics":     {"social_post_id", "topic_id", "confidence", "created_at"},
 	}
 
 	for table, wantColumns := range want {

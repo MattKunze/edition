@@ -11,6 +11,7 @@ const (
 	PromptEditionBlurb      = "edition_blurb"
 	PromptEditionTopicBrief = "edition_topic_brief"
 	PromptTopicDiscover     = "topic_discover"
+	PromptSocialStoryMatch  = "social_story_match"
 )
 
 // PromptSpec describes one editable LLM prompt and its built-in default.
@@ -68,6 +69,8 @@ Return a single JSON object with three arrays: "keep", "create", and "archive".
 - "archive" lists the slugs of existing topics that no longer match any significant cluster.
 Every cluster index must be copied exactly from the "index" field in the input. Do not repeat a slug between keep and create. Prefer keeping stable existing topics over renaming or replacing them. Only create a topic when a cluster clearly represents a distinct recurring theme, not when it is a one-off story.`
 
+const socialStoryMatchPrompt = `Given a news story headline and summary along with a short social media post, return true if the post is directly discussing, reacting to, or adding context to that specific story.`
+
 var defaultPromptSpecs = []PromptSpec{
 	{
 		Key: PromptStoryOverview, Title: "Story cluster overview",
@@ -92,6 +95,12 @@ var defaultPromptSpecs = []PromptSpec{
 		Description:    "Groups recurring clusters into sidebar topics (keep, create, archive) with names and descriptions.",
 		OutputContract: `Return JSON with "keep", "create", and "archive" arrays.`,
 		DefaultPrompt:  topicDiscoverPrompt,
+	},
+	{
+		Key: PromptSocialStoryMatch, Title: "Social post story matching",
+		Description:    "Confirms whether a linkless social post is directly discussing or reacting to a candidate news story.",
+		OutputContract: `System One boolean decision probability via djev.`,
+		DefaultPrompt:  socialStoryMatchPrompt,
 	},
 }
 

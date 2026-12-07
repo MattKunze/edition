@@ -274,6 +274,14 @@ var derivedSQLiteTables = map[string]bool{
 	"passkeys":                true, // SQLite-only credentials; Postgres has no source rows
 	"webauthn_challenges":     true, // ephemeral WebAuthn state; Postgres has no source rows
 	"device_auth_codes":       true, // ephemeral device codes; Postgres has no source rows
+	"social_sources":          true, // SQLite-only social sources; Postgres has no source rows
+	"social_accounts":         true, // SQLite-only social authors; Postgres has no source rows
+	"social_follows":          true, // SQLite-only social follows; Postgres has no source rows
+	"social_posts":            true, // SQLite-only social posts; Postgres has no source rows
+	"social_post_attachments": true, // SQLite-only social attachments; Postgres has no source rows
+	"social_backlink_cache":   true, // SQLite-only social cache; Postgres has no source rows
+	"social_post_embeddings":  true, // SQLite-only social embeddings; Postgres has no source rows
+	"social_post_topics":      true, // SQLite-only social topics; Postgres has no source rows
 }
 
 // sqliteOnlyColumns are columns the SQLite schema adds for local behavior and

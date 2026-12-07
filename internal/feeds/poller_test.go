@@ -841,6 +841,76 @@ func TestPollerSkipsManualFeeds(t *testing.T) {
 	}
 }
 
+// TestPollerSkipsSocialFeeds proves the due-feed query and PollFeedNow never
+// fetch a social-links container feed, even when it is unpaused and due.
+func TestPollerSkipsSocialFeeds(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+
+	var mu sync.Mutex
+	requests := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests[r.URL.Path]++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/rss+xml; charset=utf-8")
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Social Feed</title>
+    <link>http://%s</link>
+    <description>fixture</description>
+  </channel>
+</rss>
+`, r.Host)
+	}))
+	defer srv.Close()
+
+	var dueFeedID, nowFeedID int64
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (kind, url, title, paused, next_poll_at)
+		 VALUES ('social', ?, 'Social Due', 0, NULL)
+		 RETURNING id`,
+		srv.URL+"/social-due",
+	).Scan(&dueFeedID); err != nil {
+		t.Fatalf("insert due social feed: %v", err)
+	}
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (kind, url, title, paused)
+		 VALUES ('social', ?, 'Social Now', 1)
+		 RETURNING id`,
+		srv.URL+"/social-now",
+	).Scan(&nowFeedID); err != nil {
+		t.Fatalf("insert social feed for PollFeedNow: %v", err)
+	}
+
+	poller := NewPoller(d, srv.Client(), &pollerTestEnqueuer{}, 1)
+	poller.pollDueFeeds(ctx)
+
+	state := pollerTestLoadFeed(t, d, dueFeedID)
+	if state.lastPolledAt != nil || state.lastError != "" || state.errorCount != 0 {
+		t.Errorf("pollDueFeeds touched social feed: last_polled_at=%v last_error=%q error_count=%d",
+			state.lastPolledAt, state.lastError, state.errorCount)
+	}
+
+	if err := poller.PollFeedNow(ctx, nowFeedID); err != nil {
+		t.Fatalf("PollFeedNow(social feed): %v", err)
+	}
+	state = pollerTestLoadFeed(t, d, nowFeedID)
+	if state.lastPolledAt != nil || state.lastError != "" || state.errorCount != 0 || state.nextPollAt != nil {
+		t.Errorf("PollFeedNow touched social feed: last_polled_at=%v last_error=%q error_count=%d next_poll_at=%v",
+			state.lastPolledAt, state.lastError, state.errorCount, state.nextPollAt)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, path := range []string{"/social-due", "/social-now"} {
+		if requests[path] != 0 {
+			t.Errorf("HTTP requests to %s = %d, want 0", path, requests[path])
+		}
+	}
+}
+
 // TestPollerSkipsUnsubscribedFeeds proves the due-feed query and PollFeedNow
 // never fetch an unsubscribed feed, even when it is unpaused and due.
 func TestPollerSkipsUnsubscribedFeeds(t *testing.T) {

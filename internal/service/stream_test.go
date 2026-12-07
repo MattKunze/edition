@@ -1502,6 +1502,70 @@ func TestStreamUnsubscribedFeedPreservesHistory(t *testing.T) {
 	}
 }
 
+// TestStreamSocialFeedSidebarIsolationAndTitle proves edition://social-links is
+// omitted from GetSidebar().Feeds while social-link articles display
+// source_meta.site_name, falling back to domain and then the feed title.
+func TestStreamSocialFeedSidebarIsolationAndTitle(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	svc := service.NewStreamService(d)
+
+	now := time.Now().UTC()
+	var socialFeedID int64
+	if err := d.QueryRow(ctx,
+		`SELECT id FROM feeds WHERE url = 'edition://social-links' AND kind = 'social'`).
+		Scan(&socialFeedID); err != nil {
+		t.Fatalf("load seeded social feed: %v", err)
+	}
+
+	siteArticle := seedSavedArticle(t, d, socialFeedID, "Social site story", now.Add(-time.Hour),
+		false, false, nil, `{"site_name":"New Republic","domain":"newrepublic.com"}`, "ok", "<p>site</p>")
+	domainArticle := seedSavedArticle(t, d, socialFeedID, "Social domain story", now.Add(-2*time.Hour),
+		false, false, nil, `{"domain":"techdirt.com"}`, "ok", "<p>domain</p>")
+	plainArticle := seedSavedArticle(t, d, socialFeedID, "Social plain story", now.Add(-3*time.Hour),
+		false, false, nil, `null`, "ok", "<p>plain</p>")
+
+	sidebar, err := svc.GetSidebar(ctx)
+	if err != nil {
+		t.Fatalf("GetSidebar: %v", err)
+	}
+	for _, feed := range sidebar.Feeds {
+		if feed.Kind == "social" || feed.URL == "edition://social-links" {
+			t.Errorf("sidebar.Feeds leaked social feed: %+v", feed)
+		}
+	}
+
+	page, err := svc.GetStream(ctx, model.StreamQuery{Scope: "all", Filter: "all"})
+	if err != nil {
+		t.Fatalf("GetStream all: %v", err)
+	}
+	if got := streamItem(t, page, "article", siteArticle).FeedTitle; got != "New Republic" {
+		t.Errorf("social site_name FeedTitle = %q, want %q", got, "New Republic")
+	}
+	if got := streamItem(t, page, "article", domainArticle).FeedTitle; got != "techdirt.com" {
+		t.Errorf("social domain FeedTitle = %q, want %q", got, "techdirt.com")
+	}
+	if got := streamItem(t, page, "article", plainArticle).FeedTitle; got != "Social Links" {
+		t.Errorf("social plain FeedTitle = %q, want %q", got, "Social Links")
+	}
+
+	// GetArticle shares feedTitleColumn.
+	gotArticle, err := svc.GetArticle(ctx, siteArticle)
+	if err != nil {
+		t.Fatalf("GetArticle site: %v", err)
+	}
+	if gotArticle.FeedTitle != "New Republic" {
+		t.Errorf("GetArticle FeedTitle = %q, want %q", gotArticle.FeedTitle, "New Republic")
+	}
+	gotPlain, err := svc.GetArticle(ctx, plainArticle)
+	if err != nil {
+		t.Fatalf("GetArticle plain: %v", err)
+	}
+	if gotPlain.FeedTitle != "Social Links" {
+		t.Errorf("GetArticle plain FeedTitle = %q, want %q", gotPlain.FeedTitle, "Social Links")
+	}
+}
+
 // mustStream is a test convenience for a stream query that must succeed.
 func mustStream(t *testing.T, svc *service.StreamService, q model.StreamQuery) *model.StreamPage {
 	t.Helper()
