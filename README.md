@@ -8,7 +8,7 @@ Built as a single static Go binary with an embedded React and TypeScript web app
 
 ![Edition Front Page dated briefing](docs/media/edition-front-page.png)
 
-> **Promo video:** [`docs/media/edition-promo.mp4`](docs/media/edition-promo.mp4) (script in [`docs/promo/script.md`](docs/promo/script.md); regenerate with `scripts/build-promo-video.py`). It tours story briefings, topics, feed management, and mobile, and does not feature the Front Page or Read It Later.
+> **Promo video:** [`docs/media/edition-promo.mp4`](docs/media/edition-promo.mp4) (script in [`docs/promo/script.md`](docs/promo/script.md); regenerate with `scripts/build-promo-video.py`). It tours the dated Front Page, story briefings, topics, feed management, and mobile; it does not feature Read It Later.
 
 ## What Edition does
 

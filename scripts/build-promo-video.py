@@ -51,6 +51,26 @@ SCENES = [
         "pan_y": 0.5,
     },
     {
+        "id": "02-front-page",
+        "kind": "desktop_frame",
+        "image": "edition-front-page.png",
+        "title": "Dated Front Page",
+        "subtitle": (
+            "A dated edition assembled from your subscriptions, with "
+            "sourced topic briefs and past editions."
+        ),
+        "narration": (
+            "Edition assembles a dated front page from your subscriptions. "
+            "Morning, afternoon, and evening editions recap recent "
+            "coverage, with sourced briefs for each active topic and a "
+            "picker to revisit earlier editions."
+        ),
+        "zoom_start": 1.00,
+        "zoom_end": 1.04,
+        "pan_x": 0.50,
+        "pan_y": 0.35,
+    },
+    {
         "id": "02-clusters",
         "kind": "desktop_frame",
         "image": "edition-desktop.png",
@@ -646,7 +666,7 @@ def assemble_video(
         "48000",
         str(output_path),
     ]
-    run_cmd(cmd, work_dir / "ffmpeg-final.log", "assemble final video")
+    run_cmd(cmd, work_dir / "ffmpeg-final.log", "assemble final video", timeout=300)
     return {
         "output": str(output_path),
         "duration_sec": round(total_duration, 2),
