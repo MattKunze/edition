@@ -302,7 +302,6 @@ function Reader({
     gutterSide === 'right' ? 'gutter-right' : gutterSide === 'left' ? 'gutter-left' : 'bottom'
   const compactCards = isCompactCardView(settings.cardView, isMobileViewport)
   const defaultSourcesCollapsed = areSourcesCollapsedByDefault(settings.collapseSources, isMobileViewport)
-  const defaultVoicesCollapsed = defaultSourcesCollapsed
   const autoReadEnabled =
     settings.autoMarkReadOnScroll &&
     (scope === 'all' || scope === 'topic' || scope === 'feed' || scope === 'social') &&
@@ -1750,7 +1749,6 @@ function Reader({
                 compactCards={compactCards}
                 defaultSourcesCollapsed={defaultSourcesCollapsed}
                 expandedClusters={expandedClusters}
-                defaultVoicesCollapsed={defaultVoicesCollapsed}
                 onLoadAllVoices={(kind, id, refreshVoices) => store.loadStoryVoices(kind, id, refreshVoices)}
                 onMuteSocialAccount={(accountId) => store.muteSocialAccount(accountId)}
                 onUnmuteSocialAccount={(accountId) => store.unmuteSocialAccount(accountId)}

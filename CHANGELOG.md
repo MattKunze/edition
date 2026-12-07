@@ -2,13 +2,13 @@
 
 All notable user-facing changes to Edition are documented here. **Settings -> Releases** renders these release notes directly from this file, including offline.
 
-## 2026-12-07: Reading notes, Shared Links, and Social Clustering
+## 2026-12-07: Articles & Social, Shared Links, and Social Clustering
 
 ### Added
-- **Bluesky (ATProto) following links and reading notes:** Connect your Bluesky handle and an App Password under **Manage Feeds -> Social** (supporting both `bsky.social` and custom PDS hosts) to pull outbound links shared by people you follow, deduplicate them against RSS and Saved articles, boost multi-sharer stories in ranking, and browse them in a dedicated **Social Links** view.
-- **Collapsible Reading notes timeline beneath stories:** Stories show a collapsible **Reading notes** panel (inspired by Nerdticker) with followed and total counts, a timeline-ruled list of substantive commentary putting people you follow first, provenance verbs (`linked it`, `quoted it`, `discussing it`), an **Also passed along by** corroboration line for bare link shares, **Show all notes** expansion, reversible inline account muting with **Undo**, and a **Collapse reading notes** option under **Settings -> Reading**.
-- **Linkless social reaction clustering:** Substantive linkless Bluesky posts from people you follow are embedded and matched to related stories and topics using a customizable `social_story_match` prompt under **Settings -> Prompts**, appearing in **Reading notes** with a `discussing it` label.
-- **Provider-agnostic social ingestion API:** Added `POST /api/social/ingest` and provider-agnostic social tables so Mastodon, X, Threads, and other collectors can plug into the same Reading notes and Social Links pipeline later.
+- **Bluesky (ATProto) following links and social context:** Connect your Bluesky handle and an App Password under **Manage Feeds -> Social** (supporting both `bsky.social` and custom PDS hosts) to pull outbound links shared by people you follow, deduplicate them against RSS and Saved articles, boost multi-sharer stories in ranking, configure **Social scope**, and browse shared links in a dedicated **Social Links** view.
+- **Unified collapsible Articles & social drawer beneath stories:** Stories show one collapsible **Articles & social** drawer (inspired by Nerdticker) directly below the action bar, combining member articles and social posts on one editorial timeline with followed and post counts, provenance verbs (`linked it`, `quoted it`, `discussing it`), an **Also passed along by** corroboration line for bare link shares, **Show all posts** expansion, reversible inline account muting with **Undo**, and a single **Collapse articles & social** option under **Settings -> Reading**.
+- **Linkless social reaction clustering:** Substantive linkless Bluesky posts from people you follow are embedded and matched to related stories and topics using a customizable `social_story_match` prompt under **Settings -> Prompts**, appearing in the **Social** section with a `discussing it` label.
+- **Provider-agnostic social ingestion API:** Added `POST /api/social/ingest` and provider-agnostic social tables so Mastodon, X, Threads, and other collectors can plug into the same **Articles & social** drawer and **Social Links** pipeline later.
 
 ## 2026-12-05: Release notes, Dark mode, and Passkey sign-in
 

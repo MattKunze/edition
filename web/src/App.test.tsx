@@ -766,7 +766,11 @@ describe('App', () => {
     await renderLoadedApp()
 
     expect(screen.getByText('Overview fixture paragraph.')).toBeInTheDocument()
-    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    const toggle = screen.getByTestId('story-context-toggle')
+    expect(toggle).toHaveTextContent('Articles')
+    expect(toggle).toHaveTextContent('2 articles')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.queryByRole('button', { name: /2 sources/ })).not.toBeInTheDocument()
     expect(screen.getByText('Member Alpha Title')).toBeInTheDocument()
 
     const brief = screen.getByText('Alpha brief text')
@@ -846,9 +850,9 @@ describe('App', () => {
 
     fireEvent.keyDown(document, { key: 'ArrowLeft' })
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /2 sources/ })).toBeInTheDocument(),
+      expect(screen.getByTestId('story-context-toggle')).toHaveAttribute('aria-expanded', 'false'),
     )
-    expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('story-context-tray')).not.toBeInTheDocument()
   })
 
   it('TestDesktopArrowKeysExpandCollapsedSourcesThenOpenAndCollapseArticle', async () => {
@@ -862,13 +866,18 @@ describe('App', () => {
     fireEvent.click(screen.getByText('Cluster Fixture Headline'))
     await waitFor(() => expect(focusedKey()).toBe('item-1'))
 
-    expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
-    expect(
-      screen.getByRole('button', { name: /2 sources/ }),
-    ).toHaveAttribute('aria-expanded', 'false')
+    const toggle = screen.getByTestId('story-context-toggle')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveTextContent('Articles')
+    expect(toggle).toHaveTextContent('2 articles')
+    expect(screen.queryByTestId('story-context-tray')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /2 sources/ })).not.toBeInTheDocument()
 
     fireEvent.keyDown(document, { key: 'ArrowRight' })
-    expect(await screen.findByText('Sources (2)')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.getByTestId('story-context-toggle')).toHaveAttribute('aria-expanded', 'true'),
+    )
+    expect(screen.getByTestId('story-context-tray')).toBeInTheDocument()
     expect(screen.getByText('Member Alpha Title')).toBeInTheDocument()
     expect(focusedKey()).toBe('item-1')
 
@@ -885,8 +894,17 @@ describe('App', () => {
       ).not.toBeInTheDocument(),
     )
     expect(screen.getByText('Alpha brief text')).toBeInTheDocument()
-    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    expect(screen.getByTestId('story-context-toggle')).toHaveAttribute('aria-expanded', 'true')
     expect(focusedKey()).toBe('sub-1-0')
+
+    fireEvent.keyDown(document, { key: 'ArrowLeft' })
+    await waitFor(() => expect(focusedKey()).toBe('item-1'))
+
+    fireEvent.keyDown(document, { key: 'ArrowLeft' })
+    await waitFor(() =>
+      expect(screen.getByTestId('story-context-toggle')).toHaveAttribute('aria-expanded', 'false'),
+    )
+    expect(screen.queryByTestId('story-context-tray')).not.toBeInTheDocument()
   })
 
   it('TestArrowRightOnStandaloneOpensHydratedBodyAndLeftCollapsesIt', async () => {
@@ -1876,15 +1894,18 @@ describe('App', () => {
     installMatchMedia(true)
     await renderLoadedApp()
 
-    expect(screen.getByRole('button', { name: /2 sources/ })).toBeInTheDocument()
-    expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
+    const toggle = screen.getByTestId('story-context-toggle')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveTextContent('Articles')
+    expect(toggle).toHaveTextContent('2 articles')
+    expect(screen.queryByTestId('story-context-tray')).not.toBeInTheDocument()
     expect(screen.queryByText('Member Alpha Title')).not.toBeInTheDocument()
     expect(screen.queryByText('Member Beta Title')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /2 sources/ }))
+    fireEvent.click(toggle)
 
     expect(await screen.findByText('Member Alpha Title')).toBeInTheDocument()
-    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    expect(screen.getByTestId('story-context-toggle')).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('TestSettingsMovesMobileTabBarIntoTheRightGutter', async () => {
@@ -2015,13 +2036,14 @@ describe('App', () => {
       screen.getByText('Cluster Fixture Headline').closest('li'),
     ).toHaveAttribute('data-compact', 'true')
     expect(document.querySelector('[data-card-mobile-preview]')).not.toBeNull()
-    expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
+    const toggle = screen.getByTestId('story-context-toggle')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByText('Member Alpha Title')).not.toBeInTheDocument()
     expect(screen.queryByText('Member Beta Title')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /2 sources/ }))
+    fireEvent.click(toggle)
     expect(await screen.findByText('Member Alpha Title')).toBeInTheDocument()
-    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    expect(screen.getByTestId('story-context-toggle')).toHaveAttribute('aria-expanded', 'true')
 
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Settings' }))
     const reopened = await screen.findByRole('dialog', {
@@ -2038,7 +2060,7 @@ describe('App', () => {
       ).not.toBeInTheDocument(),
     )
 
-    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    expect(screen.getByTestId('story-context-toggle')).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('Member Alpha Title')).toBeInTheDocument()
     expect(screen.getByText('Member Beta Title')).toBeInTheDocument()
   })
@@ -2138,7 +2160,9 @@ describe('App', () => {
     )
     await renderLoadedApp()
 
-    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    const toggle = screen.getByTestId('story-context-toggle')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle).toHaveTextContent('2 articles')
     expect(screen.getByText('Member Alpha Title')).toBeInTheDocument()
     expect(screen.getByText('Member Beta Title')).toBeInTheDocument()
   })
@@ -3335,7 +3359,8 @@ describe('App', () => {
       }),
     )
 
-    expect(streamListSpy.lastProps?.defaultVoicesCollapsed).toBe(false)
+    expect(streamListSpy.lastProps?.defaultSourcesCollapsed).toBe(false)
+    expect('defaultVoicesCollapsed' in (streamListSpy.lastProps ?? {})).toBe(false)
     const onLoadAllVoices = streamListSpy.lastProps?.onLoadAllVoices as
       | ((kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>)
       | undefined
@@ -3365,6 +3390,7 @@ describe('App', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Reading & UX settings' })
     const voicesGroup = within(dialog).getByRole('group', { name: 'Collapse articles & social' })
     fireEvent.click(within(voicesGroup).getByRole('button', { name: 'Always' }))
-    expect(streamListSpy.lastProps?.defaultVoicesCollapsed).toBe(true)
+    expect(streamListSpy.lastProps?.defaultSourcesCollapsed).toBe(true)
+    expect('defaultVoicesCollapsed' in (streamListSpy.lastProps ?? {})).toBe(false)
   })
 })

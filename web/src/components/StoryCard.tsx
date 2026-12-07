@@ -22,16 +22,14 @@ import { ExpandedArticle } from './ExpandedArticle'
 import {
   IconBookmark,
   IconCheck,
-  IconChevron,
   IconHistory,
-  IconLibrary,
   IconMinus,
   IconSliders,
   IconThumbDown,
   IconThumbUp,
 } from './Icons'
 import { PreviousCoveragePanel } from './PreviousCoveragePanel'
-import { StoryVoicesPanel } from './StoryVoicesPanel'
+import { StoryContextPanel } from './StoryContextPanel'
 import { SubArticleRow } from './SubArticleRow'
 import type { SwipeRowHandlers } from './StreamList'
 
@@ -77,7 +75,6 @@ export interface StoryCardProps {
   swipeRightAction?: SwipeAction
   swipeLeftAction?: SwipeAction
   compactCards?: boolean
-  defaultVoicesCollapsed?: boolean
   onLoadAllVoices?: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
   onMuteSocialAccount?: (accountId: number) => Promise<boolean | void> | boolean | void
   onUnmuteSocialAccount?: (accountId: number) => Promise<boolean | void> | boolean | void
@@ -388,7 +385,6 @@ export function StoryCard({
   swipeRightAction = 'read',
   swipeLeftAction = 'save',
   compactCards = false,
-  defaultVoicesCollapsed = false,
   onLoadAllVoices,
   onMuteSocialAccount,
   onUnmuteSocialAccount,
@@ -715,10 +711,6 @@ export function StoryCard({
           </div>
         )}
 
-        {item.voices ? (
-          <StoryVoicesPanel storyKind={item.kind} storyId={item.id} voices={item.voices} defaultCollapsed={defaultVoicesCollapsed} onLoadAllVoices={onLoadAllVoices} onMuteAccount={onMuteSocialAccount} onUnmuteAccount={onUnmuteSocialAccount} />
-        ) : null}
-
         <footer
           role="group"
           aria-label={
@@ -789,22 +781,6 @@ export function StoryCard({
                 className="h-3.5 w-3.5 shrink-0"
               />
               <span>{isItemSaved ? 'Saved' : 'Save'}</span>
-            </button>
-          ) : null}
-
-          {item.kind === 'cluster' && sourceCount > 0 ? (
-            <button
-              type="button"
-              aria-expanded={!sourcesFolded}
-              onClick={() => onToggleSubArticles(item.id)}
-              className={`${actionButtonClass} ${
-                !sourcesFolded ? 'edition-action-btn-active-blue' : ''
-              }`}
-            >
-              <IconLibrary className="h-3.5 w-3.5 shrink-0" />
-              <span>{`${sourceCount} ${
-                sourceCount === 1 ? 'src' : 'sources'
-              }`}</span>
             </button>
           ) : null}
 
@@ -931,54 +907,54 @@ export function StoryCard({
           </div>
         ) : null}
 
-        {item.kind === 'cluster' && sourceCount > 0 && !sourcesFolded ? (
-          <section
-            aria-label={`Sources for ${item.headline}`}
-            className="mt-4 border-t border-border-subtle pt-3.5"
-          >
-            <div className="mb-2 flex items-center justify-between">
-              <button
-                type="button"
-                aria-expanded={true}
-                onClick={() => onToggleSubArticles(item.id)}
-                className="inline-flex min-h-[44px] items-center gap-1.5 px-2.5 text-[13px] font-medium text-muted transition-colors duration-150 hover:text-ink sm:min-h-[32px] sm:px-2"
-              >
-                <IconChevron open={true} className="h-3.5 w-3.5 text-subtle" />
-                <span>{`Sources (${sourceCount})`}</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Collapse sources"
-                title="Collapse sources (←)"
-                onClick={() => onToggleSubArticles(item.id)}
-                className="inline-flex min-h-[44px] items-center rounded px-2.5 text-[13px] text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink sm:min-h-[32px] sm:px-2"
-              >
-                Hide
-              </button>
-            </div>
-            <ol className="space-y-1 border-l border-border pl-4">
-              {item.articles.map((article, subIndex) => (
-                <SubArticleRow
-                  key={article.id}
-                  article={article}
-                  itemIndex={index}
-                  subIndex={subIndex}
-                  focused={
-                    focus.itemIndex === index && focus.subIndex === subIndex
-                  }
-                  open={openSubArticles.has(article.id)}
-                  loading={loadingArticleIds.has(article.id)}
-                  cached={articlesById[article.id]}
-                  onFocus={() => onFocus({ itemIndex: index, subIndex })}
-                  onToggleOpen={() => onToggleSubArticle(article.id)}
-                  onToggleRead={(isRead) =>
-                    onArticleRead(article.id, isRead)
-                  }
-                  onToggleSave={(isSaved) => onSave(article.id, isSaved)}
-                />
-              ))}
-            </ol>
-          </section>
+        {item.kind === 'cluster' && sourceCount > 0 ? (
+          <StoryContextPanel
+            storyKind="cluster"
+            storyId={item.id}
+            open={!sourcesFolded}
+            onToggleOpen={() => onToggleSubArticles(item.id)}
+            articleCount={sourceCount}
+            articlesContent={
+              <ol className="ml-3.5 border-l border-border pl-4 pr-3.5 py-2">
+                {item.articles.map((article, subIndex) => (
+                  <SubArticleRow
+                    key={article.id}
+                    article={article}
+                    itemIndex={index}
+                    subIndex={subIndex}
+                    focused={
+                      focus.itemIndex === index && focus.subIndex === subIndex
+                    }
+                    open={openSubArticles.has(article.id)}
+                    loading={loadingArticleIds.has(article.id)}
+                    cached={articlesById[article.id]}
+                    onFocus={() => onFocus({ itemIndex: index, subIndex })}
+                    onToggleOpen={() => onToggleSubArticle(article.id)}
+                    onToggleRead={(isRead) =>
+                      onArticleRead(article.id, isRead)
+                    }
+                    onToggleSave={(isSaved) => onSave(article.id, isSaved)}
+                    onTimeline
+                    showDivider={subIndex > 0}
+                  />
+                ))}
+              </ol>
+            }
+            voices={item.voices}
+            onLoadAllVoices={onLoadAllVoices}
+            onMuteAccount={onMuteSocialAccount}
+            onUnmuteAccount={onUnmuteSocialAccount}
+          />
+        ) : item.voices ? (
+          <StoryContextPanel
+            storyKind={item.kind}
+            storyId={item.id}
+            voices={item.voices}
+            defaultCollapsed={defaultSourcesCollapsed}
+            onLoadAllVoices={onLoadAllVoices}
+            onMuteAccount={onMuteSocialAccount}
+            onUnmuteAccount={onUnmuteSocialAccount}
+          />
         ) : null}
 
         {coverageOpen ? (

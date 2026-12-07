@@ -68,7 +68,6 @@ export interface StreamListProps {
   expandedClusters?: ReadonlySet<number>
   swipeRightAction?: SwipeAction
   swipeLeftAction?: SwipeAction
-  defaultVoicesCollapsed?: boolean
   onLoadAllVoices?: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
   onMuteSocialAccount?: (accountId: number) => Promise<boolean | void> | boolean | void
   onUnmuteSocialAccount?: (accountId: number) => Promise<boolean | void> | boolean | void
@@ -138,7 +137,6 @@ export function StreamList({
   expandedClusters,
   swipeRightAction = 'read',
   swipeLeftAction = 'save',
-  defaultVoicesCollapsed = false,
   onLoadAllVoices,
   onMuteSocialAccount,
   onUnmuteSocialAccount,
@@ -220,7 +218,6 @@ export function StreamList({
             swipeRightAction={swipeRightAction}
             swipeLeftAction={swipeLeftAction}
             compactCards={effectiveCompact}
-            defaultVoicesCollapsed={defaultVoicesCollapsed}
             onLoadAllVoices={onLoadAllVoices}
             onMuteSocialAccount={onMuteSocialAccount}
             onUnmuteSocialAccount={onUnmuteSocialAccount}

@@ -180,7 +180,11 @@ describe('StreamList', () => {
     render(<StreamList {...baseProps([cluster])} />)
 
     expect(screen.getByText('Overview briefing text')).toBeInTheDocument()
-    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    const toggle = screen.getByTestId('story-context-toggle')
+    expect(toggle).toHaveTextContent('Articles')
+    expect(toggle).toHaveTextContent('2 articles')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.queryByRole('button', { name: /2 sources/ })).not.toBeInTheDocument()
     expect(screen.getByText('Techmeme report')).toBeInTheDocument()
     expect(screen.getByText('FT report')).toBeInTheDocument()
 
@@ -197,7 +201,9 @@ describe('StreamList', () => {
 
     expect(screen.getByText('Generating overview...')).toBeInTheDocument()
     expect(screen.getByText('Techmeme brief text')).toBeInTheDocument()
-    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    const toggle = screen.getByTestId('story-context-toggle')
+    expect(toggle).toHaveTextContent('Articles')
+    expect(toggle).toHaveTextContent('2 articles')
   })
 
   it('TestOpenSubArticleRendersFullBodyInline', () => {
@@ -277,10 +283,15 @@ describe('StreamList', () => {
       />,
     )
 
-    expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /2 sources/ })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('story-context-tray')).not.toBeInTheDocument()
     expect(screen.queryByText('Techmeme report')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /2 sources/ }))
+    const toggle = screen.getByTestId('story-context-toggle')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveTextContent('Articles')
+    expect(toggle).toHaveTextContent('2 articles')
+    fireEvent.click(toggle)
     expect(onToggleSubArticles).toHaveBeenCalledWith(500)
   })
 
@@ -297,11 +308,14 @@ describe('StreamList', () => {
     )
 
     expect(screen.getByText('Overview briefing text')).toBeInTheDocument()
-    expect(screen.queryByText('Sources (2)')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /2 sources/ })).not.toBeInTheDocument()
+    expect(screen.queryByTestId('story-context-tray')).not.toBeInTheDocument()
     expect(screen.queryByText('Techmeme report')).not.toBeInTheDocument()
     expect(screen.queryByText('FT report')).not.toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /2 sources/ }))
+    const toggle = screen.getByTestId('story-context-toggle')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle)
     expect(onToggleSubArticles).toHaveBeenCalledWith(500)
 
     rerender(
@@ -313,7 +327,8 @@ describe('StreamList', () => {
       />,
     )
 
-    expect(screen.getByText('Sources (2)')).toBeInTheDocument()
+    expect(screen.getByTestId('story-context-toggle')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('story-context-tray')).toBeInTheDocument()
     expect(screen.getByText('Techmeme report')).toBeInTheDocument()
     expect(screen.getByText('FT report')).toBeInTheDocument()
   })
@@ -1271,15 +1286,9 @@ describe('StreamList', () => {
     const save = within(footer).getByRole('button', { name: 'Save' })
     expect(save).toHaveClass('edition-action-btn')
 
-    const sources = within(footer).getByRole('button', { name: /2 sources/ })
-    expect(sources).toHaveClass(
-      'edition-action-btn',
-      'edition-action-btn-active-blue',
-    )
-    expect(sources).toHaveAttribute('aria-expanded', 'true')
     expect(
-      screen.getAllByRole('button', { name: /2 sources/ }),
-    ).toHaveLength(1)
+      within(footer).queryByRole('button', { name: /sources|src/i }),
+    ).not.toBeInTheDocument()
 
     const earlier = within(footer).getByRole('button', {
       name: 'Previous coverage',
@@ -1292,6 +1301,10 @@ describe('StreamList', () => {
     })
     expect(tune).toHaveClass('edition-action-btn')
     expect(tune).toHaveAttribute('aria-expanded', 'false')
+
+    const contextToggle = within(card as HTMLElement).getByTestId('story-context-toggle')
+    expect(footer.compareDocumentPosition(contextToggle) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect(contextToggle).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('TestClusterSaveSavesLeadArticleAndUnsaveClearsSavedMembers', () => {
@@ -1792,7 +1805,7 @@ describe('StreamList', () => {
     expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
   })
 
-  it('TestVoicesPanelRendersInStoryCardWhenPresentAndForwardsCallbacks', async () => {
+  it('TestUnifiedArticlesAndSocialDrawerRendersBelowClusterFooterAndTogglesTogether', async () => {
     vi.useRealTimers()
     const voices: StoryVoicesSummary = {
       total_voices: 4,
@@ -1831,11 +1844,13 @@ describe('StreamList', () => {
     const onLoadAllVoices = vi.fn().mockResolvedValue(voices)
     const onMuteSocialAccount = vi.fn()
     const onUnmuteSocialAccount = vi.fn()
+    const onToggleSubArticles = vi.fn()
 
     const { rerender } = render(
       <StreamList
         {...baseProps([clusterWithVoices, itemWithoutVoices], {
-          defaultVoicesCollapsed: false,
+          defaultSourcesCollapsed: false,
+          onToggleSubArticles,
           onLoadAllVoices,
           onMuteSocialAccount,
           onUnmuteSocialAccount,
@@ -1845,36 +1860,124 @@ describe('StreamList', () => {
 
     const card0 = document.querySelector<HTMLElement>('[data-focus-key="item-0"]')!
     const card1 = document.querySelector<HTMLElement>('[data-focus-key="item-1"]')!
-    expect(within(card0).getByTestId('story-voices-toggle')).toHaveTextContent(
-      'Reading notes',
-    )
-    expect(within(card0).getByTestId('story-voices-toggle')).toHaveTextContent('1 followed·4 total')
-    expect(within(card0).getByTestId('story-voices-tray')).toHaveTextContent(
-      'Important context from the author.',
-    )
-    expect(within(card1).queryByTestId('story-voices-toggle')).not.toBeInTheDocument()
+    const footer0 = within(card0).getByRole('group', { name: 'Cluster actions' })
+    const toggle0 = within(card0).getByTestId('story-context-toggle')
+    expect(toggle0).toHaveTextContent('Articles & social')
+    expect(toggle0).toHaveTextContent('2 articles')
+    expect(toggle0).toHaveTextContent('1 followed')
+    expect(toggle0).toHaveTextContent('4 posts')
+    expect(toggle0).toHaveAttribute('aria-expanded', 'true')
+    expect(footer0.nextElementSibling).toBe(toggle0.closest('section'))
+    expect(within(card0).queryByTestId('story-voices-toggle')).not.toBeInTheDocument()
+    expect(within(footer0).queryByRole('button', { name: /2 sources/ })).not.toBeInTheDocument()
 
-    fireEvent.click(within(card0).getByRole('button', { name: 'Show all 4 notes' }))
+    const tray0 = within(card0).getByTestId('story-context-tray')
+    expect(within(tray0).getByRole('heading', { name: 'Articles' })).toHaveClass('uppercase')
+    expect(within(tray0).getByRole('heading', { name: 'Social' })).toHaveClass('uppercase')
+    expect(within(tray0).getByText('Techmeme report')).toBeInTheDocument()
+    expect(within(tray0).getByText('FT report')).toBeInTheDocument()
+    expect(within(tray0).getByText('Important context from the author.')).toBeInTheDocument()
+    expect(within(card1).queryByTestId('story-context-toggle')).not.toBeInTheDocument()
+
+    fireEvent.click(within(card0).getByRole('button', { name: 'Show all 4 posts' }))
     await waitFor(() => expect(onLoadAllVoices).toHaveBeenCalledWith('cluster', 500))
 
     fireEvent.click(within(card0).getByRole('button', { name: 'Mute @alice.bsky.social' }))
     expect(onMuteSocialAccount).toHaveBeenCalledWith(501)
-    expect(within(card0).getByText("Muted Alice. Their notes won't appear on stories.")).toBeInTheDocument()
+    expect(within(card0).getByText("Muted Alice. Their posts won't appear on stories.")).toBeInTheDocument()
+    expect(within(card0).getByText('Techmeme report')).toBeInTheDocument()
     fireEvent.click(within(card0).getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(onUnmuteSocialAccount).toHaveBeenCalledWith(501))
     expect(within(card0).getByText('Important context from the author.')).toBeInTheDocument()
 
+    fireEvent.click(toggle0)
+    expect(onToggleSubArticles).toHaveBeenCalledWith(500)
+
     rerender(
       <StreamList
         {...baseProps([clusterWithVoices], {
-          defaultVoicesCollapsed: true,
+          defaultSourcesCollapsed: true,
+          onToggleSubArticles,
           onLoadAllVoices,
           onMuteSocialAccount,
         })}
       />,
     )
-    expect(screen.getByTestId('story-voices-toggle')).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByTestId('story-voices-tray')).not.toBeInTheDocument()
+    expect(screen.getByTestId('story-context-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('story-context-tray')).not.toBeInTheDocument()
+    expect(screen.queryByText('Techmeme report')).not.toBeInTheDocument()
+    expect(screen.queryByText('Important context from the author.')).not.toBeInTheDocument()
+
+    rerender(
+      <StreamList
+        {...baseProps([clusterWithVoices], {
+          defaultSourcesCollapsed: true,
+          expandedClusters: new Set([500]),
+          onToggleSubArticles,
+          onLoadAllVoices,
+          onMuteSocialAccount,
+        })}
+      />,
+    )
+    expect(screen.getByTestId('story-context-toggle')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('Techmeme report')).toBeInTheDocument()
+    expect(screen.getByText('Important context from the author.')).toBeInTheDocument()
+  })
+
+  it('TestStandaloneArticleSocialPanelUsesSocialHeaderAndDefaultSourcesCollapsed', () => {
+    const standaloneWithSocial = makeItem({
+      id: 701,
+      headline: 'Standalone with social',
+      voices: {
+        total_voices: 1,
+        followed_count: 1,
+        inline_voices: [
+          {
+            post_id: 903,
+            account_id: 504,
+            platform: 'bluesky',
+            remote_id: 'at://did:plc:u4/app.bsky.feed.post/3',
+            post_url: 'https://bsky.app/profile/dana.bsky.social/post/3',
+            handle: 'dana.bsky.social',
+            display_name: 'Dana',
+            is_followed: true,
+            text: 'Standalone social insight.',
+            match_kind: 'link',
+            like_count: 3,
+            repost_count: 0,
+            reply_count: 0,
+            quote_count: 0,
+            posted_at: hoursAgo(1),
+          },
+        ],
+      },
+    })
+
+    const { rerender } = render(
+      <StreamList
+        {...baseProps([standaloneWithSocial], {
+          defaultSourcesCollapsed: false,
+        })}
+      />,
+    )
+
+    const toggle = screen.getByTestId('story-context-toggle')
+    expect(toggle).toHaveTextContent('Social')
+    expect(toggle).not.toHaveTextContent('Articles')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const tray = screen.getByTestId('story-context-tray')
+    expect(within(tray).queryByRole('heading')).not.toBeInTheDocument()
+    expect(within(tray).getByText('Standalone social insight.')).toBeInTheDocument()
+
+    rerender(
+      <StreamList
+        {...baseProps([standaloneWithSocial], {
+          defaultSourcesCollapsed: true,
+        })}
+      />,
+    )
+    expect(screen.getByTestId('story-context-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('story-context-tray')).not.toBeInTheDocument()
   })
 
   it('TestExpandedArticleRendersVoicesOnlyWhenNotEmbedded', async () => {
@@ -1916,7 +2019,10 @@ describe('StreamList', () => {
         onUnmuteSocialAccount={onUnmuteSocialAccount}
       />,
     )
-    expect(screen.getByTestId('story-voices-tray')).toHaveTextContent('Standalone commentary.')
+    const standaloneToggle = screen.getByTestId('story-context-toggle')
+    expect(standaloneToggle).toHaveTextContent('Social')
+    expect(standaloneToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('story-context-tray')).toHaveTextContent('Standalone commentary.')
     fireEvent.click(screen.getByRole('button', { name: 'Mute @carol.bsky.social' }))
     rerender(
       <ExpandedArticle
@@ -1929,9 +2035,22 @@ describe('StreamList', () => {
         onUnmuteSocialAccount={onUnmuteSocialAccount}
       />,
     )
-    expect(screen.getByText("Muted Carol. Their notes won't appear on stories.")).toBeInTheDocument()
+    expect(screen.getByText("Muted Carol. Their posts won't appear on stories.")).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(onUnmuteSocialAccount).toHaveBeenCalledWith(503))
+
+    rerender(
+      <ExpandedArticle
+        article={article}
+        voices={voices}
+        defaultSourcesCollapsed
+        onToggleRead={vi.fn()}
+        onToggleSave={vi.fn()}
+        onFeedback={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('story-context-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('story-context-tray')).not.toBeInTheDocument()
 
     rerender(
       <ExpandedArticle
@@ -1943,7 +2062,7 @@ describe('StreamList', () => {
         onFeedback={vi.fn()}
       />,
     )
-    expect(screen.queryByTestId('story-voices-toggle')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('story-context-toggle')).not.toBeInTheDocument()
 
     const standaloneItem = makeItem({
       id: 601,
@@ -1959,7 +2078,7 @@ describe('StreamList', () => {
         })}
       />,
     )
-    expect(screen.getAllByTestId('story-voices-toggle')).toHaveLength(1)
+    expect(screen.getAllByTestId('story-context-toggle')).toHaveLength(1)
   })
 })
 

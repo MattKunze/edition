@@ -2,7 +2,7 @@ import { useEffect, useState, type JSX } from 'react'
 import type { Article, StoryVoicesSummary } from '../api/types'
 import { sanitizeHtml } from '../lib/sanitizeHtml'
 import { safeExternalUrl } from '../lib/url'
-import { StoryVoicesPanel } from './StoryVoicesPanel'
+import { StoryContextPanel } from './StoryContextPanel'
 
 export interface ExpandedArticleProps {
   article: Article
@@ -24,7 +24,7 @@ export interface ExpandedArticleProps {
    */
   embedded?: boolean
   voices?: StoryVoicesSummary
-  defaultVoicesCollapsed?: boolean
+  defaultSourcesCollapsed?: boolean
   onLoadAllVoices?: (kind: 'cluster' | 'article', id: number, refresh?: boolean) => Promise<StoryVoicesSummary>
   onMuteSocialAccount?: (accountId: number) => Promise<boolean | void> | boolean | void
   onUnmuteSocialAccount?: (accountId: number) => Promise<boolean | void> | boolean | void
@@ -64,7 +64,7 @@ export function ExpandedArticle({
   showFeedback = true,
   embedded = false,
   voices,
-  defaultVoicesCollapsed = false,
+  defaultSourcesCollapsed = false,
   onLoadAllVoices,
   onMuteSocialAccount,
   onUnmuteSocialAccount,
@@ -258,7 +258,15 @@ export function ExpandedArticle({
         )}
 
         {!embedded && voices ? (
-          <StoryVoicesPanel storyKind="article" storyId={article.id} voices={voices} defaultCollapsed={defaultVoicesCollapsed} onLoadAllVoices={onLoadAllVoices} onMuteAccount={onMuteSocialAccount} onUnmuteAccount={onUnmuteSocialAccount} />
+          <StoryContextPanel
+            storyKind="article"
+            storyId={article.id}
+            voices={voices}
+            defaultCollapsed={defaultSourcesCollapsed}
+            onLoadAllVoices={onLoadAllVoices}
+            onMuteAccount={onMuteSocialAccount}
+            onUnmuteAccount={onUnmuteSocialAccount}
+          />
         ) : null}
 
         <div
