@@ -115,10 +115,12 @@ export function StoryContextPanel({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [mutedUndo, setMutedUndo] = useState<Array<{ accountId: number; displayName: string }>>([])
   const [muteError, setMuteError] = useState<string | null>(null)
+  const storyGenRef = useRef(0)
   const fetchGenRef = useRef(0)
 
   useEffect(() => { setInternalOpen(!defaultCollapsed) }, [defaultCollapsed])
   useEffect(() => {
+    storyGenRef.current += 1
     fetchGenRef.current += 1
     setExpandedAll(false); setLoadedVoices(null); setLoadingAll(false); setLoadError(null); setMutedUndo([]); setMuteError(null)
   }, [storyKind, storyId])
@@ -146,7 +148,7 @@ export function StoryContextPanel({
   const followedCount = Math.max(0, (summary?.followed_count ?? 0) - hiddenFollows.size)
 
   const normalizedArticles = Math.max(0, articleCount)
-  const hasArticles = normalizedArticles > 0
+  const hasArticles = normalizedArticles > 0 && Boolean(articlesContent)
   const hasSocial = totalCount > 0 || inlineVoices.length > 0 || alsoVoices.length > 0 || mutedUndo.length > 0 || Boolean(muteError)
   if (!hasArticles && !hasSocial) return null
 
@@ -176,20 +178,20 @@ export function StoryContextPanel({
       .finally(() => { if (fetchGenRef.current === gen) setLoadingAll(false) })
   }
   const handleMute = async (id: number, displayName: string): Promise<void> => {
-    const gen = fetchGenRef.current; setMuteError(null)
+    const gen = storyGenRef.current; setMuteError(null)
     setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), { accountId: id, displayName }])
-    try { if ((await onMuteAccount?.(id)) === false && fetchGenRef.current === gen) { setMutedUndo((prev) => prev.filter((u) => u.accountId !== id)); setMuteError('Could not mute account.') } }
-    catch (err) { if (fetchGenRef.current === gen) { setMutedUndo((prev) => prev.filter((u) => u.accountId !== id)); setMuteError(errorMessage(err, 'Could not mute account.')) } }
+    try { if ((await onMuteAccount?.(id)) === false && storyGenRef.current === gen) { setMutedUndo((prev) => prev.filter((u) => u.accountId !== id)); setMuteError('Could not mute account.') } }
+    catch (err) { if (storyGenRef.current === gen) { setMutedUndo((prev) => prev.filter((u) => u.accountId !== id)); setMuteError(errorMessage(err, 'Could not mute account.')) } }
   }
   const handleUndoMute = async (id: number): Promise<void> => {
-    const gen = fetchGenRef.current; const entry = mutedUndo.find((u) => u.accountId === id)
+    const gen = storyGenRef.current; const entry = mutedUndo.find((u) => u.accountId === id)
     setMuteError(null); setMutedUndo((prev) => prev.filter((u) => u.accountId !== id))
     try {
       const ok = await onUnmuteAccount?.(id)
-      if (fetchGenRef.current !== gen) return
+      if (storyGenRef.current !== gen) return
       if (ok === false) { if (entry) setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), entry]); setMuteError('Could not unmute account.'); return }
       if (loadedVoices && ![...(loadedVoices.inline_voices ?? []), ...(loadedVoices.also_voices ?? [])].some((v) => v.account_id === id)) setLoadedVoices(null)
-    } catch (err) { if (fetchGenRef.current === gen) { if (entry) setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), entry]); setMuteError(errorMessage(err, 'Could not unmute account.')) } }
+    } catch (err) { if (storyGenRef.current === gen) { if (entry) setMutedUndo((prev) => [...prev.filter((u) => u.accountId !== id), entry]); setMuteError(errorMessage(err, 'Could not unmute account.')) } }
   }
 
   return (

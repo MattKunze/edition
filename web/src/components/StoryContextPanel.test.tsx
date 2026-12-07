@@ -698,4 +698,42 @@ describe('SubArticleRow timeline alignment', () => {
     const readDot = readFocusedRow.querySelector('span.rounded-full')
     expect(readDot).toHaveClass('absolute', '-left-[20px]', 'top-[14px]', 'h-[7px]', 'w-[7px]', 'rounded-full', 'border-[1.5px]', 'border-subtle', 'bg-canvas')
   })
+
+  it('still rolls back failed Mute when Show all posts is clicked while mute is in flight, and omits kickers when articlesContent is absent', async () => {
+    vi.useRealTimers()
+    let resolveMute!: (value: boolean) => void
+    const onMuteAccount = vi.fn(() => new Promise<boolean>((resolve) => { resolveMute = resolve }))
+    const onLoadAllVoices = vi.fn().mockResolvedValue({
+      total_voices: 4,
+      followed_count: 1,
+      inline_voices: [makeVoice({ post_id: 1, account_id: 101, display_name: 'Alice', text: 'Alice take' })],
+      also_voices: [makeRef({ account_id: 201, display_name: 'Bob' })],
+    })
+
+    renderPanel({
+      articleCount: 2,
+      articlesContent: undefined,
+      voices: {
+        total_voices: 4,
+        followed_count: 1,
+        inline_voices: [makeVoice({ post_id: 1, account_id: 101, display_name: 'Alice', text: 'Alice take' })],
+        also_voices: [makeRef({ account_id: 201, display_name: 'Bob' })],
+      },
+      onMuteAccount,
+      onLoadAllVoices,
+    })
+
+    expect(screen.getByTestId('story-context-toggle')).toHaveTextContent('Social')
+    expect(screen.queryByRole('heading', { name: 'Social' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mute @alice.bsky.social' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 3 posts' }))
+
+    await act(async () => {
+      resolveMute(false)
+    })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not mute account.')
+    expect(screen.queryByText("Muted Alice. Their posts won't appear on stories.")).not.toBeInTheDocument()
+  })
 })
