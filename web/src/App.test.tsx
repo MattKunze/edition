@@ -2001,7 +2001,7 @@ describe('App', () => {
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Compact' }))
     fireEvent.click(
-      within(within(dialog).getByRole('group', { name: 'Collapse cluster sources' }))
+      within(within(dialog).getByRole('group', { name: 'Collapse articles & social' }))
         .getByRole('button', { name: 'Always' }),
     )
     fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
@@ -2028,7 +2028,7 @@ describe('App', () => {
       name: 'Reading & UX settings',
     })
     fireEvent.click(
-      within(within(reopened).getByRole('group', { name: 'Collapse cluster sources' }))
+      within(within(reopened).getByRole('group', { name: 'Collapse articles & social' }))
         .getByRole('button', { name: 'Never' }),
     )
     fireEvent.click(within(reopened).getByRole('button', { name: 'Done' }))
@@ -3274,7 +3274,7 @@ describe('App', () => {
     )
 
     const card = within(dialog).getByTestId('social-source-9')
-    fireEvent.change(within(card).getByLabelText('Notes scope'), {
+    fireEvent.change(within(card).getByLabelText('Social scope'), {
       target: { value: 'follows_only' },
     })
     await waitFor(() =>
@@ -3363,7 +3363,7 @@ describe('App', () => {
       within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Settings' }),
     )
     const dialog = await screen.findByRole('dialog', { name: 'Reading & UX settings' })
-    const voicesGroup = within(dialog).getByRole('group', { name: 'Collapse reading notes' })
+    const voicesGroup = within(dialog).getByRole('group', { name: 'Collapse articles & social' })
     fireEvent.click(within(voicesGroup).getByRole('button', { name: 'Always' }))
     expect(streamListSpy.lastProps?.defaultVoicesCollapsed).toBe(true)
   })

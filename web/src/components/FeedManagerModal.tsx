@@ -89,8 +89,8 @@ function VoiceOptionsFields({ value, disabled = false, onChange }: {
 }) {
   return (
     <div className="grid gap-3 sm:grid-cols-2">
-      <label className="block text-[13px] font-medium text-prose">Notes scope
-        <select aria-label="Notes scope" disabled={disabled} value={value.voice_scope} onChange={(e) => onChange({ voice_scope: e.target.value as SocialVoiceScope })} className={fieldInputClass}>
+      <label className="block text-[13px] font-medium text-prose">Social scope
+        <select aria-label="Social scope" disabled={disabled} value={value.voice_scope} onChange={(e) => onChange({ voice_scope: e.target.value as SocialVoiceScope })} className={fieldInputClass}>
           <option value="follows_and_network">People I follow + wider Bluesky</option><option value="follows_only">People I follow only</option>
         </select>
       </label>

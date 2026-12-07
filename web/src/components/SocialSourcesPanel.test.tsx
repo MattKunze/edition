@@ -171,7 +171,7 @@ describe('FeedManagerModal Social pane', () => {
 
     const handleInput = await screen.findByLabelText('Bluesky handle')
     const passwordInput = screen.getByLabelText('App Password')
-    const scopeSelect = screen.getByLabelText('Notes scope')
+    const scopeSelect = screen.getByLabelText('Social scope')
     const repostsCheckbox = screen.getByLabelText('Include reposts')
     const repliesCheckbox = screen.getByLabelText('Include replies')
     const submitButton = screen.getByRole('button', { name: 'Connect Bluesky' })
@@ -257,7 +257,7 @@ describe('FeedManagerModal Social pane', () => {
     expect(within(card).getByText(/ATProto rate limit exceeded/)).toBeInTheDocument()
 
     await user.selectOptions(
-      within(card).getByLabelText('Notes scope'),
+      within(card).getByLabelText('Social scope'),
       'follows_only',
     )
     expect(props.onUpdateSocialSource).toHaveBeenCalledWith(7, {

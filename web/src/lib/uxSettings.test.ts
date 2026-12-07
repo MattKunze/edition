@@ -4,14 +4,12 @@ import {
   DEFAULT_UX_SETTINGS,
   STORAGE_KEY,
   areSourcesCollapsedByDefault,
-  areVoicesCollapsedByDefault,
   isCompactCardView,
   loadUxSettings,
   saveUxSettings,
   useUxSettings,
   type CardViewPreference,
   type CollapseSourcesPreference,
-  type CollapseVoicesPreference,
   type UxSettings,
 } from './uxSettings'
 
@@ -19,7 +17,6 @@ const CUSTOM: UxSettings = {
   autoMarkReadOnScroll: false,
   cardView: 'full',
   collapseSources: 'never',
-  collapseVoices: 'never',
   swipeRightAction: 'mute',
   swipeLeftAction: 'off',
   duoGutterMode: 'bottom',
@@ -67,7 +64,7 @@ describe('uxSettings storage', () => {
         autoMarkReadOnScroll: 'yes',
         cardView: 'huge',
         collapseSources: 'sometimes',
-        collapseVoices: 'sometimes',
+        collapseVoices: 'never',
         swipeRightAction: 'mute',
         swipeLeftAction: 'delete',
         duoGutterMode: 'diagonal',
@@ -96,25 +93,20 @@ describe('uxSettings storage', () => {
     })
   })
 
-  it('defaults collapseVoices to mobile and supports round-trip and legacy coercion', () => {
-    expect(DEFAULT_UX_SETTINGS.collapseVoices).toBe('mobile')
-    expect(loadUxSettings().collapseVoices).toBe('mobile')
-
-    const legacy: Partial<UxSettings> = { ...DEFAULT_UX_SETTINGS }
-    delete legacy.collapseVoices
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(legacy))
-    expect(loadUxSettings()).toEqual(DEFAULT_UX_SETTINGS)
-
-    window.localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ collapseVoices: 'invalid' }),
-    )
-    expect(loadUxSettings().collapseVoices).toBe('mobile')
+  it('omits collapseVoices from defaults and ignores unknown collapseVoices keys while preserving collapseSources', () => {
+    expect('collapseVoices' in DEFAULT_UX_SETTINGS).toBe(false)
 
     for (const value of ['mobile', 'always', 'never'] as const) {
-      saveUxSettings({ ...DEFAULT_UX_SETTINGS, collapseVoices: value })
-      expect(loadUxSettings().collapseVoices).toBe(value)
+      window.localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ collapseSources: value, collapseVoices: 'always' }),
+      )
+      const loaded = loadUxSettings()
+      expect('collapseVoices' in loaded).toBe(false)
+      expect(loaded.collapseSources).toBe(value)
     }
+    saveUxSettings({ ...DEFAULT_UX_SETTINGS, collapseSources: 'always' })
+    expect(loadUxSettings().collapseSources).toBe('always')
   })
 
   it('defaults the theme preference to system', () => {
@@ -191,17 +183,6 @@ describe('viewport preference helpers', () => {
     ['never', false, false],
   ]
 
-  const COLLAPSE_VOICES_CASES: ReadonlyArray<
-    [CollapseVoicesPreference, boolean, boolean]
-  > = [
-    ['mobile', true, true],
-    ['mobile', false, false],
-    ['always', true, true],
-    ['always', false, true],
-    ['never', true, false],
-    ['never', false, false],
-  ]
-
   it.each(CARD_VIEW_CASES)(
     'isCompactCardView(%s, mobile=%s) is %s',
     (cardView, mobile, expected) => {
@@ -216,12 +197,6 @@ describe('viewport preference helpers', () => {
     },
   )
 
-  it.each(COLLAPSE_VOICES_CASES)(
-    'areVoicesCollapsedByDefault(%s, mobile=%s) is %s',
-    (collapseVoices, mobile, expected) => {
-      expect(areVoicesCollapsedByDefault(collapseVoices, mobile)).toBe(expected)
-    },
-  )
 })
 
 describe('useUxSettings', () => {

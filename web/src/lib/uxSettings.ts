@@ -5,14 +5,12 @@ export type DuoGutterPreference = 'auto' | 'right' | 'left' | 'bottom'
 export type TextSizePreference = 'standard' | 'large'
 export type CardViewPreference = 'auto' | 'compact' | 'full'
 export type CollapseSourcesPreference = 'mobile' | 'always' | 'never'
-export type CollapseVoicesPreference = 'mobile' | 'always' | 'never'
 export type ThemePreference = 'system' | 'light' | 'dark'
 
 export interface UxSettings {
   autoMarkReadOnScroll: boolean
   cardView: CardViewPreference
   collapseSources: CollapseSourcesPreference
-  collapseVoices: CollapseVoicesPreference
   swipeRightAction: SwipeAction
   swipeLeftAction: SwipeAction
   duoGutterMode: DuoGutterPreference
@@ -26,7 +24,6 @@ export const DEFAULT_UX_SETTINGS: UxSettings = {
   autoMarkReadOnScroll: true,
   cardView: 'auto',
   collapseSources: 'mobile',
-  collapseVoices: 'mobile',
   swipeRightAction: 'read',
   swipeLeftAction: 'save',
   duoGutterMode: 'auto',
@@ -39,7 +36,6 @@ const DUO_GUTTER_MODES: readonly DuoGutterPreference[] = ['auto', 'right', 'left
 const TEXT_SIZES: readonly TextSizePreference[] = ['standard', 'large']
 const CARD_VIEWS: readonly CardViewPreference[] = ['auto', 'compact', 'full']
 const COLLAPSE_SOURCES: readonly CollapseSourcesPreference[] = ['mobile', 'always', 'never']
-const COLLAPSE_VOICES: readonly CollapseVoicesPreference[] = ['mobile', 'always', 'never']
 const THEMES: readonly ThemePreference[] = ['system', 'light', 'dark']
 
 export function isCompactCardView(cardView: CardViewPreference, isMobileViewport: boolean): boolean {
@@ -51,10 +47,6 @@ export function areSourcesCollapsedByDefault(
   isMobileViewport: boolean,
 ): boolean {
   return collapseSources === 'always' || (collapseSources === 'mobile' && isMobileViewport)
-}
-
-export function areVoicesCollapsedByDefault(collapseVoices: CollapseVoicesPreference, isMobileViewport: boolean): boolean {
-  return collapseVoices === 'always' || (collapseVoices === 'mobile' && isMobileViewport)
 }
 
 function pick<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
@@ -76,7 +68,6 @@ function coerceUxSettings(value: unknown): UxSettings {
     autoMarkReadOnScroll: pickBoolean(raw.autoMarkReadOnScroll, d.autoMarkReadOnScroll),
     cardView: pick(raw.cardView, CARD_VIEWS, d.cardView),
     collapseSources: pick(raw.collapseSources, COLLAPSE_SOURCES, d.collapseSources),
-    collapseVoices: pick(raw.collapseVoices, COLLAPSE_VOICES, d.collapseVoices),
     swipeRightAction: pick(raw.swipeRightAction, SWIPE_ACTIONS, d.swipeRightAction),
     swipeLeftAction: pick(raw.swipeLeftAction, SWIPE_ACTIONS, d.swipeLeftAction),
     duoGutterMode: pick(raw.duoGutterMode, DUO_GUTTER_MODES, d.duoGutterMode),

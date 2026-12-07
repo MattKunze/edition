@@ -156,7 +156,7 @@ describe('SettingsModal', () => {
     ).toHaveAttribute('aria-pressed', 'true')
     expect(
       within(
-        screen.getByRole('group', { name: 'Collapse cluster sources' }),
+        screen.getByRole('group', { name: 'Collapse articles & social' }),
       ).getByRole('button', { name: 'Mobile only' }),
     ).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByRole('group', { name: 'Swipe right' })).toBeInTheDocument()
@@ -178,7 +178,7 @@ describe('SettingsModal', () => {
     ).toBeInTheDocument()
     expect(
       screen.getByText(
-        'Keep multi-source story links closed until you expand them.',
+        'Keep cluster articles and social commentary closed until you expand them.',
       ),
     ).toBeInTheDocument()
     expect(
@@ -208,7 +208,7 @@ describe('SettingsModal', () => {
     ).toHaveAttribute('aria-pressed', 'true')
     expect(
       within(
-        screen.getByRole('group', { name: 'Collapse cluster sources' }),
+        screen.getByRole('group', { name: 'Collapse articles & social' }),
       ).getByRole('button', { name: 'Never' }),
     ).toHaveAttribute('aria-pressed', 'true')
 
@@ -233,12 +233,23 @@ describe('SettingsModal', () => {
     expect(props.onChange).toHaveBeenCalledWith({ cardView: 'auto' })
   })
 
-  it('changes every collapse cluster sources option', async () => {
+  it('consolidates collapse settings into Collapse articles & social and removes legacy labels', async () => {
     const user = userEvent.setup()
     const props = renderModal()
     const group = screen.getByRole('group', {
-      name: 'Collapse cluster sources',
+      name: 'Collapse articles & social',
     })
+    expect(
+      screen.queryByRole('group', { name: 'Collapse sources' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('group', { name: 'Collapse cluster sources' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('group', { name: 'Collapse reading notes' }),
+    ).not.toBeInTheDocument()
+
+    expect(within(group).getByRole('button', { name: 'Mobile only' })).toHaveAttribute('aria-pressed', 'true')
 
     await user.click(within(group).getByRole('button', { name: 'Always' }))
     expect(props.onChange).toHaveBeenCalledWith({ collapseSources: 'always' })
@@ -248,28 +259,6 @@ describe('SettingsModal', () => {
 
     await user.click(within(group).getByRole('button', { name: 'Mobile only' }))
     expect(props.onChange).toHaveBeenCalledWith({ collapseSources: 'mobile' })
-  })
-
-  it('shows Collapse reading notes default and updates every option', async () => {
-    const user = userEvent.setup()
-    const props = renderModal()
-    const group = screen.getByRole('group', {
-      name: 'Collapse reading notes',
-    })
-    expect(
-      screen.getByText('Keep Bluesky and social commentary closed until you expand them.'),
-    ).toBeInTheDocument()
-
-    expect(within(group).getByRole('button', { name: 'Mobile only' })).toHaveAttribute('aria-pressed', 'true')
-
-    await user.click(within(group).getByRole('button', { name: 'Always' }))
-    expect(props.onChange).toHaveBeenCalledWith({ collapseVoices: 'always' })
-
-    await user.click(within(group).getByRole('button', { name: 'Never' }))
-    expect(props.onChange).toHaveBeenCalledWith({ collapseVoices: 'never' })
-
-    await user.click(within(group).getByRole('button', { name: 'Mobile only' }))
-    expect(props.onChange).toHaveBeenCalledWith({ collapseVoices: 'mobile' })
   })
 
   it('changes every swipe right action', async () => {

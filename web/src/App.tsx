@@ -35,7 +35,6 @@ import { useSwipeTriage } from './hooks/useSwipeTriage'
 import { RELEASE_NOTES } from './lib/changelog'
 import {
   areSourcesCollapsedByDefault,
-  areVoicesCollapsedByDefault,
   isCompactCardView,
   useUxSettings,
   type SwipeAction,
@@ -303,7 +302,7 @@ function Reader({
     gutterSide === 'right' ? 'gutter-right' : gutterSide === 'left' ? 'gutter-left' : 'bottom'
   const compactCards = isCompactCardView(settings.cardView, isMobileViewport)
   const defaultSourcesCollapsed = areSourcesCollapsedByDefault(settings.collapseSources, isMobileViewport)
-  const defaultVoicesCollapsed = areVoicesCollapsedByDefault(settings.collapseVoices, isMobileViewport)
+  const defaultVoicesCollapsed = defaultSourcesCollapsed
   const autoReadEnabled =
     settings.autoMarkReadOnScroll &&
     (scope === 'all' || scope === 'topic' || scope === 'feed' || scope === 'social') &&

@@ -3,7 +3,7 @@ import type { APIToken, AuthStatus, CreateTokenResult, PasskeyRecord, PromptSett
 import type { ReleaseNoteEntry } from '../lib/changelog'
 import type {
   CardViewPreference, CollapseSourcesPreference, DuoGutterPreference,
-  CollapseVoicesPreference, SwipeAction, TextSizePreference, ThemePreference, UxSettings,
+  SwipeAction, TextSizePreference, ThemePreference, UxSettings,
 } from '../lib/uxSettings'
 import { isPasskeySupported, suggestedPasskeyDeviceName } from '../lib/webauthn'
 
@@ -55,11 +55,6 @@ const CARD_VIEW_OPTIONS: ReadonlyArray<PillOption<CardViewPreference>> = [
 ]
 
 const COLLAPSE_SOURCES_OPTIONS: ReadonlyArray<PillOption<CollapseSourcesPreference>> = [
-  { value: 'mobile', label: 'Mobile only' }, { value: 'always', label: 'Always' },
-  { value: 'never', label: 'Never' },
-]
-
-const COLLAPSE_VOICES_OPTIONS: ReadonlyArray<PillOption<CollapseVoicesPreference>> = [
   { value: 'mobile', label: 'Mobile only' }, { value: 'always', label: 'Always' },
   { value: 'never', label: 'Never' },
 ]
@@ -706,14 +701,10 @@ export function SettingsModal({
                 description="Compact view shows a 5-line preview with a small thumbnail on the right. Auto uses compact on phones and full on tablet and desktop."
                 value={settings.cardView} options={CARD_VIEW_OPTIONS}
                 onChange={(cardView) => onChange({ cardView })} />
-              <PillGroup label="Collapse cluster sources"
-                description="Keep multi-source story links closed until you expand them."
+              <PillGroup label="Collapse articles & social"
+                description="Keep cluster articles and social commentary closed until you expand them."
                 value={settings.collapseSources} options={COLLAPSE_SOURCES_OPTIONS}
                 onChange={(collapseSources) => onChange({ collapseSources })} />
-              <PillGroup label="Collapse reading notes"
-                description="Keep Bluesky and social commentary closed until you expand them."
-                value={settings.collapseVoices} options={COLLAPSE_VOICES_OPTIONS}
-                onChange={(collapseVoices) => onChange({ collapseVoices })} />
             </div>
           </section>
 
