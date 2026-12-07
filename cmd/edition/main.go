@@ -28,6 +28,7 @@ import (
 	"github.com/obra/edition/internal/jobs"
 	"github.com/obra/edition/internal/lunaroute"
 	"github.com/obra/edition/internal/service"
+	"github.com/obra/edition/internal/version"
 )
 
 // cliStdin and stdinIsTerminal are package variables so tests can supply
@@ -58,6 +59,9 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "help", "-h", "--help":
 		printUsage(stdout)
+		return 0
+	case "version", "--version", "-v":
+		fmt.Fprintf(stdout, "edition %s\n", version.String())
 		return 0
 	case "serve":
 		return runServe(args[1:], stderr)
@@ -90,6 +94,7 @@ Usage:
   edition recluster [--days 30] [--topics-only] [--run-now]
   edition embed-backfill [--batch-size 64] [--limit 0]
   edition reset-password [--username <name>] [--password-stdin]
+  edition version
   edition help
 
 Run "edition <command> --help" for command flags.

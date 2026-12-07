@@ -22,6 +22,7 @@ import (
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
 	"github.com/obra/edition/internal/service"
+	"github.com/obra/edition/internal/version"
 )
 
 const (
@@ -1080,6 +1081,9 @@ func TestAPIAuthGatingAndHealthBypass(t *testing.T) {
 	app.getJSON(t, "/api/health", http.StatusOK, &health)
 	if !health.DBOK {
 		t.Error("health db_ok = false, want true")
+	}
+	if health.Version != version.Version {
+		t.Errorf("health version = %q, want %q", health.Version, version.Version)
 	}
 
 	var status struct {

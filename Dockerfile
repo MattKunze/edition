@@ -6,16 +6,18 @@ COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY web/ ./
 COPY CHANGELOG.md /src/CHANGELOG.md
+COPY VERSION /src/VERSION
 RUN npm run build
 
 FROM golang:1.26-alpine AS build
+ARG EDITION_COMMIT=""
 ENV GOTOOLCHAIN=auto
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 go build -tags embed -o /out/edition ./cmd/edition
+RUN CGO_ENABLED=0 go build -tags embed -trimpath -ldflags "-s -w -X github.com/obra/edition/internal/version.Commit=${EDITION_COMMIT}" -o /out/edition ./cmd/edition
 
 FROM alpine:3.21
 RUN apk add --no-cache ca-certificates tzdata \

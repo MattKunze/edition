@@ -28,6 +28,7 @@ import (
 	"github.com/obra/edition/internal/jobs"
 	"github.com/obra/edition/internal/model"
 	"github.com/obra/edition/internal/service"
+	"github.com/obra/edition/internal/version"
 )
 
 // fixtureSite serves two RSS feeds and the readable story pages their
@@ -1531,5 +1532,29 @@ func TestResetPasswordCLIAmbiguousUser(t *testing.T) {
 	const want = "multiple users exist; pass --username <name>"
 	if !strings.Contains(stderr.String(), want) {
 		t.Fatalf("reset-password stderr = %q, want it to contain %q", stderr.String(), want)
+	}
+}
+
+func TestCLIVersionCommandAndFlags(t *testing.T) {
+	for _, arg := range []string{"version", "--version", "-v"} {
+		var stdout, stderr bytes.Buffer
+		if code := runCLI([]string{arg}, &stdout, &stderr); code != 0 {
+			t.Fatalf("runCLI(%q) = %d, want 0; stderr = %s", arg, code, stderr.String())
+		}
+		if stderr.Len() != 0 {
+			t.Fatalf("runCLI(%q) wrote unexpected stderr %q", arg, stderr.String())
+		}
+		want := "edition " + version.String() + "\n"
+		if stdout.String() != want {
+			t.Fatalf("runCLI(%q) stdout = %q, want %q", arg, stdout.String(), want)
+		}
+	}
+
+	var helpOut, helpErr bytes.Buffer
+	if code := runCLI([]string{"help"}, &helpOut, &helpErr); code != 0 {
+		t.Fatalf("runCLI(help) = %d, want 0", code)
+	}
+	if !strings.Contains(helpOut.String(), "edition version") {
+		t.Fatalf("help output missing edition version: %s", helpOut.String())
 	}
 }

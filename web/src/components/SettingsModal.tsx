@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type JSX } from 'react'
 import type { APIToken, AuthStatus, CreateTokenResult, PasskeyRecord, PromptSetting } from '../api/types'
 import type { ReleaseNoteEntry } from '../lib/changelog'
+import { APP_VERSION_TAG } from '../lib/version'
 import type {
   CardViewPreference, CollapseSourcesPreference, DuoGutterPreference,
   SwipeAction, TextSizePreference, ThemePreference, UxSettings,
@@ -836,7 +837,15 @@ export function SettingsModal({
           ) : activeTab === 'releases' && releaseNotes ? (
             <div className="space-y-3.5 px-4 py-4 sm:px-5">
               <div>
-                <h3 className="font-serif text-lg font-semibold tracking-[-0.015em] text-ink">Release notes</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-serif text-lg font-semibold tracking-[-0.015em] text-ink">Release notes</h3>
+                  <span
+                    data-testid="app-version-badge"
+                    className="inline-flex items-center rounded-full border border-border-subtle bg-surface px-2.5 py-0.5 font-mono text-[11.5px] font-medium tabular-nums text-muted"
+                  >
+                    {APP_VERSION_TAG}
+                  </span>
+                </div>
                 <p className="mt-1 text-[13px] leading-[1.45] text-muted">What's new in Edition. Bundled locally so release notes work offline too.</p>
               </div>
               <div className="space-y-3">

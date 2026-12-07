@@ -11,6 +11,7 @@ import (
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/feeds"
 	"github.com/obra/edition/internal/model"
+	"github.com/obra/edition/internal/version"
 )
 
 // FeedService manages feed subscriptions, site feed discovery, OPML
@@ -376,7 +377,7 @@ func (s *FeedService) ExportOPML(ctx context.Context, w io.Writer) error {
 // GetHealth reports database reachability and pipeline counts. A failed ping
 // degrades Status but does not abort the report; a failed count query does.
 func (s *FeedService) GetHealth(ctx context.Context) (*model.HealthStatus, error) {
-	status := &model.HealthStatus{}
+	status := &model.HealthStatus{Version: version.Version}
 	if err := s.db.Ping(ctx); err == nil {
 		status.DBOK = true
 		status.Status = "ok"

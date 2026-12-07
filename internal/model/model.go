@@ -422,6 +422,7 @@ type DiscoveredFeed struct {
 // HealthStatus reports server, database, and pipeline health.
 type HealthStatus struct {
 	Status               string     `json:"status"`
+	Version              string     `json:"version,omitempty"`
 	DBOK                 bool       `json:"db_ok"`
 	PendingJobs          int64      `json:"pending_jobs"`
 	FeedCount            int64      `json:"feed_count"`

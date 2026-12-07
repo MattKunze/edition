@@ -1837,6 +1837,7 @@ describe('SettingsModal Releases tab', () => {
     expect(
       screen.getByRole('heading', { name: 'Release notes' }),
     ).toBeInTheDocument()
+    expect(screen.getByTestId('app-version-badge')).toHaveTextContent(/^v\d+\.\d+\.\d+/)
     const cards = screen.getAllByRole('article')
     expect(cards).toHaveLength(2)
 

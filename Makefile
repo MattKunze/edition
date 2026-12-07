@@ -1,4 +1,4 @@
-.PHONY: build site test vet docker-build up down
+.PHONY: build site test vet release docker-build up down
 
 build:
 	npm --prefix web run build
@@ -13,6 +13,9 @@ test:
 
 vet:
 	go vet ./...
+
+release:
+	./scripts/build-release.sh
 
 docker-build:
 	docker compose build
