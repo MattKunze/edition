@@ -260,6 +260,7 @@ export interface DeviceAuthDecision {
 
 export interface HealthStatus {
   status: string
+  version?: string
   db_ok: boolean
   pending_jobs: number
   feed_count: number

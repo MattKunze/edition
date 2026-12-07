@@ -1,8 +1,9 @@
 # Local environment (secrets)
 .env
 
-# Built server binary
+# Built server binary and release archives
 /edition
+/dist/
 
 # Frontend build output and dependencies
 web/dist/

@@ -2,44 +2,41 @@
 # Build cross-platform static embedded Edition release archives and SHA256SUMS.
 #
 # Usage:
-#   ./scripts/build-release.sh [--out <dir>] [--version <ver>] [--skip-web]
+#   ./scripts/build-release.sh [--out <dir>] [--skip-web]
 #
 # Why: Keeps GitHub Release binary packaging reproducible across Linux and macOS
-# (amd64 and arm64) using pure-Go CGO_ENABLED=0 embedded builds.
+# (amd64 and arm64) using pure-Go CGO_ENABLED=0 embedded builds driven strictly
+# by the root VERSION file so Go and embedded web versions never drift.
 
 set -euo pipefail
 
+CALLER_PWD="$(pwd)"
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR=""
-VERSION_OVERRIDE=""
 SKIP_WEB=0
 
 usage() {
   cat <<'EOF'
-Usage: build-release.sh [--out <dir>] [--version <ver>] [--skip-web] [--help]
+Usage: build-release.sh [--out <dir>] [--skip-web] [--help]
 
-Builds static CGO_ENABLED=0 embedded Edition binaries for:
+Reads the release version from the repository root VERSION file and builds
+static CGO_ENABLED=0 embedded Edition binaries for:
   linux/amd64, linux/arm64, darwin/amd64, darwin/arm64
 
 Options:
-  --out <dir>       Output directory for .tar.gz archives and SHA256SUMS
-                    (default: <repo>/dist/release-v<version>)
-  --version <ver>   Override version from VERSION file (without leading "v")
-  --skip-web        Reuse existing web/dist instead of running npm run build
-  -h, --help        Show this help text
+  --out <dir>   Output directory for .tar.gz archives and SHA256SUMS
+                (default: <repo>/dist/release-v<version>; relative paths
+                resolve against the caller's current directory)
+  --skip-web    Reuse existing web/dist instead of running npm run build
+  -h, --help    Show this help text
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --out)
-      [[ $# -ge 2 ]] || { echo "error: --out requires a directory path" >&2; exit 2; }
+      [[ $# -ge 2 && -n "$2" ]] || { echo "error: --out requires a non-empty directory path" >&2; exit 2; }
       OUT_DIR="$2"
-      shift 2
-      ;;
-    --version)
-      [[ $# -ge 2 ]] || { echo "error: --version requires a value" >&2; exit 2; }
-      VERSION_OVERRIDE="$2"
       shift 2
       ;;
     --skip-web)
@@ -58,18 +55,17 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-cd "$ROOT_DIR"
-
-if [[ -n "$VERSION_OVERRIDE" ]]; then
-  VERSION="${VERSION_OVERRIDE#v}"
-else
-  [[ -f VERSION ]] || { echo "error: VERSION file not found at $ROOT_DIR/VERSION" >&2; exit 1; }
-  VERSION="$(tr -d '[:space:]' < VERSION)"
+if [[ -n "$OUT_DIR" && "$OUT_DIR" != /* ]]; then
+  OUT_DIR="${CALLER_PWD}/${OUT_DIR}"
 fi
 
-[[ -n "$VERSION" ]] || { echo "error: resolved version is empty" >&2; exit 1; }
+cd "$ROOT_DIR"
 
-TAG="v${VERSION}"
+[[ -f VERSION ]] || { echo "error: VERSION file not found at $ROOT_DIR/VERSION" >&2; exit 1; }
+VERSION="$(tr -d '[:space:]' < VERSION)"
+[[ -n "$VERSION" ]] || { echo "error: VERSION file is empty" >&2; exit 1; }
+
+TAG="v${VERSION#v}"
 COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 if [[ -z "$OUT_DIR" ]]; then
   OUT_DIR="${ROOT_DIR}/dist/release-${TAG}"
@@ -93,12 +89,14 @@ TARGETS=(
   "darwin/arm64"
 )
 
-LDFLAGS="-s -w -X github.com/obra/edition/internal/version.Version=${VERSION} -X github.com/obra/edition/internal/version.Commit=${COMMIT}"
+LDFLAGS="-s -w -X github.com/obra/edition/internal/version.Version=${VERSION#v} -X github.com/obra/edition/internal/version.Commit=${COMMIT}"
+ARCHIVES=()
 
 for target in "${TARGETS[@]}"; do
   GOOS="${target%/*}"
   GOARCH="${target#*/}"
   ARCHIVE_BASE="edition-${TAG}-${GOOS}-${GOARCH}"
+  ARCHIVE_FILE="${ARCHIVE_BASE}.tar.gz"
   STAGE_DIR="${STAGE_ROOT}/${ARCHIVE_BASE}"
   mkdir -p "$STAGE_DIR"
 
@@ -108,12 +106,20 @@ for target in "${TARGETS[@]}"; do
     -o "${STAGE_DIR}/edition" ./cmd/edition
 
   cp README.md LICENSE CHANGELOG.md "${STAGE_DIR}/"
-  tar -C "$STAGE_ROOT" -czf "${OUT_DIR}/${ARCHIVE_BASE}.tar.gz" "${ARCHIVE_BASE}"
+  tar -C "$STAGE_ROOT" -czf "${OUT_DIR}/${ARCHIVE_FILE}" "${ARCHIVE_BASE}"
+  ARCHIVES+=("${ARCHIVE_FILE}")
 done
 
 (
   cd "$OUT_DIR"
-  sha256sum edition-"${TAG}"-*.tar.gz > SHA256SUMS
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${ARCHIVES[@]}" > SHA256SUMS
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${ARCHIVES[@]}" > SHA256SUMS
+  else
+    echo "error: neither sha256sum nor shasum found on PATH" >&2
+    exit 1
+  fi
 )
 
 echo "Release ${TAG} (${COMMIT}) artifacts ready in ${OUT_DIR}:"

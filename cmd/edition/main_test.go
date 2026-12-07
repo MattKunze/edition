@@ -1557,4 +1557,12 @@ func TestCLIVersionCommandAndFlags(t *testing.T) {
 	if !strings.Contains(helpOut.String(), "edition version") {
 		t.Fatalf("help output missing edition version: %s", helpOut.String())
 	}
+
+	var extraOut, extraErr bytes.Buffer
+	if code := runCLI([]string{"version", "extra"}, &extraOut, &extraErr); code != 2 {
+		t.Fatalf("runCLI(version extra) = %d, want 2; stderr = %s", code, extraErr.String())
+	}
+	if !strings.Contains(extraErr.String(), "unexpected argument") {
+		t.Fatalf("version extra stderr = %q, want unexpected argument", extraErr.String())
+	}
 }

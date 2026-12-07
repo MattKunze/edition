@@ -61,6 +61,10 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		printUsage(stdout)
 		return 0
 	case "version", "--version", "-v":
+		if len(args) > 1 {
+			fmt.Fprintf(stderr, "edition %s: unexpected argument %q\n", args[0], args[1])
+			return 2
+		}
 		fmt.Fprintf(stdout, "edition %s\n", version.String())
 		return 0
 	case "serve":
