@@ -1009,4 +1009,51 @@ func TestJSONFeedTreatAsFollowedFalseDoesNotPromote(t *testing.T) {
 	if artCount != 0 {
 		t.Errorf("unfollowed jsonfeed source promoted %d articles, want 0", artCount)
 	}
+
+	// An existing RSS article linked by a TreatAsFollowed:false JSON Feed post MUST still surface in GetVoices and LoadVoicesForStreamItems even with no Bluesky source enabled.
+	var rssFeedID, existingArtID int64
+	if err := d.WriteQueryRow(ctx, `INSERT INTO feeds (url, title) VALUES ('https://unfollowed.example/rss', 'Unfollowed RSS') RETURNING id`).Scan(&rssFeedID); err != nil {
+		t.Fatalf("insert rss feed: %v", err)
+	}
+	if err := d.WriteQueryRow(ctx, `INSERT INTO articles (feed_id, guid, url, canonical_url, title, content_text, published_at, fetched_at, state_updated_at) VALUES (?, 'g1', 'https://unfollowed.example/new-article', 'https://unfollowed.example/new-article', 'Existing Story', 'Original reporting body.', ?, ?, ?) RETURNING id`,
+		rssFeedID, db.FormatTime(now.Add(-1*time.Hour)), db.FormatTime(now), db.FormatTime(now)).Scan(&existingArtID); err != nil {
+		t.Fatalf("insert existing article: %v", err)
+	}
+	if err := svc.RunPollTimeline(ctx, src.ID); err != nil {
+		t.Fatalf("second RunPollTimeline failed: %v", err)
+	}
+	summary, err := svc.GetVoices(ctx, "article", existingArtID, false)
+	if err != nil {
+		t.Fatalf("GetVoices failed: %v", err)
+	}
+	if summary.TotalVoices != 1 || len(summary.AlsoVoices) != 1 {
+		t.Fatalf("GetVoices for zero-engagement TreatAsFollowed=false JSON Feed = %+v, want 1 AlsoVoices network voice", summary)
+	}
+	items := []model.StreamItem{{Kind: "article", ID: existingArtID}}
+	if err := svc.LoadVoicesForStreamItems(ctx, items); err != nil {
+		t.Fatalf("LoadVoicesForStreamItems failed: %v", err)
+	}
+	if items[0].Voices == nil || items[0].Voices.TotalVoices != 1 {
+		t.Fatalf("LoadVoicesForStreamItems voices = %+v, want 1 network voice", items[0].Voices)
+	}
+
+	// Reconnecting the same feed with TreatAsFollowed toggled true -> false clears old follow rows cleanly.
+	trueVal := true
+	if _, err := svc.ConnectJSONFeed(ctx, service.ConnectJSONFeedInput{FeedURL: srv.URL + "/feed.json", TreatAsFollowed: &trueVal}); err != nil {
+		t.Fatalf("reconnect true failed: %v", err)
+	}
+	if err := svc.RunPollTimeline(ctx, src.ID); err != nil {
+		t.Fatalf("poll after reconnect true failed: %v", err)
+	}
+	_ = d.QueryRow(ctx, `SELECT is_followed FROM social_accounts WHERE platform = 'jsonfeed'`).Scan(&isFollowed)
+	if !isFollowed {
+		t.Fatal("expected is_followed=true after reconnect with treat_as_followed=true")
+	}
+	if _, err := svc.ConnectJSONFeed(ctx, service.ConnectJSONFeedInput{FeedURL: srv.URL + "/feed.json", TreatAsFollowed: &falseVal}); err != nil {
+		t.Fatalf("reconnect false failed: %v", err)
+	}
+	_ = d.QueryRow(ctx, `SELECT is_followed FROM social_accounts WHERE platform = 'jsonfeed'`).Scan(&isFollowed)
+	if isFollowed {
+		t.Error("expected is_followed=false after reconnecting same feed with treat_as_followed=false")
+	}
 }

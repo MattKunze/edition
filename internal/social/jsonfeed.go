@@ -109,13 +109,16 @@ func extractFeedSecrets(rawURL string) []string {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err == nil {
 		if u.User != nil {
+			if user := u.User.Username(); user != "" {
+				add(user)
+			}
 			if pw, ok := u.User.Password(); ok {
 				add(pw)
 			}
 		}
 		segs := strings.Split(u.Path, "/")
 		for i := 0; i+2 < len(segs); i++ {
-			if segs[i] == "feeds" && segs[i+1] != "" {
+			if segs[i] == "feeds" && len(segs[i+1]) >= 8 {
 				add(segs[i+1])
 			}
 		}
@@ -327,14 +330,15 @@ func normalizeJSONFeedItem(item jsonFeedItem, feedHost string) (NormalizedPost, 
 			return NormalizedPost{}, false
 		}
 
-		handle := normalizeHandle(fb.AuthorHandle)
+		explicitHandle := normalizeHandle(fb.AuthorHandle)
+		handle := explicitHandle
 		displayName := strings.TrimSpace(cmp.Or(fb.AuthorName, authorMeta.Name))
 		profileURL := feeds.SafeHTTPURL(cmp.Or(fb.AuthorURL, authorMeta.URL))
 		avatarURL := feeds.SafeHTTPURL(cmp.Or(fb.AuthorAvatarURL, authorMeta.Avatar))
 		if handle == "" {
 			handle = deriveFallbackHandle(profileURL, displayName, feedHost)
 		}
-		authorRemoteID := cmp.Or(handle, profileURL, strings.ToLower(displayName), "unknown")
+		authorRemoteID := cmp.Or(explicitHandle, profileURL, handle, strings.ToLower(displayName), "unknown")
 
 		var repostedBy []string
 		addReposter := func(raw string) {

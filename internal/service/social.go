@@ -286,6 +286,16 @@ func (s *SocialService) ConnectJSONFeed(ctx context.Context, in ConnectJSONFeedI
 		accountID, handle, serviceURL, enc, string(cfgRaw), nowStr, nowStr).Scan(&id); err != nil {
 		return model.SocialSource{}, fmt.Errorf("save jsonfeed source: %w", err)
 	}
+	if !treatAsFollowed {
+		if err := s.withTx(ctx, func(tx *db.Tx) error {
+			if _, err := tx.Exec(ctx, `DELETE FROM social_follows WHERE source_id = ?`, id); err != nil {
+				return err
+			}
+			return recomputeFollowedTx(ctx, tx, `is_followed = ?`, 1)
+		}); err != nil {
+			return model.SocialSource{}, fmt.Errorf("clear jsonfeed follows: %w", err)
+		}
+	}
 	if err := s.TriggerSync(ctx, id); err != nil {
 		return model.SocialSource{}, err
 	}
@@ -750,7 +760,15 @@ func (s *SocialService) RunPollTimeline(ctx context.Context, sourceID int64) err
 			t := s.now().Add(-24 * time.Hour)
 			since = &t
 		}
-		page, err := conn.PollTimeline(ctx, srcCfg, "", since)
+		var pendingCreds []byte
+		pollCfg := srcCfg
+		if srcCfg.OnCredentialsUpdated != nil {
+			pollCfg.OnCredentialsUpdated = func(_ context.Context, raw []byte) error {
+				pendingCreds = append([]byte(nil), raw...)
+				return nil
+			}
+		}
+		page, err := conn.PollTimeline(ctx, pollCfg, "", since)
 		if err != nil {
 			return err
 		}
@@ -811,6 +829,11 @@ func (s *SocialService) RunPollTimeline(ctx context.Context, sourceID int64) err
 		}
 		if !hasFollows && treatAsFollowed && len(filtered) > 0 {
 			if err := s.linkSourceFollows(ctx, sourceID, srcCfg.Platform, filtered); err != nil {
+				return err
+			}
+		}
+		if len(pendingCreds) > 0 && srcCfg.OnCredentialsUpdated != nil {
+			if err := srcCfg.OnCredentialsUpdated(ctx, pendingCreds); err != nil {
 				return err
 			}
 		}
@@ -883,14 +906,20 @@ func (s *SocialService) findBacklinkSource(ctx context.Context) (int64, string, 
 	if err != nil {
 		return 0, "", false, err
 	}
+	var backlinkID int64
+	var backlinkPlat string
+	allowNetwork := len(rows) == 0
 	for _, r := range rows {
 		if cfg, _ := mergeSocialConfig(r.json, nil, nil, nil, nil); cfg.VoiceScope == "follows_and_network" {
-			if conn, ok := s.connectors[r.plat]; ok && conn.Capabilities().HasBacklinks {
-				return r.id, r.plat, true, nil
+			allowNetwork = true
+			if backlinkID == 0 {
+				if conn, ok := s.connectors[r.plat]; ok && conn.Capabilities().HasBacklinks {
+					backlinkID, backlinkPlat = r.id, r.plat
+				}
 			}
 		}
 	}
-	return 0, "", len(rows) > 0, nil
+	return backlinkID, backlinkPlat, allowNetwork, nil
 }
 
 func (s *SocialService) RunBacklinkFetch(ctx context.Context, canonicalURL string) error {
@@ -989,8 +1018,8 @@ func scanVoiceRow(rows rowScanner) (voiceAttachmentRow, error) {
 }
 
 func (s *SocialService) allowNetworkVoices(ctx context.Context) (int64, bool, error) {
-	backlinkSrcID, _, anyEnabled, err := s.findBacklinkSource(ctx)
-	return backlinkSrcID, backlinkSrcID != 0 || !anyEnabled, err
+	backlinkSrcID, _, allowNetwork, err := s.findBacklinkSource(ctx)
+	return backlinkSrcID, allowNetwork, err
 }
 
 func (s *SocialService) GetVoices(ctx context.Context, kind string, id int64, refresh bool) (*model.StoryVoicesSummary, error) {

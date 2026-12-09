@@ -443,37 +443,37 @@ func (t *atomRelatedTranslator) Translate(feed any) (*gofeed.Feed, error) {
 			if i >= len(gf.Items) || entry == nil || gf.Items[i] == nil {
 				continue
 			}
+			var related []string
 			for _, l := range entry.Links {
 				if l != nil && strings.EqualFold(l.Rel, "related") && l.Href != "" {
-					gf.Items[i].Links = append(gf.Items[i].Links, l.Href)
+					related = append(related, l.Href)
 				}
+			}
+			if len(related) > 0 {
+				// Keep rel="related" links ahead of any other item.Links (such as alternate/self).
+				gf.Items[i].Links = append(related, gf.Items[i].Links...)
 			}
 		}
 	}
 	return gf, nil
 }
 
-// extractItemLinkedURLs collects external article links, placing safe
+// extractItemLinkedURLs collects external article links, placing specific
 // different-host URLs from item.Links (such as Atom rel="related" and JSON
 // Feed external_url) ahead of HTML body links without duplicates.
 func extractItemLinkedURLs(articleURL string, item *gofeed.Item, contentHTML string) []string {
-	var baseHost string
-	if base, err := url.Parse(articleURL); err == nil {
-		baseHost = base.Hostname()
+	base, err := url.Parse(articleURL)
+	if err != nil {
+		base = nil
 	}
 	links := []string{}
 	seen := make(map[string]bool)
 	if canonicalArticle := CanonicalizeURL(articleURL); canonicalArticle != "" {
 		seen[canonicalArticle] = true
 	}
-	if item != nil {
+	if item != nil && base != nil {
 		for _, raw := range item.Links {
-			safe := SafeHTTPURL(raw)
-			u, err := url.Parse(safe)
-			if safe == "" || err != nil || (baseHost != "" && strings.EqualFold(u.Hostname(), baseHost)) {
-				continue
-			}
-			if canonical := CanonicalizeURL(safe); canonical != "" && !seen[canonical] {
+			if canonical, ok := externalLink(base, raw); ok && !seen[canonical] {
 				seen[canonical] = true
 				links = append(links, canonical)
 			}

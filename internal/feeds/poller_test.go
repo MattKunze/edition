@@ -1459,3 +1459,22 @@ func TestPollerFailureSkipsUnsubscribedFeed(t *testing.T) {
 		t.Errorf("last_polled_at after in-flight unsubscribe = %v, want NULL", state.lastPolledAt)
 	}
 }
+
+func TestExtractItemLinkedURLsFiltersSelfBareMediaAndShareIntents(t *testing.T) {
+	item := &gofeed.Item{
+		Links: []string{
+			"https://cdn.example/image.png",
+			"https://example.org/",
+			"https://x.com/intent/tweet?text=hi",
+			"https://arstechnica.com/tech/2026/12/good-story",
+		},
+	}
+	got := extractItemLinkedURLs("https://social.example/post/1", item, `<p><a href="https://theverge.com/2026/12/body-story">verge</a></p>`)
+	want := []string{
+		"https://arstechnica.com/tech/2026/12/good-story",
+		"https://theverge.com/2026/12/body-story",
+	}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("extractItemLinkedURLs = %v, want %v", got, want)
+	}
+}
