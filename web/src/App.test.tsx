@@ -3334,6 +3334,75 @@ describe('App', () => {
     )
   })
 
+  it('TestManageFeedsSocialTabConnectsJSONFeedAndRefreshes', async () => {
+    let connected = false
+    const jsonFeedSource: SocialSource = {
+      id: 15,
+      platform: 'jsonfeed',
+      account_id: 'sha256:linkedin15',
+      handle: 'LinkedIn Following',
+      service_url: 'https://feedback.example/feeds/***/linkedin/following.json',
+      auth_mode: 'feed_url',
+      config: {
+        voice_scope: 'follows_and_network',
+        include_reposts: true,
+        include_replies: false,
+        show_inline_desktop: true,
+      },
+      follows_count: 0,
+      error_count: 0,
+      enabled: true,
+      created_at: '2026-12-09T05:00:00Z',
+      updated_at: '2026-12-09T05:00:00Z',
+    }
+    const fetchMock = await renderLoadedApp(
+      readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse({
+            ...clone(sidebarFixture),
+            social_connected: connected,
+            social_unread: connected ? 3 : 0,
+          }),
+        'GET /api/social/sources': () =>
+          jsonResponse({
+            sources: connected ? [clone(jsonFeedSource)] : [],
+            muted_accounts: [],
+          }),
+        'POST /api/social/sources/jsonfeed': () => {
+          connected = true
+          return jsonResponse({ source: clone(jsonFeedSource) }, 201)
+        },
+      }),
+    )
+
+    fireEvent.click(within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Manage feeds' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Manage feeds' })
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Social' }))
+
+    const section = await within(dialog).findByRole('region', { name: 'Connect JSON Feed' })
+    fireEvent.change(within(section).getByLabelText('JSON Feed URL'), {
+      target: { value: 'https://feedback.example/feeds/secret99/linkedin/following.json' },
+    })
+    fireEvent.change(within(section).getByLabelText('Feed label'), {
+      target: { value: 'LinkedIn Following' },
+    })
+    fireEvent.click(within(section).getByRole('button', { name: 'Connect JSON Feed' }))
+
+    expect(await within(dialog).findByText('LinkedIn Following')).toBeInTheDocument()
+    expect(within(dialog).getByText('JSON Feed connected. Syncing posts...')).toBeInTheDocument()
+    expect(within(dialog).getByText('https://feedback.example/feeds/***/linkedin/following.json')).toBeInTheDocument()
+    expect(postBody(fetchMock, '/api/social/sources/jsonfeed')).toEqual({
+      feed_url: 'https://feedback.example/feeds/secret99/linkedin/following.json',
+      label: 'LinkedIn Following',
+      treat_as_followed: true,
+      include_reposts: true,
+      include_replies: false,
+    })
+    await waitFor(() =>
+      expect(within(screen.getByTestId('sidebar')).getByTestId('scope-social')).toBeInTheDocument(),
+    )
+  })
+
   it('TestStreamListReceivesVoicesCollapseSettingAndVoiceCallbacks', async () => {
     installMatchMedia(false)
     const voicesSummary: StoryVoicesSummary = {

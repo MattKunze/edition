@@ -8,7 +8,7 @@ import {
   type FormEvent,
 } from 'react'
 import type { FeedPatch } from '../api/client'
-import type { Category, ConnectBlueskyInput, DiscoveredFeed, SidebarFeed, SocialAccount, SocialSource, SocialSourcesResponse, SocialVoiceScope, UpdateSocialSourceInput } from '../api/types'
+import type { Category, ConnectBlueskyInput, ConnectJSONFeedInput, DiscoveredFeed, SidebarFeed, SocialAccount, SocialSource, SocialSourcesResponse, SocialVoiceScope, UpdateSocialSourceInput } from '../api/types'
 import { formatAge } from '../lib/format'
 
 export interface FeedManagerActions {
@@ -33,6 +33,7 @@ export interface FeedManagerModalProps extends FeedManagerActions {
   initialTab?: 'feeds' | 'social'
   onLoadSocialSources?: () => Promise<SocialSourcesResponse>
   onConnectBluesky?: (input: ConnectBlueskyInput) => Promise<SocialSource>
+  onConnectJSONFeed?: (input: ConnectJSONFeedInput) => Promise<SocialSource>
   onUpdateSocialSource?: (id: number, patch: UpdateSocialSourceInput) => Promise<SocialSource>
   onDisconnectSocialSource?: (id: number) => Promise<void>
   onSyncSocialSource?: (id: number) => Promise<void>
@@ -41,6 +42,7 @@ export interface FeedManagerModalProps extends FeedManagerActions {
 
 const fieldInputClass = 'mt-1 min-h-[44px] w-full rounded-md border border-border bg-canvas px-3 py-1.5 text-sm font-normal text-ink placeholder:text-subtle focus:border-cobalt focus:outline-none sm:min-h-[36px]'
 const INITIAL_CONNECT_FORM = { handle: '', password: '', voice_scope: 'follows_and_network' as SocialVoiceScope, include_reposts: true, include_replies: false }
+const INITIAL_JSONFEED_FORM = { feed_url: '', label: '', treat_as_followed: true, include_reposts: true, include_replies: false }
 
 interface EditDraft {
   title: string
@@ -84,9 +86,20 @@ function syncedLabel(timestamp?: string): string {
 }
 
 type VoiceConfigPatch = Partial<{ voice_scope: SocialVoiceScope; include_reposts: boolean; include_replies: boolean }>
-function VoiceOptionsFields({ value, disabled = false, onChange }: {
-  value: { voice_scope: SocialVoiceScope; include_reposts: boolean; include_replies: boolean }; disabled?: boolean; onChange: (patch: VoiceConfigPatch) => void
+function VoiceToggles({ value, disabled = false, onChange }: {
+  value: { include_reposts: boolean; include_replies: boolean }; disabled?: boolean; onChange: (patch: VoiceConfigPatch) => void
 }) {
+  return (
+    <>
+      <label className="flex min-h-[44px] items-center gap-2 text-[13px] text-prose sm:min-h-[32px]"><input type="checkbox" checked={value.include_reposts} disabled={disabled} onChange={(e) => onChange({ include_reposts: e.target.checked })} />Include reposts</label>
+      <label className="flex min-h-[44px] items-center gap-2 text-[13px] text-prose sm:min-h-[32px]"><input type="checkbox" checked={value.include_replies} disabled={disabled} onChange={(e) => onChange({ include_replies: e.target.checked })} />Include replies</label>
+    </>
+  )
+}
+function VoiceOptionsFields({ value, disabled = false, showScope = true, onChange }: {
+  value: { voice_scope: SocialVoiceScope; include_reposts: boolean; include_replies: boolean }; disabled?: boolean; showScope?: boolean; onChange: (patch: VoiceConfigPatch) => void
+}) {
+  if (!showScope) return <div className="flex flex-wrap items-center gap-4"><VoiceToggles value={value} disabled={disabled} onChange={onChange} /></div>
   return (
     <div className="grid gap-3 sm:grid-cols-2">
       <label className="block text-[13px] font-medium text-prose">Social scope
@@ -95,8 +108,7 @@ function VoiceOptionsFields({ value, disabled = false, onChange }: {
         </select>
       </label>
       <div className="flex flex-wrap items-center gap-4 pt-1 sm:pt-5">
-        <label className="flex min-h-[44px] items-center gap-2 text-[13px] text-prose sm:min-h-[32px]"><input type="checkbox" checked={value.include_reposts} disabled={disabled} onChange={(e) => onChange({ include_reposts: e.target.checked })} />Include reposts</label>
-        <label className="flex min-h-[44px] items-center gap-2 text-[13px] text-prose sm:min-h-[32px]"><input type="checkbox" checked={value.include_replies} disabled={disabled} onChange={(e) => onChange({ include_replies: e.target.checked })} />Include replies</label>
+        <VoiceToggles value={value} disabled={disabled} onChange={onChange} />
       </div>
     </div>
   )
@@ -186,6 +198,7 @@ export function FeedManagerModal({
   initialTab = 'feeds',
   onLoadSocialSources,
   onConnectBluesky,
+  onConnectJSONFeed,
   onUpdateSocialSource,
   onDisconnectSocialSource,
   onSyncSocialSource,
@@ -217,6 +230,7 @@ export function FeedManagerModal({
   const [socialData, setSocialData] = useState<{ loaded: boolean; loading: boolean; loadError: string | null; sources: SocialSource[]; muted: SocialAccount[] }>({ loaded: false, loading: false, loadError: null, sources: [], muted: [] })
   const [socialStatus, setSocialStatus] = useState<string | null>(null)
   const [connectForm, setConnectForm] = useState(INITIAL_CONNECT_FORM)
+  const [jsonFeedForm, setJsonFeedForm] = useState(INITIAL_JSONFEED_FORM)
   const [socialBusy, setSocialBusy] = useState<string | null>(null)
   const [confirmDisconnectId, setConfirmDisconnectId] = useState<number | null>(null)
 
@@ -298,6 +312,7 @@ export function FeedManagerModal({
   // Reset modal state on open or when opening directly on a target feed.
   useEffect(() => {
     setConnectForm(INITIAL_CONNECT_FORM)
+    setJsonFeedForm(INITIAL_JSONFEED_FORM)
     if (!open) return
     socialGenRef.current += 1
     setActiveTab(initialTab === 'social' && onLoadSocialSources ? 'social' : 'feeds')
@@ -700,6 +715,21 @@ export function FeedManagerModal({
     })
   }
 
+  async function handleConnectJSONFeed(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const feed_url = jsonFeedForm.feed_url.trim()
+    if (!onConnectJSONFeed || !feed_url) return
+    setSocialStatus(null)
+    await runSocialAction('connect-jsonfeed', async () => {
+      const label = jsonFeedForm.label.trim()
+      const { treat_as_followed, include_reposts, include_replies } = jsonFeedForm
+      const source = await onConnectJSONFeed({ feed_url, ...(label ? { label } : {}), treat_as_followed, include_reposts, include_replies })
+      setSocialData((prev) => ({ ...prev, sources: [...prev.sources.filter((s) => s.id !== source.id), source] }))
+      setJsonFeedForm(INITIAL_JSONFEED_FORM)
+      setSocialStatus('JSON Feed connected. Syncing posts...')
+    })
+  }
+
   const updateSourceConfig = (source: SocialSource, patch: Partial<SocialSource['config']>) =>
     onUpdateSocialSource && runSocialAction(`update:${source.id}`, async () => {
       const updated = await onUpdateSocialSource(source.id, { config: { ...source.config, ...patch } })
@@ -784,17 +814,24 @@ export function FeedManagerModal({
               ) : null}
               {!socialData.loading && !socialData.loadError ? (
                 <>
-                  {socialData.sources.map((source) => (
+                  {socialData.sources.map((source) => {
+                    const isBluesky = source.platform === 'bluesky'
+                    const hasErr = source.error_count > 0 || Boolean(source.last_error)
+                    const countText = isBluesky ? `${source.follows_count} follows` : source.follows_count > 0 ? `${source.follows_count} authors` : ''
+                    const summary = hasErr ? (countText ? `Error · ${countText}` : 'Error') : `Connected · ${countText ? `${countText} · ` : ''}synced ${syncedLabel(source.last_synced_at)}`
+                    return (
                     <section key={source.id} data-testid={`social-source-${source.id}`} className="space-y-3 rounded-xl border border-border bg-surface/50 p-4">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold text-ink">@{source.handle}</p>
-                          <p className="mt-0.5 text-[13px] text-muted">
-                            {source.error_count > 0 || source.last_error ? `Error · ${source.follows_count} follows` : `Connected · ${source.follows_count} follows · synced ${syncedLabel(source.last_synced_at)}`}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="truncate text-sm font-semibold text-ink">{isBluesky ? `@${source.handle}` : source.handle}</p>
+                            {!isBluesky ? <span className="shrink-0 rounded-full border border-border bg-canvas px-2 py-0.5 text-[11px] font-medium text-muted">{source.platform === 'jsonfeed' ? 'JSON Feed' : source.platform}</span> : null}
+                          </div>
+                          {!isBluesky && source.service_url ? <p className="mt-0.5 truncate text-[12px] text-subtle">{source.service_url}</p> : null}
+                          <p className="mt-0.5 text-[13px] text-muted">{summary}</p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <button type="button" disabled={socialBusy === `sync:${source.id}`} onClick={() => onSyncSocialSource && void runSocialAction(`sync:${source.id}`, async () => { setSocialStatus(null); await onSyncSocialSource(source.id); setSocialStatus('Bluesky sync started.') })} className={`${quietButton} min-h-[44px] sm:min-h-[34px]`}>
+                          <button type="button" disabled={socialBusy === `sync:${source.id}`} onClick={() => onSyncSocialSource && void runSocialAction(`sync:${source.id}`, async () => { setSocialStatus(null); await onSyncSocialSource(source.id); setSocialStatus(isBluesky ? 'Bluesky sync started.' : 'JSON Feed sync started.') })} className={`${quietButton} min-h-[44px] sm:min-h-[34px]`}>
                             {socialBusy === `sync:${source.id}` ? 'Syncing...' : 'Sync now'}
                           </button>
                           {confirmDisconnectId === source.id ? (
@@ -810,11 +847,12 @@ export function FeedManagerModal({
                         </div>
                       </div>
                       {source.error_count > 0 || source.last_error ? <p role="alert" className="rounded-lg border border-crimson-border bg-crimson-soft px-3 py-2 text-[13px] text-crimson">{source.last_error || 'Sync failed'}</p> : null}
-                      <VoiceOptionsFields value={source.config} disabled={socialBusy === `update:${source.id}`} onChange={(patch) => void updateSourceConfig(source, patch)} />
+                      <VoiceOptionsFields value={source.config} disabled={socialBusy === `update:${source.id}`} showScope={isBluesky} onChange={(patch) => void updateSourceConfig(source, patch)} />
                     </section>
-                  ))}
+                    )
+                  })}
                   <section aria-label="Connect Bluesky" className="rounded-xl border border-border bg-surface/40 p-4">
-                    <h3 className="text-sm font-semibold text-ink">{socialData.sources.length > 0 ? 'Connect another Bluesky account' : 'Connect Bluesky'}</h3>
+                    <h3 className="text-sm font-semibold text-ink">{socialData.sources.some((s) => s.platform === 'bluesky') ? 'Connect another Bluesky account' : 'Connect Bluesky'}</h3>
                     <form onSubmit={(e) => void handleConnectBluesky(e)} className="mt-3 space-y-3">
                       <div className="grid gap-3 sm:grid-cols-2">
                         <label className="block text-[13px] font-medium text-prose">Bluesky handle<input type="text" aria-label="Bluesky handle" placeholder="e.g. jesse.bsky.social" value={connectForm.handle} onChange={(e) => setConnectForm((prev) => ({ ...prev, handle: e.target.value }))} className={fieldInputClass} /></label>
@@ -829,10 +867,27 @@ export function FeedManagerModal({
                       </button>
                     </form>
                   </section>
+                  <section aria-label="Connect JSON Feed" className="rounded-xl border border-border bg-surface/40 p-4">
+                    <h3 className="text-sm font-semibold text-ink">Connect JSON Feed / Feedback</h3>
+                    <p className="mt-1 text-[12px] text-muted">Pull social commentary and shared links from a JSON Feed 1.1 URL (such as Feedback for X, Threads, and LinkedIn).</p>
+                    <form onSubmit={(e) => void handleConnectJSONFeed(e)} className="mt-3 space-y-3">
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <label className="block text-[13px] font-medium text-prose">JSON Feed URL<input type="url" aria-label="JSON Feed URL" placeholder="https://.../feeds/.../x/following.json" value={jsonFeedForm.feed_url} onChange={(e) => setJsonFeedForm((prev) => ({ ...prev, feed_url: e.target.value }))} className={fieldInputClass} /></label>
+                        <label className="block text-[13px] font-medium text-prose">Label (optional)<input type="text" aria-label="Feed label" placeholder="e.g. X Following" value={jsonFeedForm.label} onChange={(e) => setJsonFeedForm((prev) => ({ ...prev, label: e.target.value }))} className={fieldInputClass} /></label>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-4">
+                        <label className="flex min-h-[44px] items-center gap-2 text-[13px] text-prose sm:min-h-[32px]"><input type="checkbox" checked={jsonFeedForm.treat_as_followed} onChange={(e) => setJsonFeedForm((prev) => ({ ...prev, treat_as_followed: e.target.checked }))} />Treat authors as people I follow</label>
+                        <VoiceToggles value={jsonFeedForm} onChange={(patch) => setJsonFeedForm((prev) => ({ ...prev, ...patch }))} />
+                      </div>
+                      <button type="submit" disabled={socialBusy === 'connect-jsonfeed' || !jsonFeedForm.feed_url.trim()} className="inline-flex min-h-[44px] items-center rounded-lg bg-cobalt-fill px-4 py-1.5 text-[13px] font-medium text-white transition-colors duration-150 hover:bg-cobalt-fill-hover disabled:cursor-not-allowed disabled:opacity-60 sm:min-h-[36px]">
+                        {socialBusy === 'connect-jsonfeed' ? 'Connecting...' : 'Connect JSON Feed'}
+                      </button>
+                    </form>
+                  </section>
                   <section aria-label="Muted accounts" className="rounded-xl border border-border bg-surface/40 p-4">
                     <h3 className="text-sm font-semibold text-ink">Muted accounts</h3>
                     {socialData.muted.length === 0 ? (
-                      <p className="mt-2 text-[13px] text-muted">No muted Bluesky accounts.</p>
+                      <p className="mt-2 text-[13px] text-muted">No muted accounts.</p>
                     ) : (
                       <ul className="mt-2.5 divide-y divide-border-subtle rounded-lg border border-border-subtle bg-canvas">
                         {socialData.muted.map((account) => (

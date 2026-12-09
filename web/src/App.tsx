@@ -1882,6 +1882,11 @@ function Reader({
           await Promise.all([store.refreshSidebar(), store.refresh()])
           return source
         }}
+        onConnectJSONFeed={async (input) => {
+          const source = await apiClient.connectJSONFeed(input)
+          await Promise.all([store.refreshSidebar(), store.refresh()])
+          return source
+        }}
         onUpdateSocialSource={async (id, patch) => {
           const source = await apiClient.updateSocialSource(id, patch)
           await Promise.all([store.refreshSidebar(), store.refresh()])

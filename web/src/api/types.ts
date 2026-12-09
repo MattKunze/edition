@@ -482,6 +482,16 @@ export interface ConnectBlueskyInput {
   include_replies?: boolean
 }
 
+export interface ConnectJSONFeedInput {
+  feed_url: string
+  label?: string
+  treat_as_followed?: boolean
+  voice_scope?: SocialVoiceScope
+  include_reposts?: boolean
+  include_replies?: boolean
+  show_inline_desktop?: boolean
+}
+
 export interface UpdateSocialSourceInput {
   enabled?: boolean
   config?: Partial<SocialSourceConfig>

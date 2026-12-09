@@ -5,6 +5,7 @@ import type {
   BulkReadResult,
   Category,
   ConnectBlueskyInput,
+  ConnectJSONFeedInput,
   CreateTokenResult,
   DeviceAuthDecision,
   DeviceAuthLookup,
@@ -558,6 +559,8 @@ export const apiClient = {
   },
   connectBluesky: async (input: ConnectBlueskyInput): Promise<SocialSource> =>
     (await jsonRequest<{ source: SocialSource }>('/api/social/sources/bluesky', 'POST', input)).source,
+  connectJSONFeed: async (input: ConnectJSONFeedInput): Promise<SocialSource> =>
+    (await jsonRequest<{ source: SocialSource }>('/api/social/sources/jsonfeed', 'POST', input)).source,
   updateSocialSource: async (id: number, patch: UpdateSocialSourceInput): Promise<SocialSource> =>
     (await jsonRequest<{ source: SocialSource }>(`/api/social/sources/${id}`, 'PATCH', patch)).source,
   disconnectSocialSource: (id: number): Promise<{ status: string }> =>

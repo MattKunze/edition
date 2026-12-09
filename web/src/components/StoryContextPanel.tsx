@@ -20,7 +20,7 @@ export interface StoryContextPanelProps {
 const PROVENANCE: Record<SocialVoice['match_kind'], string> = {
   link: 'linked it', quote_link: 'quoted it', semantic: 'discussing it',
 }
-const PLATFORMS: Record<string, string> = { bluesky: 'Bluesky', mastodon: 'Mastodon', threads: 'Threads', x: 'X' }
+const PLATFORMS: Record<string, string> = { bluesky: 'Bluesky', mastodon: 'Mastodon', threads: 'Threads', x: 'X', linkedin: 'LinkedIn', jsonfeed: 'JSON Feed' }
 const KICKER_CLASS = 'px-3.5 pt-2.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-subtle'
 
 function initialsFor(name: string): string {

@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type {
   ConnectBlueskyInput,
+  ConnectJSONFeedInput,
   SocialAccount,
   SocialSource,
   SocialSourcesResponse,
@@ -29,6 +30,27 @@ const CONNECTED_SOURCE: SocialSource = {
   enabled: true,
   created_at: '2026-12-06T12:00:00Z',
   updated_at: '2026-12-07T01:00:00Z',
+}
+
+const CONNECTED_JSONFEED_SOURCE: SocialSource = {
+  id: 12,
+  platform: 'jsonfeed',
+  account_id: 'sha256:abc123',
+  handle: 'X Following',
+  service_url: 'https://feedback.example/feeds/***/x/following.json',
+  auth_mode: 'feed_url',
+  config: {
+    voice_scope: 'follows_and_network',
+    include_reposts: true,
+    include_replies: false,
+    show_inline_desktop: true,
+  },
+  follows_count: 0,
+  last_synced_at: new Date().toISOString(),
+  error_count: 0,
+  enabled: true,
+  created_at: '2026-12-09T05:00:00Z',
+  updated_at: '2026-12-09T05:00:00Z',
 }
 
 const MUTED_ACCOUNT: SocialAccount = {
@@ -70,6 +92,9 @@ function makeModalProps(
     })),
     onConnectBluesky: vi.fn<(input: ConnectBlueskyInput) => Promise<SocialSource>>(
       async () => ({ ...CONNECTED_SOURCE }),
+    ),
+    onConnectJSONFeed: vi.fn<(input: ConnectJSONFeedInput) => Promise<SocialSource>>(
+      async () => ({ ...CONNECTED_JSONFEED_SOURCE }),
     ),
     onUpdateSocialSource: vi.fn<
       (id: number, patch: UpdateSocialSourceInput) => Promise<SocialSource>
@@ -169,12 +194,13 @@ describe('FeedManagerModal Social pane', () => {
       />,
     )
 
-    const handleInput = await screen.findByLabelText('Bluesky handle')
-    const passwordInput = screen.getByLabelText('App Password')
-    const scopeSelect = screen.getByLabelText('Social scope')
-    const repostsCheckbox = screen.getByLabelText('Include reposts')
-    const repliesCheckbox = screen.getByLabelText('Include replies')
-    const submitButton = screen.getByRole('button', { name: 'Connect Bluesky' })
+    const blueskyCard = await screen.findByRole('region', { name: 'Connect Bluesky' })
+    const handleInput = within(blueskyCard).getByLabelText('Bluesky handle')
+    const passwordInput = within(blueskyCard).getByLabelText('App Password')
+    const scopeSelect = within(blueskyCard).getByLabelText('Social scope')
+    const repostsCheckbox = within(blueskyCard).getByLabelText('Include reposts')
+    const repliesCheckbox = within(blueskyCard).getByLabelText('Include replies')
+    const submitButton = within(blueskyCard).getByRole('button', { name: 'Connect Bluesky' })
     expect(within(scopeSelect).getByRole('option', { name: 'People I follow + wider Bluesky' })).toHaveValue(
       'follows_and_network',
     )
@@ -182,7 +208,7 @@ describe('FeedManagerModal Social pane', () => {
 
     expect(handleInput).toHaveAttribute('placeholder', 'e.g. jesse.bsky.social')
     expect(passwordInput).toHaveAttribute('type', 'password')
-    const appPasswordLink = screen.getByRole('link', { name: /app password/i })
+    const appPasswordLink = within(blueskyCard).getByRole('link', { name: /app password/i })
     expect(appPasswordLink).toHaveAttribute(
       'href',
       'https://bsky.app/settings/app-passwords',
@@ -379,5 +405,156 @@ describe('FeedManagerModal Social pane', () => {
     await user.click(screen.getByRole('button', { name: 'Reopen modal' }))
     expect(await screen.findByLabelText('Bluesky handle')).toHaveValue('')
     expect(screen.getByLabelText('App Password')).toHaveValue('')
+  })
+
+  it('connects JSON Feed with options, handles errors, clears form, and shows status', async () => {
+    const user = userEvent.setup()
+    let resolveConnect: (source: SocialSource) => void = () => {}
+    const onConnectJSONFeed = vi
+      .fn<(input: ConnectJSONFeedInput) => Promise<SocialSource>>()
+      .mockRejectedValueOnce(new Error('Invalid JSON Feed URL'))
+      .mockImplementationOnce(
+        () =>
+          new Promise<SocialSource>((resolve) => {
+            resolveConnect = resolve
+          }),
+      )
+
+    render(
+      <FeedManagerModal
+        {...makeModalProps({
+          initialTab: 'social',
+          onConnectJSONFeed,
+        })}
+      />,
+    )
+
+    const section = await screen.findByRole('region', { name: 'Connect JSON Feed' })
+    expect(within(section).getByRole('heading', { name: 'Connect JSON Feed / Feedback' })).toBeInTheDocument()
+    expect(
+      within(section).getByText('Pull social commentary and shared links from a JSON Feed 1.1 URL (such as Feedback for X, Threads, and LinkedIn).'),
+    ).toBeInTheDocument()
+
+    const urlInput = within(section).getByLabelText('JSON Feed URL')
+    const labelInput = within(section).getByLabelText('Feed label')
+    const followedCheckbox = within(section).getByLabelText('Treat authors as people I follow')
+    const repostsCheckbox = within(section).getByLabelText('Include reposts')
+    const repliesCheckbox = within(section).getByLabelText('Include replies')
+    const submitButton = within(section).getByRole('button', { name: 'Connect JSON Feed' })
+
+    expect(urlInput).toHaveAttribute('type', 'url')
+    expect(urlInput).toHaveAttribute('placeholder', 'https://.../feeds/.../x/following.json')
+    expect(labelInput).toHaveAttribute('type', 'text')
+    expect(labelInput).toHaveAttribute('placeholder', 'e.g. X Following')
+    expect(followedCheckbox).toBeChecked()
+    expect(repostsCheckbox).toBeChecked()
+    expect(repliesCheckbox).not.toBeChecked()
+    expect(submitButton).toBeDisabled()
+    expect(submitButton).toHaveClass('min-h-[44px]', 'sm:min-h-[36px]')
+
+    await user.type(urlInput, 'https://feedback.example/feeds/secret99/x/search.json')
+    await user.type(labelInput, 'X Search')
+    await user.click(followedCheckbox)
+    await user.click(repostsCheckbox)
+    await user.click(repliesCheckbox)
+    expect(submitButton).toBeEnabled()
+    await user.click(submitButton)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Invalid JSON Feed URL')
+    expect(urlInput).toHaveValue('https://feedback.example/feeds/secret99/x/search.json')
+    expect(labelInput).toHaveValue('X Search')
+    expect(followedCheckbox).not.toBeChecked()
+
+    await user.click(submitButton)
+    expect(submitButton).toBeDisabled()
+    expect(submitButton).toHaveTextContent('Connecting...')
+    expect(onConnectJSONFeed).toHaveBeenLastCalledWith({
+      feed_url: 'https://feedback.example/feeds/secret99/x/search.json',
+      label: 'X Search',
+      treat_as_followed: false,
+      include_reposts: false,
+      include_replies: true,
+    })
+
+    await act(async () => {
+      resolveConnect({
+        ...CONNECTED_JSONFEED_SOURCE,
+        handle: 'X Search',
+        service_url: 'https://feedback.example/feeds/***/x/search.json',
+      })
+    })
+
+    expect(await screen.findByRole('status')).toHaveTextContent('JSON Feed connected. Syncing posts...')
+    expect(urlInput).toHaveValue('')
+    expect(labelInput).toHaveValue('')
+    expect(followedCheckbox).toBeChecked()
+    const card = await screen.findByTestId('social-source-12')
+    expect(within(card).getByText('X Search')).toBeInTheDocument()
+    expect(within(card).queryByText('@X Search')).not.toBeInTheDocument()
+    expect(within(card).getByText('JSON Feed')).toBeInTheDocument()
+    const serviceLine = within(card).getByText('https://feedback.example/feeds/***/x/search.json')
+    expect(serviceLine).toHaveClass('truncate', 'text-[12px]', 'text-subtle')
+    expect(within(card).getByText(/Connected · synced/)).toBeInTheDocument()
+    expect(within(card).queryByText(/0 follows/)).not.toBeInTheDocument()
+  })
+
+  it('renders non-bluesky jsonfeed cards with author counts, errors, and repost/reply updates', async () => {
+    const user = userEvent.setup()
+    const props = makeModalProps({
+      initialTab: 'social',
+      onLoadSocialSources: vi.fn(async () => ({
+        sources: [
+          { ...CONNECTED_JSONFEED_SOURCE, id: 20, follows_count: 27 },
+          { ...CONNECTED_JSONFEED_SOURCE, id: 21, handle: 'Threads Search', follows_count: 0, error_count: 1, last_error: 'HTTP 401' },
+        ],
+        muted_accounts: [],
+      })),
+    })
+
+    render(<FeedManagerModal {...props} />)
+
+    const healthyCard = await screen.findByTestId('social-source-20')
+    expect(within(healthyCard).getByText('X Following')).toBeInTheDocument()
+    expect(within(healthyCard).getByText('JSON Feed')).toBeInTheDocument()
+    expect(within(healthyCard).getByText(/Connected · 27 authors · synced/)).toBeInTheDocument()
+    expect(within(healthyCard).queryByLabelText('Social scope')).not.toBeInTheDocument()
+
+    await user.click(within(healthyCard).getByLabelText('Include replies'))
+    expect(props.onUpdateSocialSource).toHaveBeenCalledWith(20, {
+      config: { ...CONNECTED_JSONFEED_SOURCE.config, include_replies: true },
+    })
+
+    const errCard = screen.getByTestId('social-source-21')
+    expect(within(errCard).getByText('Error')).toBeInTheDocument()
+    expect(within(errCard).getByRole('alert')).toHaveTextContent('HTTP 401')
+  })
+
+  it('clears partially entered JSON Feed URL and label when closed without submitting', async () => {
+    const user = userEvent.setup()
+    const baseProps = makeModalProps({ initialTab: 'social' })
+    function ModalHarness() {
+      const [open, setOpen] = useState(true)
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>Reopen modal</button>
+          <FeedManagerModal {...baseProps} open={open} onClose={() => setOpen(false)} />
+        </>
+      )
+    }
+
+    render(<ModalHarness />)
+
+    const section = await screen.findByRole('region', { name: 'Connect JSON Feed' })
+    await user.type(within(section).getByLabelText('JSON Feed URL'), 'https://feedback.example/feeds/secret-tok/all.json')
+    await user.type(within(section).getByLabelText('Feed label'), 'All Social')
+    await user.click(within(section).getByLabelText('Treat authors as people I follow'))
+
+    await user.click(screen.getByRole('button', { name: 'Close feed manager' }))
+    await user.click(screen.getByRole('button', { name: 'Reopen modal' }))
+
+    const reopened = await screen.findByRole('region', { name: 'Connect JSON Feed' })
+    expect(within(reopened).getByLabelText('JSON Feed URL')).toHaveValue('')
+    expect(within(reopened).getByLabelText('Feed label')).toHaveValue('')
+    expect(within(reopened).getByLabelText('Treat authors as people I follow')).toBeChecked()
   })
 })

@@ -655,6 +655,36 @@ describe('StoryContextPanel', () => {
     expect(screen.queryByText("Muted Alice. Their posts won't appear on stories.")).not.toBeInTheDocument()
     expect(screen.getByText('Alice take')).toBeInTheDocument()
   })
+
+  it('renders LinkedIn and JSON Feed platform labels with exact casing', () => {
+    const voices: StoryVoicesSummary = {
+      total_voices: 2,
+      followed_count: 2,
+      inline_voices: [
+        makeVoice({
+          post_id: 11,
+          account_id: 111,
+          platform: 'linkedin',
+          handle: 'pat-lee',
+          display_name: 'Pat Lee',
+          text: 'LinkedIn take on the release.',
+        }),
+        makeVoice({
+          post_id: 12,
+          account_id: 112,
+          platform: 'jsonfeed',
+          handle: 'sam@feed.example',
+          display_name: 'Sam',
+          text: 'Generic JSON Feed commentary.',
+        }),
+      ],
+    }
+
+    renderPanel({ voices })
+    const tray = screen.getByTestId('story-context-tray')
+    expect(within(tray).getByText('· LinkedIn')).toBeInTheDocument()
+    expect(within(tray).getByText('· JSON Feed')).toBeInTheDocument()
+  })
 })
 
 describe('SubArticleRow timeline alignment', () => {

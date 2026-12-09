@@ -2,6 +2,12 @@
 
 All notable user-facing changes to Edition are documented here. **Settings -> Releases** renders these release notes directly from this file, including offline.
 
+## 2026-12-09: JSON Feed Social Sources and Atom Poller Upgrades
+
+### Added
+- **JSON Feed and Feedback social sources:** Connect JSON Feed 1.1 social feeds (such as Feedback for X, Threads, and LinkedIn) under **Manage Feeds -> Social** with AES-GCM encrypted feed URL storage, redacted URL display, conditional `ETag`/`Last-Modified` polling, author follow toggles, repost/reply filters, and `LinkedIn` and `JSON Feed` labels in **Articles & social**.
+- **Atom related link extraction and in-place entry updates:** Atom feeds now extract `<link rel="related">` URLs ahead of inline links and update existing articles in place when `<updated>` advances while preserving read and saved state.
+
 ## 2026-12-07: v2026.12.07 - Articles & Social, Shared Links, and Social Clustering
 
 ### Added
