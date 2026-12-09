@@ -42,39 +42,40 @@ type Feed struct {
 
 // Article is a single post from a feed, plus user state and derived fields.
 type Article struct {
-	ID               int64           `json:"id"`
-	FeedID           int64           `json:"feed_id"`
-	FeedTitle        string          `json:"feed_title,omitempty"`
-	FeedKind         string          `json:"feed_kind,omitempty"`
-	GUID             string          `json:"guid"`
-	URL              string          `json:"url"`
-	CanonicalURL     string          `json:"canonical_url,omitempty"`
-	LinkedURLs       []string        `json:"linked_urls,omitempty"`
-	Title            string          `json:"title"`
-	Author           string          `json:"author,omitempty"`
-	ContentHTML      string          `json:"content_html,omitempty"`
-	ContentText      string          `json:"content_text,omitempty"`
-	ExtractedHTML    string          `json:"extracted_html,omitempty"`
-	ExtractedText    string          `json:"extracted_text,omitempty"`
-	ExtractionStatus string          `json:"extraction_status"`
-	SourceMeta       json.RawMessage `json:"source_meta,omitempty"`
-	PublishedAt      time.Time       `json:"published_at"`
-	FetchedAt        time.Time       `json:"fetched_at"`
-	IsRead           bool            `json:"is_read"`
-	ReadAt           *time.Time      `json:"read_at,omitempty"`
-	IsSaved          bool            `json:"is_saved"`
-	SavedAt          *time.Time      `json:"saved_at,omitempty"`
-	Note             string          `json:"note,omitempty"`
-	ExtractionError  string          `json:"extraction_error,omitempty"`
-	StateUpdatedAt   time.Time       `json:"state_updated_at"`
-	FreshRSSID       *int64          `json:"freshrss_id,omitempty"`
-	Snippet          string          `json:"snippet,omitempty"`
-	PreviewHTML      string          `json:"preview_html,omitempty"`
-	ImageURL         string          `json:"image_url,omitempty"`
-	Topics           []TopicBadge    `json:"topics,omitempty"`
-	AffinityScore    float32         `json:"affinity_score"`
-	IsDimmed         bool            `json:"is_dimmed"`
-	FeedbackValue    int16           `json:"feedback_value"`
+	ID                  int64           `json:"id"`
+	FeedID              int64           `json:"feed_id"`
+	FeedTitle           string          `json:"feed_title,omitempty"`
+	FeedKind            string          `json:"feed_kind,omitempty"`
+	GUID                string          `json:"guid"`
+	URL                 string          `json:"url"`
+	CanonicalURL        string          `json:"canonical_url,omitempty"`
+	LinkedURLs          []string        `json:"linked_urls,omitempty"`
+	Title               string          `json:"title"`
+	Author              string          `json:"author,omitempty"`
+	ContentHTML         string          `json:"content_html,omitempty"`
+	ContentText         string          `json:"content_text,omitempty"`
+	ExtractedHTML       string          `json:"extracted_html,omitempty"`
+	ExtractedText       string          `json:"extracted_text,omitempty"`
+	ExtractionStatus    string          `json:"extraction_status"`
+	SourceMeta          json.RawMessage `json:"source_meta,omitempty"`
+	PublishedAt         time.Time       `json:"published_at"`
+	FetchedAt           time.Time       `json:"fetched_at"`
+	IsRead              bool            `json:"is_read"`
+	ReadAt              *time.Time      `json:"read_at,omitempty"`
+	IsSaved             bool            `json:"is_saved"`
+	SavedAt             *time.Time      `json:"saved_at,omitempty"`
+	Note                string          `json:"note,omitempty"`
+	ExtractionError     string          `json:"extraction_error,omitempty"`
+	StateUpdatedAt      time.Time       `json:"state_updated_at"`
+	FreshRSSID          *int64          `json:"freshrss_id,omitempty"`
+	Snippet             string          `json:"snippet,omitempty"`
+	PreviewHTML         string          `json:"preview_html,omitempty"`
+	ImageURL            string          `json:"image_url,omitempty"`
+	Topics              []TopicBadge    `json:"topics,omitempty"`
+	AffinityScore       float32         `json:"affinity_score"`
+	IsDimmed            bool            `json:"is_dimmed"`
+	FeedbackValue       int16           `json:"feedback_value"`
+	SocialLinkPlatforms []string        `json:"social_link_platforms,omitempty"`
 }
 
 // SavedMeta holds optional read-it-later metadata inside articles.source_meta.
@@ -444,12 +445,24 @@ type Job struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// FeedbackDiscoveredSource is redacted metadata for one source exposed by a Feedback instance.
+type FeedbackDiscoveredSource struct {
+	Platform        string `json:"platform"`
+	Kind            string `json:"kind"`
+	Title           string `json:"title"`
+	Slug            string `json:"slug"`
+	StoredItemCount int    `json:"stored_item_count"`
+	LastError       string `json:"last_error,omitempty"`
+}
+
 // SocialSourceConfig holds per-source display and polling preferences.
 type SocialSourceConfig struct {
-	VoiceScope        string `json:"voice_scope"`
-	IncludeReposts    bool   `json:"include_reposts"`
-	IncludeReplies    bool   `json:"include_replies"`
-	ShowInlineDesktop bool   `json:"show_inline_desktop"`
+	VoiceScope        string                     `json:"voice_scope"`
+	IncludeReposts    bool                       `json:"include_reposts"`
+	IncludeReplies    bool                       `json:"include_replies"`
+	ShowInlineDesktop bool                       `json:"show_inline_desktop"`
+	DisabledSources   []string                   `json:"disabled_sources,omitempty"`
+	DiscoveredSources []FeedbackDiscoveredSource `json:"discovered_sources,omitempty"`
 }
 
 // SocialSource is a connected social account or external collector source.

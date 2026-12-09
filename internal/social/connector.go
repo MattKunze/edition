@@ -22,6 +22,7 @@ type NormalizedAccount struct {
 }
 type NormalizedPost struct {
 	Platform, RemoteID, PostURL                     string
+	SourceKind                                      string
 	Author                                          NormalizedAccount
 	Text, QuotedText, QuotedURL, QuotedAuthorHandle string
 	ReplyRootRemoteID                               string

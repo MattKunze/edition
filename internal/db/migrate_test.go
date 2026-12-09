@@ -222,6 +222,7 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 		"001_init.sql", "002_custom_topics.sql", "003_editions_and_coverage.sql",
 		"004_prompt_settings.sql", "005_read_it_later.sql", "006_feed_unsubscribe.sql",
 		"007_auth_passkeys_device_codes.sql", "008_social_voices_and_links.sql",
+		"009_feedback_social_integration.sql",
 	}
 	if len(versions) != len(wantVersions) {
 		t.Fatalf("applied migrations = %v, want %v", versions, wantVersions)
@@ -882,12 +883,13 @@ func TestSchemaColumnInventory(t *testing.T) {
 			"id", "platform", "remote_id", "handle", "display_name", "avatar_url",
 			"profile_url", "is_followed", "muted", "affinity_bias", "updated_at",
 		},
-		"social_follows": {"source_id", "account_id", "synced_at"},
+		"social_follows": {"source_id", "source_key", "account_id", "synced_at"},
 		"social_posts": {
 			"id", "platform", "remote_id", "author_id", "post_url", "text",
 			"quoted_text", "quoted_url", "quoted_author_handle", "reply_root_remote_id",
 			"is_reply", "reposted_by_json", "like_count", "repost_count",
-			"reply_count", "quote_count", "ingest_origin", "posted_at", "fetched_at",
+			"reply_count", "quote_count", "ingest_origin", "source_kind",
+			"posted_at", "fetched_at",
 		},
 		"social_post_attachments": {
 			"id", "social_post_id", "article_id", "cluster_id", "canonical_url",
@@ -1610,5 +1612,149 @@ func TestDualPoolWALConcurrency(t *testing.T) {
 	}
 	if got := queryInt64(t, ctx, d, `SELECT count(*) FROM articles WHERE is_read = 0`); got != want {
 		t.Errorf("unread count = %d, want %d", got, want)
+	}
+}
+
+func TestMigrate009FeedbackIntegration(t *testing.T) {
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	dbPath := filepath.Join(t.TempDir(), "pre009.db")
+	d, err := db.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	defer d.Close()
+
+	if _, err := d.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS schema_migrations (
+			version TEXT PRIMARY KEY,
+			applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f000000Z', 'now'))
+		)`); err != nil {
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+
+	pre009 := []string{
+		"001_init.sql",
+		"002_custom_topics.sql",
+		"003_editions_and_coverage.sql",
+		"004_prompt_settings.sql",
+		"005_read_it_later.sql",
+		"006_feed_unsubscribe.sql",
+		"007_auth_passkeys_device_codes.sql",
+		"008_social_voices_and_links.sql",
+	}
+	for _, name := range pre009 {
+		body, err := os.ReadFile(filepath.Join("migrations", name))
+		if err != nil {
+			t.Fatalf("read migration %s: %v", name, err)
+		}
+		tx, err := d.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin %s: %v", name, err)
+		}
+		if _, err := tx.Exec(ctx, string(body)); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("apply %s: %v", name, err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES (?)`, name); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("record %s: %v", name, err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit %s: %v", name, err)
+		}
+	}
+
+	// Seed sample 008 social_sources, social_accounts, social_follows, and social_posts rows.
+	var bskySourceID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_sources (platform, account_id, handle)
+		VALUES ('bluesky', 'did:plc:me', 'me.bsky.social') RETURNING id`).Scan(&bskySourceID); err != nil {
+		t.Fatalf("insert bluesky source: %v", err)
+	}
+	var acctID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_accounts (platform, remote_id, handle, is_followed)
+		VALUES ('bluesky', 'did:plc:alice', 'alice.bsky.social', 1) RETURNING id`).Scan(&acctID); err != nil {
+		t.Fatalf("insert social account: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_follows (source_id, account_id, synced_at) VALUES (?, ?, ?)`,
+		bskySourceID, acctID, db.Now()); err != nil {
+		t.Fatalf("insert pre-009 social_follows: %v", err)
+	}
+	var postID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_posts (platform, remote_id, author_id, post_url, posted_at)
+		VALUES ('bluesky', 'at://did:plc:alice/app.bsky.feed.post/pre009', ?, 'https://bsky.app/profile/alice.bsky.social/post/pre009', ?)
+		RETURNING id`, acctID, db.Now()).Scan(&postID); err != nil {
+		t.Fatalf("insert pre-009 social_posts: %v", err)
+	}
+
+	// Run db.Migrate to apply 009.
+	if err := db.Migrate(ctx, d); err != nil {
+		t.Fatalf("db.Migrate (009): %v", err)
+	}
+
+	// Existing social_posts row survives with source_kind = ''.
+	if got := queryString(t, ctx, d, `SELECT source_kind FROM social_posts WHERE id = ?`, postID); got != "" {
+		t.Errorf("existing social_posts.source_kind = %q, want empty string", got)
+	}
+
+	// Existing social_follows row survives with source_key = ''.
+	var followCount int64
+	if err := d.QueryRow(ctx, `
+		SELECT count(*) FROM social_follows WHERE source_id = ? AND account_id = ? AND source_key = ''`,
+		bskySourceID, acctID).Scan(&followCount); err != nil {
+		t.Fatalf("query migrated social_follows: %v", err)
+	}
+	if followCount != 1 {
+		t.Errorf("migrated social_follows with source_key='' count = %d, want 1", followCount)
+	}
+
+	// Two rows with distinct source_keys for the same (source_id, account_id) succeed.
+	var fbSourceID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_sources (platform, account_id, handle)
+		VALUES ('feedback', 'https://feedback.example', 'Feedback') RETURNING id`).Scan(&fbSourceID); err != nil {
+		t.Fatalf("insert feedback source: %v", err)
+	}
+	var sharedAcctID int64
+	if err := d.WriteQueryRow(ctx, `
+		INSERT INTO social_accounts (platform, remote_id, handle, is_followed)
+		VALUES ('x', 'bob', 'bob', 1) RETURNING id`).Scan(&sharedAcctID); err != nil {
+		t.Fatalf("insert shared social account: %v", err)
+	}
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_follows (source_id, source_key, account_id, synced_at)
+		VALUES (?, 'x/following', ?, ?), (?, 'threads/following', ?, ?)`,
+		fbSourceID, sharedAcctID, db.Now(), fbSourceID, sharedAcctID, db.Now()); err != nil {
+		t.Fatalf("insert multi-source_key social_follows: %v", err)
+	}
+	if got := queryInt64(t, ctx, d, `
+		SELECT count(*) FROM social_follows WHERE source_id = ? AND account_id = ?`, fbSourceID, sharedAcctID); got != 2 {
+		t.Errorf("social_follows distinct source_key count = %d, want 2", got)
+	}
+
+	// Duplicate (source_id, source_key, account_id) is rejected.
+	_, err = d.Exec(ctx, `
+		INSERT INTO social_follows (source_id, source_key, account_id, synced_at)
+		VALUES (?, 'x/following', ?, ?)`, fbSourceID, sharedAcctID, db.Now())
+	if err == nil || !db.IsUniqueViolation(err) {
+		t.Errorf("duplicate (source_id, source_key, account_id) error = %v, want unique violation", err)
+	}
+
+	// Cascade delete from social_sources still cleans up recreated social_follows.
+	if _, err := d.Exec(ctx, `DELETE FROM social_sources WHERE id = ?`, fbSourceID); err != nil {
+		t.Fatalf("delete feedback source: %v", err)
+	}
+	if got := queryInt64(t, ctx, d, `SELECT count(*) FROM social_follows WHERE source_id = ?`, fbSourceID); got != 0 {
+		t.Errorf("social_follows after source delete = %d, want 0", got)
+	}
+
+	// db.Migrate remains idempotent after 009.
+	if err := db.Migrate(ctx, d); err != nil {
+		t.Fatalf("re-run db.Migrate after 009: %v", err)
 	}
 }
