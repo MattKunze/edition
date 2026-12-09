@@ -423,11 +423,10 @@ func (s *StreamService) loadDeltaSyncArticleIDs(ctx context.Context, since time.
 					SELECT 1
 					FROM social_post_attachments spa
 					JOIN social_posts sp ON sp.id = spa.social_post_id
-					JOIN social_accounts sa ON sa.id = sp.author_id
 					WHERE spa.article_id = a.id
 					  AND spa.match_kind IN ('link', 'quote_link')
 					  AND sp.ingest_origin != 'backlink'
-					  AND (spa.created_at >= ? OR sa.updated_at >= ?)
+					  AND spa.created_at >= ?
 			   )
 			ORDER BY a.published_at DESC, a.id DESC
 			LIMIT ?
@@ -437,7 +436,7 @@ func (s *StreamService) loadDeltaSyncArticleIDs(ctx context.Context, since time.
 			UNION ALL
 			SELECT value AS id FROM json_each(?)
 		) combined`,
-		sinceText, sinceText, sinceText, sinceText, sinceText, sinceText, sinceText,
+		sinceText, sinceText, sinceText, sinceText, sinceText, sinceText,
 		limit, db.JSONInt64s(changedClusterMemberIDs))
 	if err != nil {
 		return nil, fmt.Errorf("sync delta article ids: %w", err)

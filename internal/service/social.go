@@ -445,15 +445,36 @@ func (s *SocialService) TriggerSync(ctx context.Context, id int64) error {
 }
 
 func (s *SocialService) SetAccountMuted(ctx context.Context, accountID int64, muted bool) (model.SocialAccount, error) {
-	res, err := s.db.Exec(ctx, `UPDATE social_accounts SET muted = ?, updated_at = ? WHERE id = ?`,
-		muted, db.FormatTime(s.now()), accountID)
-	if err != nil {
+	var acct model.SocialAccount
+	if err := s.withTx(ctx, func(tx *db.Tx) error {
+		nowStr := db.FormatTime(s.now())
+		res, err := tx.Exec(ctx, `UPDATE social_accounts SET muted = ?, updated_at = ? WHERE id = ?`,
+			muted, nowStr, accountID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE articles
+			SET state_updated_at = ?
+			WHERE id IN (
+				SELECT spa.article_id
+				FROM social_post_attachments spa
+				JOIN social_posts sp ON sp.id = spa.social_post_id
+				WHERE sp.author_id = ?
+				  AND spa.article_id IS NOT NULL
+				  AND spa.match_kind IN ('link', 'quote_link')
+			)`, nowStr, accountID); err != nil {
+			return err
+		}
+		acct, err = scanSocialAccount(tx.QueryRow(ctx, `SELECT id, platform, remote_id, handle, display_name, avatar_url, profile_url, is_followed, muted, affinity_bias, updated_at FROM social_accounts WHERE id = ?`, accountID))
+		return err
+	}); err != nil {
 		return model.SocialAccount{}, err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return model.SocialAccount{}, ErrNotFound
-	}
-	return scanSocialAccount(s.db.QueryRow(ctx, `SELECT id, platform, remote_id, handle, display_name, avatar_url, profile_url, is_followed, muted, affinity_bias, updated_at FROM social_accounts WHERE id = ?`, accountID))
+	return acct, nil
 }
 
 func safePublicHTTPURL(raw string) string {

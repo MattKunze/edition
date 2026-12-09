@@ -540,3 +540,90 @@ func TestSyncSnapshotPerPlatformSocialLinkFeeds(t *testing.T) {
 		t.Fatalf("delta sync after mute missed rssOlder (%d)", rssOlder)
 	}
 }
+
+func TestSyncSnapshotDeltaSkipsAccountRefreshAndIncludesMute(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	now := time.Now().UTC()
+	socialSvc := service.NewSocialService(d, nil, nil, false).WithClock(func() time.Time { return now })
+	streamSvc := service.NewStreamService(d).WithSocial(socialSvc)
+
+	rssFeed := queryID(t, ctx, d, `INSERT INTO feeds (url, title) VALUES ('https://techmeme.example/rss', 'Techmeme') RETURNING id`)
+	past := now.Add(-10 * time.Minute)
+
+	rssLinked := queryID(t, ctx, d, `
+		INSERT INTO articles (feed_id, guid, url, canonical_url, title, content_text, published_at, fetched_at, state_updated_at)
+		VALUES (?, 'rss-linked', 'https://story.example/linked', 'https://story.example/linked', 'Linked RSS', 'Body', ?, ?, ?) RETURNING id`,
+		rssFeed, db.FormatTime(past), db.FormatTime(past), db.FormatTime(past))
+	rssUnrelated := queryID(t, ctx, d, `
+		INSERT INTO articles (feed_id, guid, url, canonical_url, title, content_text, published_at, fetched_at, state_updated_at)
+		VALUES (?, 'rss-unrelated', 'https://story.example/unrelated', 'https://story.example/unrelated', 'Unrelated RSS', 'Body', ?, ?, ?) RETURNING id`,
+		rssFeed, db.FormatTime(past), db.FormatTime(past), db.FormatTime(past))
+
+	acctX := queryID(t, ctx, d, `
+		INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted, updated_at)
+		VALUES ('x', 'x-refresh', 'xuser', 1, 0, ?) RETURNING id`, db.FormatTime(past))
+	pX := queryID(t, ctx, d, `
+		INSERT INTO social_posts (platform, remote_id, author_id, post_url, ingest_origin, posted_at, fetched_at)
+		VALUES ('x', 'px-refresh', ?, 'https://x.com/xuser/status/99', 'timeline', ?, ?) RETURNING id`,
+		acctX, db.FormatTime(past), db.FormatTime(past))
+	if _, err := d.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, canonical_url, match_kind, created_at)
+		VALUES (?, ?, 'https://story.example/linked', 'link', ?)`,
+		pX, rssLinked, db.FormatTime(past)); err != nil {
+		t.Fatalf("seed social attachment: %v", err)
+	}
+
+	since := now.Add(-2 * time.Minute)
+
+	// Simulate periodic timeline/follows refresh bumping social_accounts.updated_at without muting or new attachments.
+	if _, err := d.Exec(ctx, `UPDATE social_accounts SET updated_at = ? WHERE id = ?`, db.FormatTime(now), acctX); err != nil {
+		t.Fatalf("bump social_accounts.updated_at: %v", err)
+	}
+	deltaRefresh, err := streamSvc.GetSync(ctx, &since, 100)
+	if err != nil {
+		t.Fatalf("GetSync delta after account refresh: %v", err)
+	}
+	if len(deltaRefresh.Articles) != 0 {
+		t.Fatalf("delta after account updated_at refresh returned %d articles, want 0: %+v", len(deltaRefresh.Articles), deltaRefresh.Articles)
+	}
+
+	// Muting acctX via SetAccountMuted emits rssLinked with SocialLinkPlatforms cleared, leaving rssUnrelated out.
+	if _, err := socialSvc.SetAccountMuted(ctx, acctX, true); err != nil {
+		t.Fatalf("SetAccountMuted(true): %v", err)
+	}
+	deltaMute, err := streamSvc.GetSync(ctx, &since, 100)
+	if err != nil {
+		t.Fatalf("GetSync delta after mute: %v", err)
+	}
+	if len(deltaMute.Articles) != 1 || deltaMute.Articles[0].ID != rssLinked {
+		t.Fatalf("delta after mute articles = %+v, want only rssLinked (%d)", deltaMute.Articles, rssLinked)
+	}
+	if len(deltaMute.Articles[0].SocialLinkPlatforms) != 0 {
+		t.Errorf("delta after mute SocialLinkPlatforms = %v, want empty", deltaMute.Articles[0].SocialLinkPlatforms)
+	}
+	for _, a := range deltaMute.Articles {
+		if a.ID == rssUnrelated {
+			t.Errorf("delta after mute unexpectedly included unrelated article %d", rssUnrelated)
+		}
+	}
+
+	// Unmuting acctX later emits rssLinked again with SocialLinkPlatforms=["x"].
+	sinceUnmute := now.Add(10 * time.Second)
+	socialSvc.WithClock(func() time.Time { return sinceUnmute.Add(time.Second) })
+	if _, err := socialSvc.SetAccountMuted(ctx, acctX, false); err != nil {
+		t.Fatalf("SetAccountMuted(false): %v", err)
+	}
+	deltaUnmute, err := streamSvc.GetSync(ctx, &sinceUnmute, 100)
+	if err != nil {
+		t.Fatalf("GetSync delta after unmute: %v", err)
+	}
+	if len(deltaUnmute.Articles) != 1 || deltaUnmute.Articles[0].ID != rssLinked {
+		t.Fatalf("delta after unmute articles = %+v, want only rssLinked (%d)", deltaUnmute.Articles, rssLinked)
+	}
+	if !slices.Equal(deltaUnmute.Articles[0].SocialLinkPlatforms, []string{"x"}) {
+		t.Errorf("delta after unmute SocialLinkPlatforms = %v, want [x]", deltaUnmute.Articles[0].SocialLinkPlatforms)
+	}
+}
