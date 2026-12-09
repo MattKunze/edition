@@ -4,13 +4,60 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type {
   ConnectBlueskyInput,
+  ConnectFeedbackInput,
   ConnectJSONFeedInput,
   SocialAccount,
   SocialSource,
   SocialSourcesResponse,
   UpdateSocialSourceInput,
 } from '../api/types'
-import { FeedManagerModal, type FeedManagerModalProps } from './FeedManagerModal'
+import { DEFAULT_UX_SETTINGS } from '../lib/uxSettings'
+import { SettingsModal, type SettingsModalProps } from './SettingsModal'
+
+const CONNECTED_FEEDBACK_SOURCE: SocialSource = {
+  id: 21,
+  platform: 'feedback',
+  account_id: 'https://feedback.example:8444',
+  handle: 'Feedback (feedback.example)',
+  service_url: 'https://feedback.example:8444',
+  auth_mode: 'token',
+  config: {
+    voice_scope: 'follows_and_network',
+    include_reposts: true,
+    include_replies: false,
+    show_inline_desktop: true,
+    disabled_sources: ['x/bookmarks'],
+    discovered_sources: [
+      {
+        platform: 'x',
+        kind: 'following',
+        title: 'X Following',
+        slug: 'following',
+        stored_item_count: 553,
+      },
+      {
+        platform: 'x',
+        kind: 'bookmarks',
+        title: 'X Bookmarks',
+        slug: 'bookmarks',
+        stored_item_count: 42,
+      },
+      {
+        platform: 'linkedin',
+        kind: 'mentions',
+        title: 'LinkedIn Comments',
+        slug: 'comments',
+        stored_item_count: 7,
+      },
+    ],
+  },
+  follows_count: 0,
+  last_synced_at: new Date().toISOString(),
+  error_count: 0,
+  enabled: true,
+  created_at: '2026-12-09T09:00:00Z',
+  updated_at: '2026-12-09T09:05:00Z',
+}
 
 const CONNECTED_SOURCE: SocialSource = {
   id: 7,
@@ -64,10 +111,14 @@ const MUTED_ACCOUNT: SocialAccount = {
 }
 
 function makeModalProps(
-  overrides: Partial<FeedManagerModalProps> = {},
-): FeedManagerModalProps {
+  overrides: Partial<SettingsModalProps> = {},
+): SettingsModalProps {
   return {
     open: true,
+    settings: { ...DEFAULT_UX_SETTINGS },
+    onChange: vi.fn(),
+    onReset: vi.fn(),
+    onClose: vi.fn(),
     feeds: [
       {
         id: 1,
@@ -80,7 +131,6 @@ function makeModalProps(
       },
     ],
     categories: [],
-    onClose: vi.fn(),
     onDiscover: vi.fn(async () => []),
     onCreateFeed: vi.fn(async () => {}),
     onUpdateFeed: vi.fn(async () => {}),
@@ -90,6 +140,9 @@ function makeModalProps(
       sources: [],
       muted_accounts: [],
     })),
+    onConnectFeedback: vi.fn<(input: ConnectFeedbackInput) => Promise<SocialSource>>(
+      async () => ({ ...CONNECTED_FEEDBACK_SOURCE }),
+    ),
     onConnectBluesky: vi.fn<(input: ConnectBlueskyInput) => Promise<SocialSource>>(
       async () => ({ ...CONNECTED_SOURCE }),
     ),
@@ -98,10 +151,19 @@ function makeModalProps(
     ),
     onUpdateSocialSource: vi.fn<
       (id: number, patch: UpdateSocialSourceInput) => Promise<SocialSource>
-    >(async (_id, patch) => ({
-      ...CONNECTED_SOURCE,
-      config: { ...CONNECTED_SOURCE.config, ...patch.config },
-    })),
+    >(async (id, patch) => {
+      const base = id === 21 ? CONNECTED_FEEDBACK_SOURCE : CONNECTED_SOURCE
+      return {
+        ...base,
+        config: {
+          ...base.config,
+          ...(patch.voice_scope !== undefined ? { voice_scope: patch.voice_scope } : {}),
+          ...(patch.include_reposts !== undefined ? { include_reposts: patch.include_reposts } : {}),
+          ...(patch.include_replies !== undefined ? { include_replies: patch.include_replies } : {}),
+          ...(patch.disabled_sources !== undefined ? { disabled_sources: patch.disabled_sources } : {}),
+        },
+      }
+    }),
     onDisconnectSocialSource: vi.fn<(id: number) => Promise<void>>(async () => {}),
     onSyncSocialSource: vi.fn<(id: number) => Promise<void>>(async () => {}),
     onSetSocialAccountMuted: vi.fn<
@@ -111,25 +173,26 @@ function makeModalProps(
   }
 }
 
-describe('FeedManagerModal Social pane', () => {
-  it('hides segmented tabs when onLoadSocialSources is omitted and shows them when provided', async () => {
+describe('SettingsModal Social pane', () => {
+  it('hides the Social tab when onLoadSocialSources is omitted and shows it when provided', async () => {
     const user = userEvent.setup()
     const withoutSocial = makeModalProps({ onLoadSocialSources: undefined })
-    const { rerender } = render(<FeedManagerModal {...withoutSocial} />)
+    const { rerender } = render(<SettingsModal {...withoutSocial} />)
 
     expect(screen.queryByRole('tab', { name: 'Social' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Add feed' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Export OPML' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Feeds' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Reading' })).toHaveAttribute('aria-selected', 'true')
 
     const withSocial = makeModalProps()
-    rerender(<FeedManagerModal {...withSocial} />)
+    rerender(<SettingsModal {...withSocial} />)
 
-    const rssTab = screen.getByRole('tab', { name: 'RSS Feeds' })
+    const feedsTab = screen.getByRole('tab', { name: 'Feeds' })
     const socialTab = screen.getByRole('tab', { name: 'Social' })
-    expect(rssTab).toHaveAttribute('aria-selected', 'true')
+    const readingTab = screen.getByRole('tab', { name: 'Reading' })
+    expect(readingTab).toHaveAttribute('aria-selected', 'true')
     expect(socialTab).toHaveAttribute('aria-selected', 'false')
-    expect(rssTab).toHaveClass('min-h-[44px]', 'sm:min-h-[32px]')
-    expect(socialTab).toHaveClass('min-h-[44px]', 'sm:min-h-[32px]')
+    expect(feedsTab).toHaveClass('min-h-[44px]')
+    expect(socialTab).toHaveClass('min-h-[44px]')
 
     await user.click(socialTab)
     expect(socialTab).toHaveAttribute('aria-selected', 'true')
@@ -137,8 +200,8 @@ describe('FeedManagerModal Social pane', () => {
     expect(screen.queryByRole('button', { name: 'Add feed' })).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Export OPML' })).not.toBeInTheDocument()
 
-    await user.click(rssTab)
-    expect(rssTab).toHaveAttribute('aria-selected', 'true')
+    await user.click(feedsTab)
+    expect(feedsTab).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('button', { name: 'Add feed' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Export OPML' })).toBeInTheDocument()
   })
@@ -151,7 +214,7 @@ describe('FeedManagerModal Social pane', () => {
       .mockResolvedValueOnce({ sources: [CONNECTED_SOURCE], muted_accounts: [] })
 
     render(
-      <FeedManagerModal
+      <SettingsModal
         {...makeModalProps({
           initialTab: 'social',
           onLoadSocialSources,
@@ -172,6 +235,71 @@ describe('FeedManagerModal Social pane', () => {
     expect(onLoadSocialSources).toHaveBeenCalledTimes(2)
   })
 
+  it('supports one-step Connect Feedback via tokenized URL or separate token flow, discovered_sources toggles, and omits dead Show inline checkbox', async () => {
+    const user = userEvent.setup()
+    const onConnectFeedback = vi
+      .fn<(input: ConnectFeedbackInput) => Promise<SocialSource>>()
+      .mockResolvedValueOnce({ ...CONNECTED_FEEDBACK_SOURCE })
+      .mockResolvedValueOnce({ ...CONNECTED_FEEDBACK_SOURCE })
+
+    const props = makeModalProps({
+      initialTab: 'social',
+      onConnectFeedback,
+    })
+    render(<SettingsModal {...props} />)
+
+    const section = await screen.findByRole('region', { name: 'Connect Feedback' })
+    const urlInput = within(section).getByLabelText('Feedback URL')
+    const submitButton = within(section).getByRole('button', { name: 'Connect Feedback' })
+
+    // Tokenized URL flow: keeps separate Feed token input hidden.
+    expect(within(section).queryByLabelText('Feed token')).not.toBeInTheDocument()
+    await user.type(urlInput, 'https://feedback.example:8444/feeds/tok123/all.opml')
+    expect(within(section).queryByLabelText('Feed token')).not.toBeInTheDocument()
+    await user.click(submitButton)
+
+    expect(onConnectFeedback).toHaveBeenNthCalledWith(1, {
+      url: 'https://feedback.example:8444/feeds/tok123/all.opml',
+      include_reposts: true,
+      include_replies: false,
+    })
+
+    const card = await screen.findByTestId('social-source-21')
+    expect(within(card).getByText('Feedback (feedback.example)')).toBeInTheDocument()
+    expect(within(card).queryByLabelText(/Show inline on desktop/i)).not.toBeInTheDocument()
+
+    // Per-platform discovered_sources toggles update disabled_sources.
+    const xBookmarks = within(card).getByRole('checkbox', { name: /X Bookmarks/i })
+    const xFollowing = within(card).getByRole('checkbox', { name: /X Following/i })
+    expect(xBookmarks).not.toBeChecked()
+    expect(xFollowing).toBeChecked()
+
+    await user.click(xBookmarks)
+    expect(props.onUpdateSocialSource).toHaveBeenCalledWith(21, {
+      disabled_sources: [],
+    })
+
+    await user.click(xFollowing)
+    expect(props.onUpdateSocialSource).toHaveBeenLastCalledWith(21, {
+      disabled_sources: ['x/following'],
+    })
+
+    // Separate token flow via bare URL / disclosure button.
+    await user.type(urlInput, 'https://feedback.example:8444')
+    const tokenInput = within(section).getByLabelText('Feed token')
+    await user.type(tokenInput, 'manual-tok')
+    await user.type(within(section).getByLabelText('Feedback label'), 'Home Feedback')
+    await user.click(submitButton)
+
+    expect(onConnectFeedback).toHaveBeenNthCalledWith(2, {
+      url: 'https://feedback.example:8444',
+      token: 'manual-tok',
+      label: 'Home Feedback',
+      include_reposts: true,
+      include_replies: false,
+    })
+  })
+
   it('connects Bluesky with scope and repost/reply options and surfaces errors', async () => {
     const user = userEvent.setup()
     let resolveConnect: (source: SocialSource) => void = () => {}
@@ -186,7 +314,7 @@ describe('FeedManagerModal Social pane', () => {
       )
 
     render(
-      <FeedManagerModal
+      <SettingsModal
         {...makeModalProps({
           initialTab: 'social',
           onConnectBluesky,
@@ -200,6 +328,7 @@ describe('FeedManagerModal Social pane', () => {
     const scopeSelect = within(blueskyCard).getByLabelText('Social scope')
     const repostsCheckbox = within(blueskyCard).getByLabelText('Include reposts')
     const repliesCheckbox = within(blueskyCard).getByLabelText('Include replies')
+    expect(within(blueskyCard).queryByLabelText(/Show inline/i)).not.toBeInTheDocument()
     const submitButton = within(blueskyCard).getByRole('button', { name: 'Connect Bluesky' })
     expect(within(scopeSelect).getByRole('option', { name: 'People I follow + wider Bluesky' })).toHaveValue(
       'follows_and_network',
@@ -276,7 +405,7 @@ describe('FeedManagerModal Social pane', () => {
       })),
     })
 
-    render(<FeedManagerModal {...props} />)
+    render(<SettingsModal {...props} />)
 
     const card = await screen.findByTestId('social-source-7')
     expect(within(card).getByText('@jesse.bsky.social')).toBeInTheDocument()
@@ -287,32 +416,17 @@ describe('FeedManagerModal Social pane', () => {
       'follows_only',
     )
     expect(props.onUpdateSocialSource).toHaveBeenCalledWith(7, {
-      config: {
-        voice_scope: 'follows_only',
-        include_reposts: true,
-        include_replies: false,
-        show_inline_desktop: true,
-      },
+      voice_scope: 'follows_only',
     })
 
     await user.click(within(card).getByLabelText('Include reposts'))
     expect(props.onUpdateSocialSource).toHaveBeenCalledWith(7, {
-      config: {
-        voice_scope: 'follows_only',
-        include_reposts: false,
-        include_replies: false,
-        show_inline_desktop: true,
-      },
+      include_reposts: false,
     })
 
     await user.click(within(card).getByLabelText('Include replies'))
     expect(props.onUpdateSocialSource).toHaveBeenCalledWith(7, {
-      config: {
-        voice_scope: 'follows_only',
-        include_reposts: false,
-        include_replies: true,
-        show_inline_desktop: true,
-      },
+      include_replies: true,
     })
 
     const syncButton = within(card).getByRole('button', { name: 'Sync now' })
@@ -357,7 +471,7 @@ describe('FeedManagerModal Social pane', () => {
       })),
     })
 
-    render(<FeedManagerModal {...props} />)
+    render(<SettingsModal {...props} />)
 
     expect(await screen.findByText('@noisy.bsky.social')).toBeInTheDocument()
     expect(screen.getByText('Noisy Poster')).toBeInTheDocument()
@@ -384,7 +498,7 @@ describe('FeedManagerModal Social pane', () => {
           <button type="button" onClick={() => setOpen(true)}>
             Reopen modal
           </button>
-          <FeedManagerModal {...baseProps} open={open} onClose={() => setOpen(false)} />
+          <SettingsModal {...baseProps} open={open} onClose={() => setOpen(false)} />
         </>
       )
     }
@@ -398,8 +512,8 @@ describe('FeedManagerModal Social pane', () => {
     expect(handleInput).toHaveValue('jesse.bsky.social')
     expect(passwordInput).toHaveValue('abcd-efgh-ijkl-mnop')
 
-    await user.click(screen.getByRole('button', { name: 'Close feed manager' }))
-    expect(screen.queryByRole('dialog', { name: 'Manage feeds' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close settings' }))
+    expect(screen.queryByRole('dialog', { name: 'Settings' })).not.toBeInTheDocument()
     expect(baseProps.onConnectBluesky).not.toHaveBeenCalled()
 
     await user.click(screen.getByRole('button', { name: 'Reopen modal' }))
@@ -407,7 +521,7 @@ describe('FeedManagerModal Social pane', () => {
     expect(screen.getByLabelText('App Password')).toHaveValue('')
   })
 
-  it('connects JSON Feed with options, handles errors, clears form, and shows status', async () => {
+  it('keeps generic JSON Feed inside a collapsible disclosure, connects with options, handles errors, and omits dead controls', async () => {
     const user = userEvent.setup()
     let resolveConnect: (source: SocialSource) => void = () => {}
     const onConnectJSONFeed = vi
@@ -421,7 +535,7 @@ describe('FeedManagerModal Social pane', () => {
       )
 
     render(
-      <FeedManagerModal
+      <SettingsModal
         {...makeModalProps({
           initialTab: 'social',
           onConnectJSONFeed,
@@ -430,22 +544,26 @@ describe('FeedManagerModal Social pane', () => {
     )
 
     const section = await screen.findByRole('region', { name: 'Connect JSON Feed' })
-    expect(within(section).getByRole('heading', { name: 'Connect JSON Feed / Feedback' })).toBeInTheDocument()
-    expect(
-      within(section).getByText('Pull social commentary and shared links from a JSON Feed 1.1 URL (such as Feedback for X, Threads, and LinkedIn).'),
-    ).toBeInTheDocument()
+    const summary = within(section).getByText('Connect another JSON Feed 1.1 URL')
+    const details = summary.closest('details')
+    expect(details).not.toBeNull()
+    expect(details).not.toHaveAttribute('open')
+
+    await user.click(summary)
+    expect(details).toHaveAttribute('open')
 
     const urlInput = within(section).getByLabelText('JSON Feed URL')
     const labelInput = within(section).getByLabelText('Feed label')
     const followedCheckbox = within(section).getByLabelText('Treat authors as people I follow')
     const repostsCheckbox = within(section).getByLabelText('Include reposts')
     const repliesCheckbox = within(section).getByLabelText('Include replies')
+    expect(within(section).queryByLabelText(/Show inline/i)).not.toBeInTheDocument()
     const submitButton = within(section).getByRole('button', { name: 'Connect JSON Feed' })
 
     expect(urlInput).toHaveAttribute('type', 'url')
-    expect(urlInput).toHaveAttribute('placeholder', 'https://.../feeds/.../x/following.json')
+    expect(urlInput).toHaveAttribute('placeholder', 'https://example.com/social.json')
     expect(labelInput).toHaveAttribute('type', 'text')
-    expect(labelInput).toHaveAttribute('placeholder', 'e.g. X Following')
+    expect(labelInput).toHaveAttribute('placeholder', 'e.g. Mastodon Links')
     expect(followedCheckbox).toBeChecked()
     expect(repostsCheckbox).toBeChecked()
     expect(repliesCheckbox).not.toBeChecked()
@@ -511,7 +629,7 @@ describe('FeedManagerModal Social pane', () => {
       })),
     })
 
-    render(<FeedManagerModal {...props} />)
+    render(<SettingsModal {...props} />)
 
     const healthyCard = await screen.findByTestId('social-source-20')
     expect(within(healthyCard).getByText('X Following')).toBeInTheDocument()
@@ -521,7 +639,7 @@ describe('FeedManagerModal Social pane', () => {
 
     await user.click(within(healthyCard).getByLabelText('Include replies'))
     expect(props.onUpdateSocialSource).toHaveBeenCalledWith(20, {
-      config: { ...CONNECTED_JSONFEED_SOURCE.config, include_replies: true },
+      include_replies: true,
     })
 
     const errCard = screen.getByTestId('social-source-21')
@@ -537,7 +655,7 @@ describe('FeedManagerModal Social pane', () => {
       return (
         <>
           <button type="button" onClick={() => setOpen(true)}>Reopen modal</button>
-          <FeedManagerModal {...baseProps} open={open} onClose={() => setOpen(false)} />
+          <SettingsModal {...baseProps} open={open} onClose={() => setOpen(false)} />
         </>
       )
     }
@@ -545,14 +663,16 @@ describe('FeedManagerModal Social pane', () => {
     render(<ModalHarness />)
 
     const section = await screen.findByRole('region', { name: 'Connect JSON Feed' })
+    await user.click(within(section).getByText('Connect another JSON Feed 1.1 URL'))
     await user.type(within(section).getByLabelText('JSON Feed URL'), 'https://feedback.example/feeds/secret-tok/all.json')
     await user.type(within(section).getByLabelText('Feed label'), 'All Social')
     await user.click(within(section).getByLabelText('Treat authors as people I follow'))
 
-    await user.click(screen.getByRole('button', { name: 'Close feed manager' }))
+    await user.click(screen.getByRole('button', { name: 'Close settings' }))
     await user.click(screen.getByRole('button', { name: 'Reopen modal' }))
 
     const reopened = await screen.findByRole('region', { name: 'Connect JSON Feed' })
+    await user.click(within(reopened).getByText('Connect another JSON Feed 1.1 URL'))
     expect(within(reopened).getByLabelText('JSON Feed URL')).toHaveValue('')
     expect(within(reopened).getByLabelText('Feed label')).toHaveValue('')
     expect(within(reopened).getByLabelText('Treat authors as people I follow')).toBeChecked()

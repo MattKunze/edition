@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { APIToken, AuthStatus, PasskeyRecord, PromptSetting } from '../api/types'
+import type { APIToken, AuthStatus, Category, DiscoveredFeed, PasskeyRecord, PromptSetting, SidebarFeed, SocialSourcesResponse } from '../api/types'
 import type { ReleaseNoteEntry } from '../lib/changelog'
 import { DEFAULT_UX_SETTINGS, type UxSettings } from '../lib/uxSettings'
 import { SettingsModal, type SettingsModalProps } from './SettingsModal'
@@ -143,7 +143,7 @@ describe('SettingsModal', () => {
     renderModal()
 
     expect(
-      screen.getByRole('dialog', { name: 'Reading & UX settings' }),
+      screen.getByRole('dialog', { name: 'Settings' }),
     ).toHaveAttribute('aria-modal', 'true')
     expect(
       screen.getByRole('switch', { name: 'Mark read on scroll' }),
@@ -427,7 +427,7 @@ describe('SettingsModal', () => {
     const trigger = screen.getByRole('button', { name: 'Open settings' })
     await user.click(trigger)
 
-    const dialog = screen.getByRole('dialog', { name: 'Reading & UX settings' })
+    const dialog = screen.getByRole('dialog', { name: 'Settings' })
     expect(dialog).toHaveAttribute('tabindex', '-1')
     expect(dialog).toHaveFocus()
 
@@ -447,7 +447,7 @@ describe('SettingsModal', () => {
 
     await user.click(doneButton)
     expect(
-      screen.queryByRole('dialog', { name: 'Reading & UX settings' }),
+      screen.queryByRole('dialog', { name: 'Settings' }),
     ).not.toBeInTheDocument()
     expect(trigger).toHaveFocus()
   })
@@ -897,7 +897,7 @@ describe('SettingsModal', () => {
       </>,
     )
     const dialog = screen.getByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
     const closeButton = within(dialog).getByRole('button', {
       name: 'Close settings',
@@ -1422,11 +1422,11 @@ describe('SettingsModal Account tab', () => {
     ])
     for (const tab of tabs) {
       expect(tab.className).toContain('whitespace-nowrap')
-      expect(tab.className).toContain('px-1.5')
-      expect(tab.className).toContain('text-[12px]')
-      expect(tab.className).toContain('sm:px-3')
-      expect(tab.className).toContain('sm:text-[13px]')
+      expect(tab.className).toContain('min-h-[44px]')
     }
+    expect(tablist.className).toContain('no-scrollbar')
+    expect(tablist.className).toContain('overflow-x-auto')
+    expect(tablist.className).toContain('md:flex-col')
 
     const [reading, prompts, capture, account] = tabs
     reading.focus()
@@ -1790,14 +1790,11 @@ describe('SettingsModal Releases tab', () => {
       'Account',
       'Releases',
     ])
-    expect(tablist.className).toContain('gap-0.5')
-    expect(tablist.className).toContain('sm:gap-1')
+    expect(tablist.className).toContain('no-scrollbar')
+    expect(tablist.className).toContain('overflow-x-auto')
     for (const tab of tabs) {
       expect(tab.className).toContain('whitespace-nowrap')
-      expect(tab.className).toContain('flex-auto')
-      expect(tab.className).toContain('px-1.5')
-      expect(tab.className).toContain('text-[12px]')
-      expect(tab.className).toContain('sm:flex-1')
+      expect(tab.className).toContain('min-h-[44px]')
     }
 
     const [reading, prompts, capture, account, releases] = tabs
@@ -1893,5 +1890,377 @@ describe('SettingsModal Releases tab', () => {
     expect(
       screen.queryByRole('tab', { name: 'Releases' }),
     ).not.toBeInTheDocument()
+  })
+})
+
+const TEST_CATEGORIES: Category[] = [
+  { id: 1, name: 'Tech' },
+  { id: 2, name: 'News' },
+]
+
+const TEST_FEEDS: SidebarFeed[] = [
+  {
+    id: 10,
+    kind: 'rss',
+    title: 'Ars Technica',
+    url: 'https://ars.example.com/feed',
+    category_id: 1,
+    unread_count: 5,
+    error_count: 0,
+    paused: false,
+  },
+  {
+    id: 11,
+    kind: 'rss',
+    title: 'Nature Daily',
+    url: 'https://nature.example.com/feed',
+    category_name: 'Science',
+    unread_count: 2,
+    last_error: 'Timeout talking to server',
+    error_count: 2,
+    paused: false,
+  },
+  {
+    id: 12,
+    kind: 'rss',
+    title: 'Local Gazette',
+    url: 'https://gazette.example.com/feed',
+    category_id: 2,
+    unread_count: 1,
+    error_count: 0,
+    paused: true,
+  },
+  {
+    id: 13,
+    kind: 'rss',
+    title: 'Loose Feed',
+    url: 'https://loose.example.com/feed',
+    unread_count: 0,
+    error_count: 0,
+    paused: false,
+  },
+]
+
+function feedCallbacks() {
+  return {
+    feeds: TEST_FEEDS.map((f) => ({ ...f })),
+    categories: TEST_CATEGORIES.map((c) => ({ ...c })),
+    onDiscover: vi.fn<(url: string) => Promise<DiscoveredFeed[]>>(async () => []),
+    onCreateFeed: vi.fn<NonNullable<SettingsModalProps['onCreateFeed']>>(async () => {}),
+    onUpdateFeed: vi.fn<NonNullable<SettingsModalProps['onUpdateFeed']>>(async () => {}),
+    onDeleteFeed: vi.fn<NonNullable<SettingsModalProps['onDeleteFeed']>>(async () => {}),
+    onImportOPML: vi.fn<NonNullable<SettingsModalProps['onImportOPML']>>(async () => {}),
+  }
+}
+
+function socialCallbacks() {
+  return {
+    onLoadSocialSources: vi.fn<() => Promise<SocialSourcesResponse>>(async () => ({
+      sources: [
+        {
+          id: 7,
+          platform: 'bluesky',
+          account_id: 'did:plc:jesse123',
+          handle: 'jesse.bsky.social',
+          auth_mode: 'app_password',
+          config: {
+            voice_scope: 'follows_and_network',
+            include_reposts: true,
+            include_replies: false,
+            show_inline_desktop: true,
+          },
+          follows_count: 142,
+          error_count: 0,
+          enabled: true,
+          created_at: '2026-12-06T12:00:00Z',
+          updated_at: '2026-12-07T01:00:00Z',
+        },
+      ],
+      muted_accounts: [],
+    })),
+    onConnectFeedback: vi.fn(),
+    onConnectBluesky: vi.fn(),
+    onConnectJSONFeed: vi.fn(),
+    onUpdateSocialSource: vi.fn(),
+    onDisconnectSocialSource: vi.fn(async () => {}),
+    onSyncSocialSource: vi.fn(async () => {}),
+    onSetSocialAccountMuted: vi.fn(),
+  }
+}
+
+describe('SettingsModal unified 7-tab workspace', () => {
+  it('renders all 7 tabs in order, defaults to Reading, shows Feeds issue dot, and navigates with Up/Down arrows', async () => {
+    const user = userEvent.setup()
+    renderPromptModal({
+      ...feedCallbacks(),
+      ...socialCallbacks(),
+      ...tokenCallbacks(),
+      ...accountCallbacks(),
+      releaseNotes: releaseNotesFixture,
+    })
+
+    const tablist = screen.getByRole('tablist', { name: 'Settings sections' })
+    const tabs = within(tablist).getAllByRole('tab')
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      'Feeds',
+      'Social',
+      'Reading',
+      'Prompts',
+      'Capture',
+      'Account',
+      'Releases',
+    ])
+
+    const [feedsTab, socialTab, readingTab, , , , releasesTab] = tabs
+    expect(readingTab).toHaveAttribute('aria-selected', 'true')
+    expect(within(feedsTab).getByTestId('settings-feeds-issue-dot')).toBeInTheDocument()
+    expect(tablist.className).toContain('md:flex-col')
+    expect(tablist.className).toContain('overflow-x-auto')
+    expect(tablist.className).toContain('no-scrollbar')
+
+    // ArrowUp / ArrowDown support for the desktop vertical rail.
+    readingTab.focus()
+    await user.keyboard('{ArrowUp}')
+    expect(socialTab).toHaveFocus()
+    expect(socialTab).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('button', { name: 'Reset to defaults' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument()
+
+    await user.keyboard('{ArrowUp}')
+    expect(feedsTab).toHaveFocus()
+    expect(feedsTab).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('button', { name: 'Reset to defaults' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Done' })).not.toBeInTheDocument()
+
+    await user.keyboard('{ArrowUp}')
+    expect(releasesTab).toHaveFocus()
+    expect(releasesTab).toHaveAttribute('aria-selected', 'true')
+
+    await user.keyboard('{ArrowDown}')
+    expect(feedsTab).toHaveFocus()
+    expect(feedsTab).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('hides Feeds crimson issue dot when only social feeds or zero RSS feeds have errors', () => {
+    renderModal({
+      ...feedCallbacks(),
+      feeds: [
+        {
+          id: 1,
+          kind: 'rss',
+          title: 'Healthy',
+          url: 'https://healthy.example/feed',
+          unread_count: 0,
+          error_count: 0,
+          paused: false,
+        },
+        {
+          id: 2,
+          kind: 'social',
+          title: 'X Links',
+          url: 'edition://social-links/x',
+          unread_count: 2,
+          error_count: 1,
+          paused: false,
+        },
+      ],
+    })
+
+    expect(screen.queryByTestId('settings-feeds-issue-dot')).not.toBeInTheDocument()
+  })
+
+  it('opens directly to Feeds on initialTab, initialEditFeedId, or initialAddFeedOpen, and preserves nested Escape', async () => {
+    const user = userEvent.setup()
+    const feedProps = feedCallbacks()
+    const onClose = vi.fn()
+
+    const { rerender } = render(
+      <SettingsModal
+        open
+        settings={{ ...DEFAULT_UX_SETTINGS }}
+        onChange={vi.fn()}
+        onReset={vi.fn()}
+        onClose={onClose}
+        initialEditFeedId={10}
+        initialAddFeedOpen
+        {...feedProps}
+      />,
+    )
+
+    expect(screen.getByRole('tab', { name: 'Feeds' })).toHaveAttribute('aria-selected', 'true')
+    const urlInput = screen.getByLabelText('Feed or site URL')
+    expect(urlInput).toHaveFocus()
+
+    const row = screen.getByTestId('manage-feed-10')
+    expect(within(row).getByLabelText('Feed name')).toHaveValue('Ars Technica')
+    await user.click(within(row).getByRole('button', { name: 'Unsubscribe Ars Technica' }))
+    expect(
+      within(row).getByRole('button', { name: 'Confirm unsubscribe Ars Technica' }),
+    ).toBeInTheDocument()
+
+    // 1st Escape cancels delete confirmation while keeping inline edit open.
+    await user.keyboard('{Escape}')
+    expect(
+      within(row).queryByRole('button', { name: 'Confirm unsubscribe Ars Technica' }),
+    ).not.toBeInTheDocument()
+    expect(within(row).getByLabelText('Feed name')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+
+    // 2nd Escape exits inline edit while keeping Add feed panel open.
+    await user.keyboard('{Escape}')
+    expect(within(row).queryByLabelText('Feed name')).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Feed or site URL')).toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+
+    // 3rd Escape closes Add feed panel.
+    await user.keyboard('{Escape}')
+    expect(screen.queryByLabelText('Feed or site URL')).not.toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+
+    // 4th Escape closes modal.
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+
+    // Reopen with initialTab="feeds" and verify activeView clamping and category edits/drops.
+    rerender(
+      <SettingsModal
+        open
+        settings={{ ...DEFAULT_UX_SETTINGS }}
+        onChange={vi.fn()}
+        onReset={vi.fn()}
+        onClose={onClose}
+        initialTab="feeds"
+        {...feedProps}
+      />,
+    )
+    expect(screen.getByRole('tab', { name: 'Feeds' })).toHaveAttribute('aria-selected', 'true')
+    const rail = screen.getByRole('navigation', { name: 'Feed categories' })
+    await user.click(within(rail).getByRole('button', { name: /Issues/ }))
+    expect(screen.queryByTestId('manage-feed-10')).not.toBeInTheDocument()
+
+    rerender(
+      <SettingsModal
+        open
+        settings={{ ...DEFAULT_UX_SETTINGS }}
+        onChange={vi.fn()}
+        onReset={vi.fn()}
+        onClose={onClose}
+        initialTab="feeds"
+        {...feedProps}
+        feeds={TEST_FEEDS.map((f) => (f.id === 11 ? { ...f, error_count: 0, last_error: '' } : f))}
+      />,
+    )
+    expect(screen.getByTestId('manage-feed-10')).toBeInTheDocument()
+    expect(within(rail).getByRole('button', { name: /All feeds/ })).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('opens directly to Social via initialTab and preserves nested Escape for disconnect confirmation', async () => {
+    const user = userEvent.setup()
+    const onClose = vi.fn()
+    renderModal({
+      initialTab: 'social',
+      onClose,
+      ...socialCallbacks(),
+    })
+
+    expect(screen.getByRole('tab', { name: 'Social' })).toHaveAttribute('aria-selected', 'true')
+    const card = await screen.findByTestId('social-source-7')
+    await user.click(within(card).getByRole('button', { name: 'Disconnect' }))
+    expect(within(card).getByRole('button', { name: 'Confirm disconnect' })).toBeInTheDocument()
+
+    await user.keyboard('{Escape}')
+    expect(within(card).queryByRole('button', { name: 'Confirm disconnect' })).not.toBeInTheDocument()
+    expect(onClose).not.toHaveBeenCalled()
+
+    await user.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('guards unsaved prompt drafts when switching away from Prompts via tab click or arrow keys', async () => {
+    const user = userEvent.setup()
+    renderPromptModal({
+      ...feedCallbacks(),
+      ...socialCallbacks(),
+    })
+    await openPromptsTab(user)
+
+    const region = screen.getByRole('region', { name: 'Story cluster overview' })
+    const field = within(region).getByRole('textbox', { name: 'Story cluster overview' })
+    await user.clear(field)
+    await user.type(field, 'Unsaved draft edit')
+
+    // Click Reading tab -> stays on Prompts and opens confirmation banner.
+    await user.click(screen.getByRole('tab', { name: 'Reading' }))
+    expect(screen.getByRole('tab', { name: 'Prompts' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('You have unsaved prompt changes.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Keep editing' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Discard & switch' })).toBeInTheDocument()
+
+    // Keep editing preserves draft and stays on Prompts.
+    await user.click(screen.getByRole('button', { name: 'Keep editing' }))
+    expect(screen.queryByText('You have unsaved prompt changes.')).not.toBeInTheDocument()
+    expect(field).toHaveValue('Unsaved draft edit')
+
+    // Arrow key away from Prompts also triggers the confirmation guard.
+    const promptsTab = screen.getByRole('tab', { name: 'Prompts' })
+    promptsTab.focus()
+    await user.keyboard('{ArrowLeft}')
+    expect(promptsTab).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByText('You have unsaved prompt changes.')).toBeInTheDocument()
+
+    // Discard & switch clears drafts and moves to Reading.
+    await user.click(screen.getByRole('button', { name: 'Discard & switch' }))
+    expect(screen.getByRole('tab', { name: 'Reading' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('switch', { name: 'Mark read on scroll' })).toBeInTheDocument()
+
+    // Returning to Prompts restores original server text (draft was discarded).
+    await user.click(screen.getByRole('tab', { name: 'Prompts' }))
+    expect(
+      screen.getByRole('textbox', { name: 'Story cluster overview' }),
+    ).toHaveValue(clusterPrompt.prompt)
+  })
+
+  it('clears category, creates new category, and supports drag-to-Uncategorized and name-only buckets inside Feeds tab', async () => {
+    const user = userEvent.setup()
+    const feedProps = feedCallbacks()
+    renderModal({ initialTab: 'feeds', ...feedProps })
+
+    const arsRow = screen.getByTestId('manage-feed-10')
+    await user.click(within(arsRow).getByRole('button', { name: 'Edit Ars Technica' }))
+    await user.selectOptions(within(arsRow).getByLabelText('Category'), '')
+    await user.click(within(arsRow).getByRole('button', { name: 'Save' }))
+    expect(feedProps.onUpdateFeed).toHaveBeenCalledWith(10, { clear_category: true })
+
+    const looseRow = screen.getByTestId('manage-feed-13')
+    await user.click(within(looseRow).getByRole('button', { name: 'Edit Loose Feed' }))
+    await user.selectOptions(within(looseRow).getByLabelText('Category'), '__new__')
+    await user.type(within(looseRow).getByLabelText('New category name'), 'Newsletters')
+    await user.click(within(looseRow).getByRole('button', { name: 'Save' }))
+    expect(feedProps.onUpdateFeed).toHaveBeenCalledWith(13, { category_name: 'Newsletters' })
+
+    const rail = screen.getByRole('navigation', { name: 'Feed categories' })
+    const dataTransfer = {
+      data: {} as Record<string, string>,
+      setData(type: string, value: string) {
+        this.data[type] = value
+      },
+      getData(type: string) {
+        return this.data[type] ?? ''
+      },
+      effectAllowed: 'move',
+      dropEffect: 'move',
+    }
+
+    fireEvent.dragStart(screen.getByTestId('manage-feed-13'), { dataTransfer })
+    const scienceRailButton = within(rail).getByRole('button', { name: /Science/ })
+    fireEvent.dragOver(scienceRailButton, { dataTransfer })
+    fireEvent.drop(scienceRailButton, { dataTransfer })
+    expect(feedProps.onUpdateFeed).toHaveBeenCalledWith(13, { category_name: 'Science' })
+
+    fireEvent.dragStart(screen.getByTestId('manage-feed-10'), { dataTransfer })
+    const uncatRailButton = within(rail).getByRole('button', { name: /Uncategorized/ })
+    fireEvent.dragOver(uncatRailButton, { dataTransfer })
+    fireEvent.drop(uncatRailButton, { dataTransfer })
+    expect(feedProps.onUpdateFeed).toHaveBeenCalledWith(10, { clear_category: true })
   })
 })

@@ -1,12 +1,45 @@
-import { useEffect, useRef, useState, type JSX } from 'react'
-import type { APIToken, AuthStatus, CreateTokenResult, PasskeyRecord, PromptSetting } from '../api/types'
+import { useEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { FeedPatch } from '../api/client'
+import type {
+  APIToken,
+  AuthStatus,
+  Category,
+  ConnectBlueskyInput,
+  ConnectFeedbackInput,
+  ConnectJSONFeedInput,
+  CreateTokenResult,
+  DiscoveredFeed,
+  PasskeyRecord,
+  PromptSetting,
+  SidebarFeed,
+  SocialAccount,
+  SocialSource,
+  SocialSourcesResponse,
+  UpdateSocialSourceInput,
+} from '../api/types'
 import type { ReleaseNoteEntry } from '../lib/changelog'
 import { APP_VERSION_TAG } from '../lib/version'
 import type {
-  CardViewPreference, CollapseSourcesPreference, DuoGutterPreference,
-  SwipeAction, TextSizePreference, ThemePreference, UxSettings,
+  CardViewPreference,
+  CollapseSourcesPreference,
+  DuoGutterPreference,
+  SwipeAction,
+  TextSizePreference,
+  ThemePreference,
+  UxSettings,
 } from '../lib/uxSettings'
 import { isPasskeySupported, suggestedPasskeyDeviceName } from '../lib/webauthn'
+import { FeedsSettingsPane, type FeedsSettingsPaneHandle } from './FeedsSettingsPane'
+import { SocialSettingsPane, type SocialSettingsPaneHandle } from './SocialSettingsPane'
+
+export type SettingsTab =
+  | 'feeds'
+  | 'social'
+  | 'ux'
+  | 'prompts'
+  | 'capture'
+  | 'account'
+  | 'releases'
 
 export interface SettingsModalProps {
   open: boolean
@@ -15,6 +48,35 @@ export interface SettingsModalProps {
   onReset: () => void
   onClose: () => void
   isOffline?: boolean
+  initialTab?: SettingsTab
+  initialEditFeedId?: number | null
+  initialAddFeedOpen?: boolean
+  feeds?: SidebarFeed[]
+  categories?: Category[]
+  exportOPMLUrl?: string
+  onDiscover?: (url: string) => Promise<DiscoveredFeed[]>
+  onCreateFeed?: (input: {
+    url: string
+    title?: string
+    category_id?: number | null
+  }) => Promise<void>
+  onUpdateFeed?: (id: number, patch: FeedPatch) => Promise<void>
+  onDeleteFeed?: (id: number) => Promise<void>
+  onImportOPML?: (file: File) => Promise<void>
+  onLoadSocialSources?: () => Promise<SocialSourcesResponse>
+  onConnectFeedback?: (input: ConnectFeedbackInput) => Promise<SocialSource>
+  onConnectBluesky?: (input: ConnectBlueskyInput) => Promise<SocialSource>
+  onConnectJSONFeed?: (input: ConnectJSONFeedInput) => Promise<SocialSource>
+  onUpdateSocialSource?: (
+    id: number,
+    patch: UpdateSocialSourceInput,
+  ) => Promise<SocialSource>
+  onDisconnectSocialSource?: (id: number) => Promise<void>
+  onSyncSocialSource?: (id: number) => Promise<void>
+  onSetSocialAccountMuted?: (
+    id: number,
+    muted: boolean,
+  ) => Promise<SocialAccount>
   onLoadPrompts?: () => Promise<PromptSetting[]>
   onSavePrompt?: (key: string, prompt: string) => Promise<PromptSetting>
   onResetPrompt?: (key: string) => Promise<PromptSetting>
@@ -35,6 +97,10 @@ interface PillOption<T extends string> {
   value: T
   label: string
 }
+
+type PendingDiscardAction =
+  | { type: 'close' }
+  | { type: 'tab'; tab: SettingsTab }
 
 const SWIPE_OPTIONS: ReadonlyArray<PillOption<SwipeAction>> = [
   { value: 'read', label: 'Mark read' }, { value: 'save', label: 'Save' },
@@ -77,34 +143,70 @@ const promptButtonClass =
 const promptPrimaryClass = `${promptButtonClass} bg-cobalt-fill text-white hover:bg-cobalt-fill-hover`
 const promptSecondaryClass = `${promptButtonClass} border border-border bg-canvas text-prose hover:bg-surface-hover hover:text-ink`
 const confirmButtonClass =
-  'inline-flex min-h-[44px] items-center rounded-lg px-3.5 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt'
+  'inline-flex min-h-[44px] items-center rounded-lg px-3.5 text-[13px] font-medium transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[36px]'
 const accountFieldClass =
   'min-h-[44px] w-full rounded-lg border border-border bg-canvas px-3 text-sm text-ink placeholder:text-subtle focus:border-cobalt focus:outline-none sm:min-h-[34px]'
-const tabPanelClass = 'min-w-0 flex-1 overflow-x-hidden overflow-y-auto'
 const tabButtonClass = (active: boolean): string =>
-  `flex min-h-[44px] flex-auto items-center justify-center whitespace-nowrap rounded-[6px] px-1.5 text-[12px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[34px] sm:flex-1 sm:px-3 sm:text-[13px] ${
-    active ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)]' : 'text-muted hover:text-ink'
+  `inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-[13px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt md:min-h-[36px] md:w-full md:justify-between md:px-2.5 ${
+    active
+      ? 'bg-canvas font-medium text-ink shadow-[0_1px_2px_rgba(17,19,24,0.08)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)] ring-1 ring-border/80'
+      : 'text-muted hover:bg-surface-hover hover:text-ink'
   }`
 
-type SettingsTab = 'ux' | 'prompts' | 'capture' | 'account' | 'releases'
+const TAB_IDS: Record<SettingsTab, string> = {
+  feeds: 'settings-tab-feeds',
+  social: 'settings-tab-social',
+  ux: 'settings-tab-ux',
+  prompts: 'settings-tab-prompts',
+  capture: 'settings-tab-capture',
+  account: 'settings-tab-account',
+  releases: 'settings-tab-releases',
+}
 
-const TAB_UX_ID = 'settings-tab-ux'
-const TAB_PROMPTS_ID = 'settings-tab-prompts'
-const TAB_CAPTURE_ID = 'settings-tab-capture'
-const TAB_ACCOUNT_ID = 'settings-tab-account'
-const TAB_RELEASES_ID = 'settings-tab-releases'
-const PANEL_UX_ID = 'settings-panel-ux'
-const PANEL_PROMPTS_ID = 'settings-panel-prompts'
-const PANEL_CAPTURE_ID = 'settings-panel-capture'
-const PANEL_ACCOUNT_ID = 'settings-panel-account'
-const PANEL_RELEASES_ID = 'settings-panel-releases'
-const TAB_IDS: Record<SettingsTab, string> = { ux: TAB_UX_ID, prompts: TAB_PROMPTS_ID, capture: TAB_CAPTURE_ID, account: TAB_ACCOUNT_ID, releases: TAB_RELEASES_ID }
-const PANEL_IDS: Record<SettingsTab, string> = { ux: PANEL_UX_ID, prompts: PANEL_PROMPTS_ID, capture: PANEL_CAPTURE_ID, account: PANEL_ACCOUNT_ID, releases: PANEL_RELEASES_ID }
-const TAB_LABELS: Record<SettingsTab, string> = { ux: 'Reading', prompts: 'Prompts', capture: 'Capture', account: 'Account', releases: 'Releases' }
+const PANEL_IDS: Record<SettingsTab, string> = {
+  feeds: 'settings-panel-feeds',
+  social: 'settings-panel-social',
+  ux: 'settings-panel-ux',
+  prompts: 'settings-panel-prompts',
+  capture: 'settings-panel-capture',
+  account: 'settings-panel-account',
+  releases: 'settings-panel-releases',
+}
+
+const TAB_LABELS: Record<SettingsTab, string> = {
+  feeds: 'Feeds',
+  social: 'Social',
+  ux: 'Reading',
+  prompts: 'Prompts',
+  capture: 'Capture',
+  account: 'Account',
+  releases: 'Releases',
+}
+
 const SHORTCUT_BODY = '{"url":"<Shortcut Input>","saved_via":"shortcut","wait":false}'
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
+}
+
+function resolveInitialTab(
+  visibleTabs: SettingsTab[],
+  opts: {
+    initialTab?: SettingsTab
+    initialEditFeedId?: number | null
+    initialAddFeedOpen?: boolean
+  },
+): SettingsTab {
+  if (
+    (opts.initialEditFeedId != null || opts.initialAddFeedOpen) &&
+    visibleTabs.includes('feeds')
+  ) {
+    return 'feeds'
+  }
+  if (opts.initialTab && visibleTabs.includes(opts.initialTab)) {
+    return opts.initialTab
+  }
+  return 'ux'
 }
 
 const FOCUSABLE_SELECTOR =
@@ -127,7 +229,7 @@ function SwitchRow({
     <div className="flex items-center justify-between gap-4 px-4 py-3 sm:px-5">
       <div className="min-w-0">
         <p id={`${id}-label`} className="text-sm font-medium text-ink">{label}</p>
-        <p className="mt-0.5 text-[13px] leading-[1.45] text-muted">{description}</p>
+        <p className="mt-0.5 max-w-[60ch] text-[13px] leading-[1.45] text-muted">{description}</p>
       </div>
       <button
         type="button" role="switch" aria-checked={checked} aria-labelledby={`${id}-label`}
@@ -158,7 +260,7 @@ function PillGroup<T extends string>({
   return (
     <div className="px-4 py-3 sm:px-5">
       <p className="text-sm font-medium text-ink">{label}</p>
-      {description ? <p className="mt-0.5 text-[13px] leading-[1.45] text-muted">{description}</p> : null}
+      {description ? <p className="mt-0.5 max-w-[60ch] text-[13px] leading-[1.45] text-muted">{description}</p> : null}
       <div role="group" aria-label={label} className="mt-2 flex flex-wrap gap-1.5">
         {options.map((option) => (
           <button
@@ -180,6 +282,25 @@ export function SettingsModal({
   onReset,
   onClose,
   isOffline = false,
+  initialTab,
+  initialEditFeedId = null,
+  initialAddFeedOpen = false,
+  feeds,
+  categories,
+  exportOPMLUrl,
+  onDiscover,
+  onCreateFeed,
+  onUpdateFeed,
+  onDeleteFeed,
+  onImportOPML,
+  onLoadSocialSources,
+  onConnectFeedback,
+  onConnectBluesky,
+  onConnectJSONFeed,
+  onUpdateSocialSource,
+  onDisconnectSocialSource,
+  onSyncSocialSource,
+  onSetSocialAccountMuted,
   onLoadPrompts,
   onSavePrompt,
   onResetPrompt,
@@ -195,12 +316,38 @@ export function SettingsModal({
   onLogoutAll,
   releaseNotes,
 }: SettingsModalProps): JSX.Element | null {
+  const hasFeedsTab = Boolean(
+    onDiscover && onCreateFeed && onUpdateFeed && onDeleteFeed && onImportOPML,
+  )
+  const hasSocialTab = Boolean(onLoadSocialSources)
+  const hasPromptsTab = Boolean(onLoadPrompts)
+  const hasCaptureTab = Boolean(onLoadTokens)
+  const hasAccountTab = Boolean(onLoadPasskeys || onLogout)
+  const hasReleasesTab = Boolean(releaseNotes && releaseNotes.length > 0)
+
+  const visibleTabs = useMemo<SettingsTab[]>(() => {
+    const tabs: SettingsTab[] = []
+    if (hasFeedsTab) tabs.push('feeds')
+    if (hasSocialTab) tabs.push('social')
+    tabs.push('ux')
+    if (hasPromptsTab) tabs.push('prompts')
+    if (hasCaptureTab) tabs.push('capture')
+    if (hasAccountTab) tabs.push('account')
+    if (hasReleasesTab) tabs.push('releases')
+    return tabs
+  }, [hasFeedsTab, hasSocialTab, hasPromptsTab, hasCaptureTab, hasAccountTab, hasReleasesTab])
+
   const dialogRef = useRef<HTMLDivElement>(null)
+  const feedsPaneRef = useRef<FeedsSettingsPaneHandle>(null)
+  const socialPaneRef = useRef<SocialSettingsPaneHandle>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const sessionGenRef = useRef(0)
-  const requestCloseRef = useRef<() => void>(() => onClose())
+  const handleEscapeRef = useRef<() => void>(() => onClose())
   const wasOfflineRef = useRef(isOffline)
-  const [activeTab, setActiveTab] = useState<SettingsTab>('ux')
+
+  const [activeTab, setActiveTab] = useState<SettingsTab>(() =>
+    resolveInitialTab(visibleTabs, { initialTab, initialEditFeedId, initialAddFeedOpen }),
+  )
   const [prompts, setPrompts] = useState<PromptSetting[] | null>(null)
   const [promptsLoading, setPromptsLoading] = useState(false)
   const [promptsError, setPromptsError] = useState<string | null>(null)
@@ -208,7 +355,7 @@ export function SettingsModal({
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [savedKey, setSavedKey] = useState<string | null>(null)
   const [promptErrors, setPromptErrors] = useState<Record<string, string>>({})
-  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false)
+  const [pendingDiscardAction, setPendingDiscardAction] = useState<PendingDiscardAction | null>(null)
   const [tokens, setTokens] = useState<APIToken[] | null>(null)
   const [tokensLoading, setTokensLoading] = useState(false)
   const [tokensError, setTokensError] = useState<string | null>(null)
@@ -232,6 +379,14 @@ export function SettingsModal({
   const [passwordError, setPasswordError] = useState<string | null>(null)
   const [logoutBusy, setLogoutBusy] = useState(false)
 
+  const feedIssueCount = useMemo(
+    () =>
+      (feeds ?? []).filter(
+        (feed) => feed.kind !== 'social' && feed.kind !== 'manual' && feed.error_count > 0,
+      ).length,
+    [feeds],
+  )
+
   const hasUnsavedDrafts =
     prompts?.some((item) => {
       const value = drafts[item.key] ?? item.prompt
@@ -239,7 +394,7 @@ export function SettingsModal({
     }) ?? false
 
   useEffect(() => {
-    requestCloseRef.current = requestClose
+    handleEscapeRef.current = handleEscape
   })
 
   useEffect(() => {
@@ -249,12 +404,14 @@ export function SettingsModal({
     setPasskeysError(null)
     setPasskeyName('')
     setPasskeyBusy(null)
-    setPasskeyMessage(null); setPasskeyActionError(null)
+    setPasskeyMessage(null)
+    setPasskeyActionError(null)
     setCurrentPassword('')
     setNewPassword('')
     setConfirmPassword('')
     setPasswordBusy(false)
-    setPasswordMessage(null); setPasswordError(null)
+    setPasswordMessage(null)
+    setPasswordError(null)
     setLogoutBusy(false)
     if (open) return
     setActiveTab('ux')
@@ -265,7 +422,7 @@ export function SettingsModal({
     setBusyKey(null)
     setSavedKey(null)
     setPromptErrors({})
-    setConfirmDiscardOpen(false)
+    setPendingDiscardAction(null)
     setTokens(null)
     setTokensLoading(false)
     setTokensError(null)
@@ -277,17 +434,45 @@ export function SettingsModal({
   }, [open])
 
   useEffect(() => {
-    if (!hasUnsavedDrafts) setConfirmDiscardOpen(false)
+    if (!open) return
+    setActiveTab(
+      resolveInitialTab(visibleTabs, {
+        initialTab,
+        initialEditFeedId,
+        initialAddFeedOpen,
+      }),
+    )
+    setSavedKey(null)
+    setPendingDiscardAction(null)
+    // Route when opening or when explicit initial routing props change; keep user's selected tab across live feed refreshes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialTab, initialEditFeedId, initialAddFeedOpen])
+
+  useEffect(() => {
+    if (!open) return
+    if (!visibleTabs.includes(activeTab)) {
+      setActiveTab('ux')
+    }
+  }, [open, activeTab, visibleTabs])
+
+  useEffect(() => {
+    if (!hasUnsavedDrafts) setPendingDiscardAction(null)
   }, [hasUnsavedDrafts])
 
   useEffect(() => {
     const wasOffline = wasOfflineRef.current
     wasOfflineRef.current = isOffline
-    if (!wasOffline || isOffline) return
-    if (!open) return
-    if (activeTab === 'prompts' && prompts === null) void loadPrompts()
-    if (activeTab === 'capture' && tokens === null) void loadTokens()
-    if (activeTab === 'account' && passkeys === null) void loadPasskeys()
+    if (!open || isOffline) return
+    if (wasOffline) {
+      if (activeTab === 'prompts' && prompts === null && !promptsLoading && !promptsError) void loadPrompts()
+      if (activeTab === 'capture' && tokens === null && !tokensLoading && !tokensError) void loadTokens()
+      if (activeTab === 'account' && passkeys === null && !passkeysLoading && !passkeysError) void loadPasskeys()
+      return
+    }
+    if (activeTab === 'prompts' && prompts === null && !promptsLoading && !promptsError) void loadPrompts()
+    if (activeTab === 'capture' && tokens === null && !tokensLoading && !tokensError) void loadTokens()
+    if (activeTab === 'account' && passkeys === null && !passkeysLoading && !passkeysError) void loadPasskeys()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOffline, open, activeTab, prompts, promptsLoading, promptsError, tokens, tokensLoading, tokensError, passkeys, passkeysLoading, passkeysError])
 
   useEffect(() => {
@@ -296,13 +481,15 @@ export function SettingsModal({
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null
-    dialogRef.current?.focus()
+    if (!dialogRef.current?.contains(document.activeElement)) {
+      dialogRef.current?.focus()
+    }
 
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopPropagation()
-        requestCloseRef.current()
+        handleEscapeRef.current()
         return
       }
       if (event.key !== 'Tab') return
@@ -345,11 +532,6 @@ export function SettingsModal({
     }
   }, [open])
 
-  const visibleTabs: SettingsTab[] = ['ux']
-  if (onLoadPrompts) visibleTabs.push('prompts')
-  if (onLoadTokens) visibleTabs.push('capture')
-  if (onLoadPasskeys || onLogout) visibleTabs.push('account')
-  if (releaseNotes && releaseNotes.length > 0) visibleTabs.push('releases')
   const showTabs = visibleTabs.length > 1
 
   async function loadPrompts(): Promise<void> {
@@ -401,12 +583,26 @@ export function SettingsModal({
     }
   }
 
-  function selectTab(tab: SettingsTab): void {
+  function applySelectTab(tab: SettingsTab): void {
+    setPendingDiscardAction(null)
     setActiveTab(tab)
     setSavedKey(null)
     if (tab === 'prompts' && prompts === null && !promptsLoading && !promptsError && !isOffline) void loadPrompts()
     if (tab === 'capture' && tokens === null && !tokensLoading && !tokensError && !isOffline) void loadTokens()
     if (tab === 'account' && passkeys === null && !passkeysLoading && !passkeysError && !isOffline) void loadPasskeys()
+  }
+
+  function requestTabChange(tab: SettingsTab, moveFocus = false): void {
+    if (tab === activeTab) {
+      if (moveFocus) focusTab(tab)
+      return
+    }
+    if (activeTab === 'prompts' && hasUnsavedDrafts) {
+      setPendingDiscardAction({ type: 'tab', tab })
+      return
+    }
+    applySelectTab(tab)
+    if (moveFocus) focusTab(tab)
   }
 
   function dropDraft(key: string): void {
@@ -602,32 +798,65 @@ export function SettingsModal({
 
   function requestClose(): void {
     if (hasUnsavedDrafts) {
-      setConfirmDiscardOpen(true)
+      setPendingDiscardAction({ type: 'close' })
       return
     }
     onClose()
+  }
+
+  function handleEscape(): void {
+    if (activeTab === 'feeds' && feedsPaneRef.current?.handleEscape()) {
+      return
+    }
+    if (activeTab === 'social' && socialPaneRef.current?.handleEscape()) {
+      return
+    }
+    requestClose()
+  }
+
+  function confirmDiscard(): void {
+    const action = pendingDiscardAction
+    setPendingDiscardAction(null)
+    if (!action || action.type === 'close') {
+      onClose()
+      return
+    }
+    setDrafts({})
+    setPromptErrors({})
+    applySelectTab(action.tab)
   }
 
   function focusTab(tab: SettingsTab): void {
     document.getElementById(TAB_IDS[tab])?.focus()
   }
 
-  function handleTabArrow(event: { key: string; preventDefault: () => void }): void {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  function handleTabArrow(event: ReactKeyboardEvent<HTMLButtonElement>): void {
+    let step = 0
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') step = 1
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') step = -1
+    else return
+
     event.preventDefault()
     const index = Math.max(visibleTabs.indexOf(activeTab), 0)
-    const step = event.key === 'ArrowRight' ? 1 : -1
     const next = visibleTabs[(index + step + visibleTabs.length) % visibleTabs.length]
-    selectTab(next)
-    focusTab(next)
+    requestTabChange(next, true)
   }
 
   if (!open) return null
 
-  const sheetWidth = activeTab === 'ux' ? 'sm:max-w-lg' : 'sm:max-w-2xl'
+  const dialogFrame = showTabs
+    ? 'sm:h-[88dvh] sm:max-h-[820px] sm:max-w-5xl'
+    : 'sm:h-auto sm:max-h-[86dvh] sm:max-w-lg'
   const showUxPanel = !showTabs || activeTab === 'ux'
+  const showPaneFooter = activeTab !== 'feeds' && activeTab !== 'social'
+  const isCustomPane = activeTab === 'feeds' || activeTab === 'social'
   const canUsePasskeys = isPasskeySupported() && Boolean(auth?.passkeys_enabled)
-  const signInMethod = auth?.auth_method === 'passkey' ? 'Signed in with passkey' : auth?.auth_method === 'password' ? 'Signed in with password' : 'Signed in'
+  const signInMethod =
+    auth?.auth_method === 'passkey'
+      ? 'Signed in with passkey'
+      : auth?.auth_method === 'password'
+        ? 'Signed in with password'
+        : 'Signed in'
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const bookmarklet = `javascript:void(window.open('${origin}/?share=1&url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title),'edition_save','width=520,height=640'))`
 
@@ -643,328 +872,403 @@ export function SettingsModal({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Reading & UX settings"
+        aria-label="Settings"
         tabIndex={-1}
-        className={`flex h-full w-full max-w-full min-w-0 flex-col overflow-hidden bg-canvas outline-none safe-modal-sheet shadow-2xl sm:h-auto sm:max-h-[86dvh] sm:rounded-xl sm:border sm:border-border ${sheetWidth}`}
+        className={`flex h-full w-full max-w-full min-w-0 flex-col overflow-hidden bg-canvas outline-none safe-modal-sheet shadow-2xl sm:rounded-xl sm:border sm:border-border ${dialogFrame}`}
       >
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3.5 sm:px-5">
           <h2 className="text-base font-semibold tracking-[-0.015em] text-ink">
-            {showTabs ? 'Settings' : 'Reading & UX settings'}
+            Settings
           </h2>
-          <button type="button" aria-label="Close settings" onClick={requestClose}
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-lg leading-none text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:h-8 sm:w-8">
+          <button
+            type="button"
+            aria-label="Close settings"
+            onClick={requestClose}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-lg leading-none text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:h-8 sm:w-8"
+          >
             &times;
           </button>
         </div>
 
-        {showTabs ? (
-          <div className="shrink-0 border-b border-border bg-surface/40 px-4 py-2 sm:px-5">
-            <div role="tablist" aria-label="Settings sections"
-              className="no-scrollbar flex items-center gap-0.5 overflow-x-auto rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80 sm:gap-1">
-              {visibleTabs.map((tab) => (
-                <button key={tab} type="button" role="tab" id={TAB_IDS[tab]} aria-selected={activeTab === tab}
-                  aria-controls={PANEL_IDS[tab]}
-                  tabIndex={activeTab === tab ? 0 : -1}
-                  onClick={() => selectTab(tab)} onKeyDown={handleTabArrow} className={tabButtonClass(activeTab === tab)}>
-                  {TAB_LABELS[tab]}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        <div
-          role={showTabs ? 'tabpanel' : undefined}
-          id={showTabs ? PANEL_IDS[activeTab] : undefined}
-          aria-labelledby={showTabs ? TAB_IDS[activeTab] : undefined}
-          className={tabPanelClass}
-        >
-          {showUxPanel ? (
-            <>
-          <section aria-label="Appearance">
-            <h3 className={headingClass}>Appearance</h3>
-            <div className="divide-y divide-border-subtle">
-              <PillGroup label="Theme"
-                description="Match device follows your system light and dark appearance automatically."
-                value={settings.theme} options={THEME_OPTIONS}
-                onChange={(theme) => onChange({ theme })} />
-            </div>
-          </section>
-
-          <section aria-label="Reading" className="border-t border-border">
-            <h3 className={headingClass}>Reading</h3>
-            <div className="divide-y divide-border-subtle">
-              <SwitchRow id="settings-mark-read" label="Mark read on scroll"
-                description="Automatically mark posts read as you scroll past them."
-                checked={settings.autoMarkReadOnScroll}
-                onToggle={(autoMarkReadOnScroll) => onChange({ autoMarkReadOnScroll })} />
-              <PillGroup label="Card view"
-                description="Compact view shows a 5-line preview with a small thumbnail on the right. Auto uses compact on phones and full on tablet and desktop."
-                value={settings.cardView} options={CARD_VIEW_OPTIONS}
-                onChange={(cardView) => onChange({ cardView })} />
-              <PillGroup label="Collapse articles & social"
-                description="Keep cluster articles and social commentary closed until you expand them."
-                value={settings.collapseSources} options={COLLAPSE_SOURCES_OPTIONS}
-                onChange={(collapseSources) => onChange({ collapseSources })} />
-            </div>
-          </section>
-
-          <section aria-label="Swipe gestures" className="border-t border-border">
-            <h3 className={headingClass}>Swipe gestures</h3>
-            <div className="divide-y divide-border-subtle">
-              <PillGroup label="Swipe right" value={settings.swipeRightAction}
-                options={SWIPE_OPTIONS} onChange={(swipeRightAction) => onChange({ swipeRightAction })} />
-              <PillGroup label="Swipe left" value={settings.swipeLeftAction}
-                options={SWIPE_OPTIONS} onChange={(swipeLeftAction) => onChange({ swipeLeftAction })} />
-            </div>
-          </section>
-
-          <section aria-label="iPhone Duo & layout" className="border-t border-border">
-            <h3 className={headingClass}>iPhone Duo &amp; layout</h3>
-            <div className="divide-y divide-border-subtle">
-              <PillGroup label="Navigation buttons"
-                description="Moves mobile navigation buttons into the side gutter on the iPhone Duo cover screen."
-                value={settings.duoGutterMode} options={GUTTER_OPTIONS}
-                onChange={(duoGutterMode) => onChange({ duoGutterMode })} />
-              <PillGroup label="Reading text size" value={settings.textSize}
-                options={TEXT_SIZE_OPTIONS} onChange={(textSize) => onChange({ textSize })} />
-            </div>
-          </section>
-            </>
-          ) : activeTab === 'prompts' ? (
-            <div className="space-y-3.5 px-4 py-4 sm:px-5">
-              <p className="rounded-lg border border-border-subtle bg-surface/60 px-3.5 py-3 text-[13px] leading-[1.45] text-muted">
-                Changes apply to the next generated story overview, Front Page edition, or topic
-                refresh. Existing summaries keep their current text until regenerated.
-              </p>
-              {isOffline ? (
-                <p role="status" className="rounded-lg border border-border-subtle bg-surface/60 px-3.5 py-3 text-[13px] leading-[1.45] text-muted">
-                  Connect to the server to edit summarization prompts.
-                </p>
-              ) : null}
-              {promptsLoading ? <p role="status" className="text-[13px] text-muted">Loading prompts...</p> : null}
-              {promptsError ? (
-                <div role="alert" className="rounded-lg border border-crimson-border bg-crimson-soft px-3.5 py-3">
-                  <p className="text-[13px] leading-[1.45] text-crimson">{promptsError}</p>
-                  <button type="button" onClick={() => void loadPrompts()} className={`${promptSecondaryClass} mt-2`}>
-                    Retry
-                  </button>
-                </div>
-              ) : null}
-              {prompts?.map((item) => {
-                const value = drafts[item.key] ?? item.prompt
-                const changed = value !== item.prompt
-                const dirty = value.trim() !== item.prompt.trim()
-                const busy = busyKey !== null
-                return (
-                  <section key={item.key} aria-label={item.title} className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h4 className="text-sm font-semibold text-ink">{item.title}</h4>
-                      {item.is_custom ? <span className="inline-flex items-center rounded-full bg-cobalt-soft px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-cobalt">Customized</span> : null}
-                    </div>
-                    <p className="mt-1 text-[13px] leading-[1.45] text-muted">{item.description}</p>
-                    <p className="mt-1 text-[12px] leading-[1.5] text-subtle">{item.output_contract}</p>
-                    <textarea aria-label={item.title} rows={6} value={value} onChange={(event) => updateDraft(item.key, event.target.value)}
-                      className="mt-2.5 w-full resize-y rounded-lg border border-border bg-canvas px-3 py-2 text-sm leading-relaxed text-ink focus:border-cobalt focus:outline-none" />
-                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                      <button type="button" onClick={() => void savePrompt(item)} disabled={!dirty || value.trim().length === 0 || isOffline || busy}
-                        className={promptPrimaryClass}>{busyKey === item.key ? 'Saving...' : 'Save prompt'}</button>
-                      {changed ? <button type="button" onClick={() => { dropDraft(item.key); setSavedKey(null) }} disabled={busy} className={promptSecondaryClass}>Discard</button> : null}
-                      {item.is_custom ? <button type="button" onClick={() => void resetPromptItem(item)} disabled={isOffline || busy} className={promptSecondaryClass}>Reset to default</button> : null}
-                      {savedKey === item.key ? <span role="status" className="text-[13px] text-muted">Saved</span> : null}
-                    </div>
-                    {promptErrors[item.key] ? <p role="alert" className="mt-2 text-[13px] leading-[1.45] text-crimson">{promptErrors[item.key]}</p> : null}
-                  </section>
-                )
-              })}
-            </div>
-          ) : activeTab === 'capture' ? (
-            <div className="space-y-3.5 px-4 py-4 sm:px-5">
-              {isOffline ? <p role="status" className="rounded-lg border border-border-subtle bg-surface/60 px-3.5 py-3 text-[13px] leading-[1.45] text-muted">Connect to the server to manage API tokens.</p> : null}
-              <section aria-label="API tokens" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
-                <h3 className="text-sm font-semibold text-ink">API tokens</h3>
-                <p className="mt-1 text-[13px] leading-[1.45] text-muted">Create a token for Apple Shortcuts, scripts, or other clients. Revoking a token blocks it immediately.</p>
-                <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                  <input aria-label="Token name" placeholder="e.g. iPhone Shortcut" value={tokenName} onChange={(event) => setTokenName(event.target.value)} disabled={isOffline || tokenBusy !== null} className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-border bg-canvas px-3 text-sm text-ink placeholder:text-subtle focus:border-cobalt focus:outline-none sm:min-h-[34px]" />
-                  <button type="button" onClick={() => void createToken()} disabled={isOffline || tokenBusy !== null || tokenName.trim().length === 0} className={promptPrimaryClass}>{tokenBusy === 'create' ? 'Creating...' : 'Create token'}</button>
-                </div>
-                {createdPlaintext ? (
-                  <div className="mt-3 rounded-lg border border-amber-save/30 bg-amber-soft px-3 py-2.5">
-                    <p className="text-[12px] font-medium text-amber-ink">Copy this token now. It will not be shown again.</p>
-                    <div className="mt-1.5">{copyRow(createdPlaintext, 'created', 'Copy token', 'created-token-plaintext')}</div>
-                  </div>
-                ) : null}
-                {tokensLoading ? <p role="status" className="mt-3 text-[13px] text-muted">Loading tokens...</p> : null}
-                {tokensError ? (
-                  <div role="alert" className="mt-3 rounded-lg border border-crimson-border bg-crimson-soft px-3.5 py-3">
-                    <p className="text-[13px] leading-[1.45] text-crimson">{tokensError}</p><button type="button" onClick={() => void loadTokens()} className={`${promptSecondaryClass} mt-2`}>Retry</button>
-                  </div>
-                ) : null}
-                {!tokensLoading && !tokensError && tokens !== null && tokens.length === 0 ? <p className="mt-3 rounded-lg border border-border-subtle bg-canvas px-3 py-2.5 text-[13px] text-muted">No API tokens yet.</p> : null}
-                {tokens !== null && tokens.length > 0 ? (
-                  <ul className="mt-3 divide-y divide-border-subtle rounded-lg border border-border-subtle bg-canvas">
-                    {tokens.map((token) => (
-                      <li key={token.id} className="flex items-center justify-between gap-2 px-3 py-2">
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium text-ink">{token.name}</p>
-                          <p className="mt-0.5 truncate text-[12px] text-subtle">{token.token_prefix}... · Created {token.created_at.slice(0, 10)} · Last used {token.last_used_at ? token.last_used_at.slice(0, 10) : 'Never'}</p>
-                        </div>
-                        <button type="button" onClick={() => void revokeToken(token)} disabled={isOffline || tokenBusy !== null} className={`${promptSecondaryClass} shrink-0`}>{tokenBusy === token.id ? 'Revoking...' : 'Revoke'}</button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-                {tokenActionError ? <p role="alert" className="mt-2 text-[13px] leading-[1.45] text-crimson">{tokenActionError}</p> : null}
-              </section>
-              <section aria-label="iOS Shortcut" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
-                <h3 className="text-sm font-semibold text-ink">iOS / iPadOS / iPhone Duo Shortcut</h3>
-                <ol className="mt-2 list-decimal space-y-1 pl-5 text-[13px] leading-[1.45] text-muted">
-                  <li>Receive URLs from Share Sheet</li>
-                  <li>Get Contents of URL: POST to the endpoint with header Authorization: Bearer &lt;token&gt; and the JSON body.</li>
-                  <li>Show Result</li>
-                </ol>
-                <div className="mt-2.5 space-y-2">
-                  {copyRow(`POST ${origin}/api/saved`, 'endpoint', 'Copy endpoint')}
-                  {copyRow(SHORTCUT_BODY, 'body', 'Copy body')}
-                </div>
-              </section>
-              <section aria-label="Browser bookmarklet" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
-                <h3 className="text-sm font-semibold text-ink">Browser bookmarklet</h3>
-                <p className="mt-1 text-[13px] leading-[1.45] text-muted">Save the current page with your existing browser session. Copy and save as a browser bookmark.</p>
-                <div className="mt-2">{copyRow(bookmarklet, 'bookmarklet', 'Copy bookmarklet', 'bookmarklet-snippet')}</div>
-              </section>
-            </div>
-          ) : activeTab === 'releases' && releaseNotes ? (
-            <div className="space-y-3.5 px-4 py-4 sm:px-5">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="font-serif text-lg font-semibold tracking-[-0.015em] text-ink">Release notes</h3>
-                  <span
-                    data-testid="app-version-badge"
-                    className="inline-flex items-center rounded-full border border-border-subtle bg-surface px-2.5 py-0.5 font-mono text-[11.5px] font-medium tabular-nums text-muted"
-                  >
-                    {APP_VERSION_TAG}
-                  </span>
-                </div>
-                <p className="mt-1 text-[13px] leading-[1.45] text-muted">What's new in Edition. Bundled locally so release notes work offline too.</p>
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+          {showTabs ? (
+            <aside className="shrink-0 border-b border-border bg-surface/50 px-3 py-2 md:flex md:w-44 md:flex-col md:border-b-0 md:border-r md:px-2.5 md:py-3 lg:w-48">
+              <div
+                role="tablist"
+                aria-label="Settings sections"
+                className="no-scrollbar flex flex-row items-center gap-1 overflow-x-auto scroll-px-4 md:flex-col md:items-stretch md:gap-0.5 md:overflow-x-visible md:overflow-y-auto"
+              >
+                {visibleTabs.map((tab) => {
+                  const active = activeTab === tab
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      role="tab"
+                      id={TAB_IDS[tab]}
+                      aria-selected={active}
+                      aria-controls={PANEL_IDS[tab]}
+                      tabIndex={active ? 0 : -1}
+                      onClick={() => requestTabChange(tab)}
+                      onKeyDown={handleTabArrow}
+                      className={tabButtonClass(active)}
+                    >
+                      <span>{TAB_LABELS[tab]}</span>
+                      {tab === 'feeds' && feedIssueCount > 0 ? (
+                        <span
+                          aria-hidden="true"
+                          data-testid="settings-feeds-issue-dot"
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-crimson"
+                        />
+                      ) : null}
+                    </button>
+                  )
+                })}
               </div>
-              <div className="space-y-3">
-                {releaseNotes.map((entry, entryIndex) => (
-                  <article key={`${entry.date}-${entryIndex}`} className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center rounded-full bg-cobalt-soft px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-cobalt">{entry.date}</span>
-                      <h4 className="font-serif text-[17px] font-semibold leading-snug text-ink">{entry.title}</h4>
+            </aside>
+          ) : null}
+
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <div
+              role={showTabs ? 'tabpanel' : undefined}
+              id={showTabs ? PANEL_IDS[activeTab] : undefined}
+              aria-labelledby={showTabs ? TAB_IDS[activeTab] : undefined}
+              className={
+                isCustomPane
+                  ? 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+                  : 'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto'
+              }
+            >
+              {activeTab === 'feeds' && hasFeedsTab ? (
+                <FeedsSettingsPane
+                  ref={feedsPaneRef}
+                  feeds={feeds ?? []}
+                  categories={categories ?? []}
+                  initialEditFeedId={initialEditFeedId}
+                  initialAddFeedOpen={initialAddFeedOpen}
+                  exportOPMLUrl={exportOPMLUrl}
+                  isOffline={isOffline}
+                  onDiscover={onDiscover!}
+                  onCreateFeed={onCreateFeed!}
+                  onUpdateFeed={onUpdateFeed!}
+                  onDeleteFeed={onDeleteFeed!}
+                  onImportOPML={onImportOPML!}
+                />
+              ) : activeTab === 'social' && hasSocialTab ? (
+                <SocialSettingsPane
+                  ref={socialPaneRef}
+                  isOffline={isOffline}
+                  onLoadSocialSources={onLoadSocialSources!}
+                  onConnectFeedback={onConnectFeedback}
+                  onConnectBluesky={onConnectBluesky}
+                  onConnectJSONFeed={onConnectJSONFeed}
+                  onUpdateSocialSource={onUpdateSocialSource}
+                  onDisconnectSocialSource={onDisconnectSocialSource}
+                  onSyncSocialSource={onSyncSocialSource}
+                  onSetSocialAccountMuted={onSetSocialAccountMuted}
+                />
+              ) : showUxPanel ? (
+                <>
+                  <section aria-label="Appearance">
+                    <h3 className={headingClass}>Appearance</h3>
+                    <div className="divide-y divide-border-subtle">
+                      <PillGroup label="Theme"
+                        description="Match device follows your system light and dark appearance automatically."
+                        value={settings.theme} options={THEME_OPTIONS}
+                        onChange={(theme) => onChange({ theme })} />
                     </div>
-                    {entry.sections.map((section, sectionIndex) => (
-                      <section key={`${section.heading}-${sectionIndex}`} className="mt-3">
-                        <h5 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">{section.heading}</h5>
-                        <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px] leading-[1.55] text-prose">
-                          {section.items.map((segments, itemIndex) => (
-                            <li key={itemIndex}>
-                              {segments.map((segment, segmentIndex) =>
-                                segment.kind === 'strong' ? (
-                                  <strong key={segmentIndex} className="font-semibold text-ink">{segment.text}</strong>
-                                ) : segment.kind === 'code' ? (
-                                  <code key={segmentIndex} className="rounded border border-border bg-canvas px-1.5 py-0.5 font-mono text-[12px] text-ink">{segment.text}</code>
-                                ) : (
-                                  <span key={segmentIndex}>{segment.text}</span>
-                                ),
-                              )}
+                  </section>
+
+                  <section aria-label="Reading" className="border-t border-border">
+                    <h3 className={headingClass}>Reading</h3>
+                    <div className="divide-y divide-border-subtle">
+                      <SwitchRow id="settings-mark-read" label="Mark read on scroll"
+                        description="Automatically mark posts read as you scroll past them."
+                        checked={settings.autoMarkReadOnScroll}
+                        onToggle={(autoMarkReadOnScroll) => onChange({ autoMarkReadOnScroll })} />
+                      <PillGroup label="Card view"
+                        description="Compact view shows a 5-line preview with a small thumbnail on the right. Auto uses compact on phones and full on tablet and desktop."
+                        value={settings.cardView} options={CARD_VIEW_OPTIONS}
+                        onChange={(cardView) => onChange({ cardView })} />
+                      <PillGroup label="Collapse articles & social"
+                        description="Keep cluster articles and social commentary closed until you expand them."
+                        value={settings.collapseSources} options={COLLAPSE_SOURCES_OPTIONS}
+                        onChange={(collapseSources) => onChange({ collapseSources })} />
+                    </div>
+                  </section>
+
+                  <section aria-label="Swipe gestures" className="border-t border-border">
+                    <h3 className={headingClass}>Swipe gestures</h3>
+                    <div className="divide-y divide-border-subtle">
+                      <PillGroup label="Swipe right" value={settings.swipeRightAction}
+                        options={SWIPE_OPTIONS} onChange={(swipeRightAction) => onChange({ swipeRightAction })} />
+                      <PillGroup label="Swipe left" value={settings.swipeLeftAction}
+                        options={SWIPE_OPTIONS} onChange={(swipeLeftAction) => onChange({ swipeLeftAction })} />
+                    </div>
+                  </section>
+
+                  <section aria-label="iPhone Duo & layout" className="border-t border-border">
+                    <h3 className={headingClass}>iPhone Duo &amp; layout</h3>
+                    <div className="divide-y divide-border-subtle">
+                      <PillGroup label="Navigation buttons"
+                        description="Moves mobile navigation buttons into the side gutter on the iPhone Duo cover screen."
+                        value={settings.duoGutterMode} options={GUTTER_OPTIONS}
+                        onChange={(duoGutterMode) => onChange({ duoGutterMode })} />
+                      <PillGroup label="Reading text size" value={settings.textSize}
+                        options={TEXT_SIZE_OPTIONS} onChange={(textSize) => onChange({ textSize })} />
+                    </div>
+                  </section>
+                </>
+              ) : activeTab === 'prompts' ? (
+                <div className="mx-auto w-full max-w-2xl space-y-3.5 px-4 py-4 sm:px-5">
+                  <p className="rounded-lg border border-border-subtle bg-surface/60 px-3.5 py-3 text-[13px] leading-[1.45] text-muted">
+                    Changes apply to the next generated story overview, Front Page edition, or topic
+                    refresh. Existing summaries keep their current text until regenerated.
+                  </p>
+                  {isOffline ? (
+                    <p role="status" className="rounded-lg border border-border-subtle bg-surface/60 px-3.5 py-3 text-[13px] leading-[1.45] text-muted">
+                      Connect to the server to edit summarization prompts.
+                    </p>
+                  ) : null}
+                  {promptsLoading ? <p role="status" className="text-[13px] text-muted">Loading prompts...</p> : null}
+                  {promptsError ? (
+                    <div role="alert" className="rounded-lg border border-crimson-border bg-crimson-soft px-3.5 py-3">
+                      <p className="text-[13px] leading-[1.45] text-crimson">{promptsError}</p>
+                      <button type="button" onClick={() => void loadPrompts()} className={`${promptSecondaryClass} mt-2`}>
+                        Retry
+                      </button>
+                    </div>
+                  ) : null}
+                  {prompts?.map((item) => {
+                    const value = drafts[item.key] ?? item.prompt
+                    const changed = value !== item.prompt
+                    const dirty = value.trim() !== item.prompt.trim()
+                    const busy = busyKey !== null
+                    return (
+                      <section key={item.key} aria-label={item.title} className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h4 className="text-sm font-semibold text-ink">{item.title}</h4>
+                          {item.is_custom ? <span className="inline-flex items-center rounded-full bg-cobalt-soft px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-cobalt">Customized</span> : null}
+                        </div>
+                        <p className="mt-1 text-[13px] leading-[1.45] text-muted">{item.description}</p>
+                        <p className="mt-1 text-[12px] leading-[1.5] text-subtle">{item.output_contract}</p>
+                        <textarea aria-label={item.title} rows={6} value={value} onChange={(event) => updateDraft(item.key, event.target.value)}
+                          className="mt-2.5 w-full resize-y rounded-lg border border-border bg-canvas px-3 py-2 text-sm leading-relaxed text-ink focus:border-cobalt focus:outline-none" />
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          <button type="button" onClick={() => void savePrompt(item)} disabled={!dirty || value.trim().length === 0 || isOffline || busy}
+                            className={promptPrimaryClass}>{busyKey === item.key ? 'Saving...' : 'Save prompt'}</button>
+                          {changed ? <button type="button" onClick={() => { dropDraft(item.key); setSavedKey(null) }} disabled={busy} className={promptSecondaryClass}>Discard</button> : null}
+                          {item.is_custom ? <button type="button" onClick={() => void resetPromptItem(item)} disabled={isOffline || busy} className={promptSecondaryClass}>Reset to default</button> : null}
+                          {savedKey === item.key ? <span role="status" className="text-[13px] text-muted">Saved</span> : null}
+                        </div>
+                        {promptErrors[item.key] ? <p role="alert" className="mt-2 text-[13px] leading-[1.45] text-crimson">{promptErrors[item.key]}</p> : null}
+                      </section>
+                    )
+                  })}
+                </div>
+              ) : activeTab === 'capture' ? (
+                <div className="mx-auto w-full max-w-2xl space-y-3.5 px-4 py-4 sm:px-5">
+                  {isOffline ? <p role="status" className="rounded-lg border border-border-subtle bg-surface/60 px-3.5 py-3 text-[13px] leading-[1.45] text-muted">Connect to the server to manage API tokens.</p> : null}
+                  <section aria-label="API tokens" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
+                    <h3 className="text-sm font-semibold text-ink">API tokens</h3>
+                    <p className="mt-1 text-[13px] leading-[1.45] text-muted">Create a token for Apple Shortcuts, scripts, or other clients. Revoking a token blocks it immediately.</p>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      <input aria-label="Token name" placeholder="e.g. iPhone Shortcut" value={tokenName} onChange={(event) => setTokenName(event.target.value)} disabled={isOffline || tokenBusy !== null} className="min-h-[44px] min-w-0 flex-1 rounded-lg border border-border bg-canvas px-3 text-sm text-ink placeholder:text-subtle focus:border-cobalt focus:outline-none sm:min-h-[34px]" />
+                      <button type="button" onClick={() => void createToken()} disabled={isOffline || tokenBusy !== null || tokenName.trim().length === 0} className={promptPrimaryClass}>{tokenBusy === 'create' ? 'Creating...' : 'Create token'}</button>
+                    </div>
+                    {createdPlaintext ? (
+                      <div className="mt-3 rounded-lg border border-amber-save/30 bg-amber-soft px-3 py-2.5">
+                        <p className="text-[12px] font-medium text-amber-ink">Copy this token now. It will not be shown again.</p>
+                        <div className="mt-1.5">{copyRow(createdPlaintext, 'created', 'Copy token', 'created-token-plaintext')}</div>
+                      </div>
+                    ) : null}
+                    {tokensLoading ? <p role="status" className="mt-3 text-[13px] text-muted">Loading tokens...</p> : null}
+                    {tokensError ? (
+                      <div role="alert" className="mt-3 rounded-lg border border-crimson-border bg-crimson-soft px-3.5 py-3">
+                        <p className="text-[13px] leading-[1.45] text-crimson">{tokensError}</p><button type="button" onClick={() => void loadTokens()} className={`${promptSecondaryClass} mt-2`}>Retry</button>
+                      </div>
+                    ) : null}
+                    {!tokensLoading && !tokensError && tokens !== null && tokens.length === 0 ? <p className="mt-3 rounded-lg border border-border-subtle bg-canvas px-3 py-2.5 text-[13px] text-muted">No API tokens yet.</p> : null}
+                    {tokens !== null && tokens.length > 0 ? (
+                      <ul className="mt-3 divide-y divide-border-subtle rounded-lg border border-border-subtle bg-canvas">
+                        {tokens.map((token) => (
+                          <li key={token.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-medium text-ink">{token.name}</p>
+                              <p className="mt-0.5 truncate text-[12px] text-subtle">{token.token_prefix}... · Created {token.created_at.slice(0, 10)} · Last used {token.last_used_at ? token.last_used_at.slice(0, 10) : 'Never'}</p>
+                            </div>
+                            <button type="button" onClick={() => void revokeToken(token)} disabled={isOffline || tokenBusy !== null} className={`${promptSecondaryClass} shrink-0`}>{tokenBusy === token.id ? 'Revoking...' : 'Revoke'}</button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    {tokenActionError ? <p role="alert" className="mt-2 text-[13px] leading-[1.45] text-crimson">{tokenActionError}</p> : null}
+                  </section>
+                  <section aria-label="iOS Shortcut" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
+                    <h3 className="text-sm font-semibold text-ink">iOS / iPadOS / iPhone Duo Shortcut</h3>
+                    <ol className="mt-2 list-decimal space-y-1 pl-5 text-[13px] leading-[1.45] text-muted">
+                      <li>Receive URLs from Share Sheet</li>
+                      <li>Get Contents of URL: POST to the endpoint with header Authorization: Bearer &lt;token&gt; and the JSON body.</li>
+                      <li>Show Result</li>
+                    </ol>
+                    <div className="mt-2.5 space-y-2">
+                      {copyRow(`POST ${origin}/api/saved`, 'endpoint', 'Copy endpoint')}
+                      {copyRow(SHORTCUT_BODY, 'body', 'Copy body')}
+                    </div>
+                  </section>
+                  <section aria-label="Browser bookmarklet" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
+                    <h3 className="text-sm font-semibold text-ink">Browser bookmarklet</h3>
+                    <p className="mt-1 text-[13px] leading-[1.45] text-muted">Save the current page with your existing browser session. Copy and save as a browser bookmark.</p>
+                    <div className="mt-2">{copyRow(bookmarklet, 'bookmarklet', 'Copy bookmarklet', 'bookmarklet-snippet')}</div>
+                  </section>
+                </div>
+              ) : activeTab === 'releases' && releaseNotes ? (
+                <div className="mx-auto w-full max-w-2xl space-y-3.5 px-4 py-4 sm:px-5">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-serif text-lg font-semibold tracking-[-0.015em] text-ink">Release notes</h3>
+                      <span
+                        data-testid="app-version-badge"
+                        className="inline-flex items-center rounded-full border border-border-subtle bg-surface px-2.5 py-0.5 font-mono text-[11.5px] font-medium tabular-nums text-muted"
+                      >
+                        {APP_VERSION_TAG}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[13px] leading-[1.45] text-muted">What's new in Edition. Bundled locally so release notes work offline too.</p>
+                  </div>
+                  <div className="space-y-3">
+                    {releaseNotes.map((entry, entryIndex) => (
+                      <article key={`${entry.date}-${entryIndex}`} className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center rounded-full bg-cobalt-soft px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-cobalt">{entry.date}</span>
+                          <h4 className="font-serif text-[17px] font-semibold leading-snug text-ink">{entry.title}</h4>
+                        </div>
+                        {entry.sections.map((section, sectionIndex) => (
+                          <section key={`${section.heading}-${sectionIndex}`} className="mt-3">
+                            <h5 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted">{section.heading}</h5>
+                            <ul className="mt-1.5 list-disc space-y-1 pl-5 text-[13px] leading-[1.55] text-prose">
+                              {section.items.map((segments, itemIndex) => (
+                                <li key={itemIndex}>
+                                  {segments.map((segment, segmentIndex) =>
+                                    segment.kind === 'strong' ? (
+                                      <strong key={segmentIndex} className="font-semibold text-ink">{segment.text}</strong>
+                                    ) : segment.kind === 'code' ? (
+                                      <code key={segmentIndex} className="rounded border border-border bg-canvas px-1.5 py-0.5 font-mono text-[12px] text-ink">{segment.text}</code>
+                                    ) : (
+                                      <span key={segmentIndex}>{segment.text}</span>
+                                    ),
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          </section>
+                        ))}
+                      </article>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="mx-auto w-full max-w-2xl space-y-3.5 px-4 py-4 sm:px-5">
+                  <section aria-label="Session" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
+                    <h3 className="text-sm font-semibold text-ink">Session</h3>
+                    {auth?.username ? <p className="mt-1 text-[13px] leading-[1.45] text-muted">Signed in as <span className="font-medium text-ink">{auth.username}</span></p> : null}
+                    <p className="mt-1 text-[13px] leading-[1.45] text-muted">{signInMethod}</p>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      {onLogout ? <button type="button" onClick={() => void signOut(onLogout)} disabled={logoutBusy} className={promptSecondaryClass}>{logoutBusy ? 'Signing out...' : 'Sign out'}</button> : null}
+                      {onLogoutAll && auth?.username ? <button type="button" onClick={() => void signOut(onLogoutAll)} disabled={logoutBusy} className={promptSecondaryClass}>Sign out everywhere</button> : null}
+                    </div>
+                  </section>
+
+                  {onLoadPasskeys ? (
+                    <section aria-label="Passkeys" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
+                      <h3 className="text-sm font-semibold text-ink">Passkeys</h3>
+                      <p className="mt-1 text-[13px] leading-[1.45] text-muted">Sign in without a password using this device's screen lock.</p>
+                      {!canUsePasskeys ? <p role="status" className="mt-2 rounded-lg border border-border-subtle bg-surface/60 px-3 py-2 text-[13px] leading-[1.45] text-muted">Passkeys require HTTPS (open Edition over Tailscale HTTPS).</p> : null}
+                      {isOffline ? <p role="status" className="mt-2 rounded-lg border border-border-subtle bg-surface/60 px-3 py-2 text-[13px] leading-[1.45] text-muted">Connect to the server to manage passkeys.</p> : null}
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                        <input aria-label="Passkey name" placeholder="e.g. MacBook Pro or iPhone Duo" value={passkeyName} onChange={(event) => setPasskeyName(event.target.value)} disabled={isOffline || passkeyBusy !== null} className={`${accountFieldClass} flex-1`} />
+                        <button type="button" onClick={() => void registerPasskey()} disabled={isOffline || passkeyBusy !== null || !canUsePasskeys} className={promptPrimaryClass}>{passkeyBusy === 'register' ? 'Adding...' : 'Add passkey'}</button>
+                      </div>
+                      {passkeyMessage ? <p role="status" className="mt-2 text-[13px] leading-[1.45] text-muted">{passkeyMessage}</p> : null}
+                      {passkeyActionError ? <p role="alert" className="mt-2 text-[13px] leading-[1.45] text-crimson">{passkeyActionError}</p> : null}
+                      {passkeysError ? <div role="alert" className="mt-3 rounded-lg border border-crimson-border bg-crimson-soft px-3.5 py-3"><p className="text-[13px] leading-[1.45] text-crimson">{passkeysError}</p><button type="button" onClick={() => void loadPasskeys()} className={`${promptSecondaryClass} mt-2`}>Retry</button></div> : null}
+                      {!passkeysLoading && !passkeysError && passkeys !== null && passkeys.length === 0 ? <p className="mt-3 rounded-lg border border-border-subtle bg-canvas px-3 py-2.5 text-[13px] text-muted">No passkeys registered yet.</p> : null}
+                      {passkeys !== null && passkeys.length > 0 ? (
+                        <ul className="mt-3 divide-y divide-border-subtle rounded-lg border border-border-subtle bg-canvas">
+                          {passkeys.map((item) => (
+                            <li key={item.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-medium text-ink">{item.name}</p>
+                                <p className="mt-0.5 truncate text-[12px] text-subtle">Created {item.created_at.slice(0, 10)} · Last used {item.last_used_at ? item.last_used_at.slice(0, 10) : 'Never'}</p>
+                              </div>
+                              <button type="button" onClick={() => void removePasskey(item)} disabled={isOffline || passkeyBusy !== null} className={`${promptSecondaryClass} shrink-0`}>{passkeyBusy === item.id ? 'Removing...' : 'Remove'}</button>
                             </li>
                           ))}
                         </ul>
-                      </section>
-                    ))}
-                  </article>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3.5 px-4 py-4 sm:px-5">
-              <section aria-label="Session" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
-                <h3 className="text-sm font-semibold text-ink">Session</h3>
-                {auth?.username ? <p className="mt-1 text-[13px] leading-[1.45] text-muted">Signed in as <span className="font-medium text-ink">{auth.username}</span></p> : null}
-                <p className="mt-1 text-[13px] leading-[1.45] text-muted">{signInMethod}</p>
-                <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                  {onLogout ? <button type="button" onClick={() => void signOut(onLogout)} disabled={logoutBusy} className={promptSecondaryClass}>{logoutBusy ? 'Signing out...' : 'Sign out'}</button> : null}
-                  {onLogoutAll && auth?.username ? <button type="button" onClick={() => void signOut(onLogoutAll)} disabled={logoutBusy} className={promptSecondaryClass}>Sign out everywhere</button> : null}
-                </div>
-              </section>
-
-              {onLoadPasskeys ? (
-                <section aria-label="Passkeys" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
-                  <h3 className="text-sm font-semibold text-ink">Passkeys</h3>
-                  <p className="mt-1 text-[13px] leading-[1.45] text-muted">Sign in without a password using this device's screen lock.</p>
-                  {!canUsePasskeys ? <p role="status" className="mt-2 rounded-lg border border-border-subtle bg-surface/60 px-3 py-2 text-[13px] leading-[1.45] text-muted">Passkeys require HTTPS (open Edition over Tailscale HTTPS).</p> : null}
-                  {isOffline ? <p role="status" className="mt-2 rounded-lg border border-border-subtle bg-surface/60 px-3 py-2 text-[13px] leading-[1.45] text-muted">Connect to the server to manage passkeys.</p> : null}
-                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                    <input aria-label="Passkey name" placeholder="e.g. MacBook Pro or iPhone Duo" value={passkeyName} onChange={(event) => setPasskeyName(event.target.value)} disabled={isOffline || passkeyBusy !== null} className={`${accountFieldClass} flex-1`} />
-                    <button type="button" onClick={() => void registerPasskey()} disabled={isOffline || passkeyBusy !== null || !canUsePasskeys} className={promptPrimaryClass}>{passkeyBusy === 'register' ? 'Adding...' : 'Add passkey'}</button>
-                  </div>
-                  {passkeyMessage ? <p role="status" className="mt-2 text-[13px] leading-[1.45] text-muted">{passkeyMessage}</p> : null}
-                  {passkeyActionError ? <p role="alert" className="mt-2 text-[13px] leading-[1.45] text-crimson">{passkeyActionError}</p> : null}
-                  {passkeysError ? <div role="alert" className="mt-3 rounded-lg border border-crimson-border bg-crimson-soft px-3.5 py-3"><p className="text-[13px] leading-[1.45] text-crimson">{passkeysError}</p><button type="button" onClick={() => void loadPasskeys()} className={`${promptSecondaryClass} mt-2`}>Retry</button></div> : null}
-                  {!passkeysLoading && !passkeysError && passkeys !== null && passkeys.length === 0 ? <p className="mt-3 rounded-lg border border-border-subtle bg-canvas px-3 py-2.5 text-[13px] text-muted">No passkeys registered yet.</p> : null}
-                  {passkeys !== null && passkeys.length > 0 ? (
-                    <ul className="mt-3 divide-y divide-border-subtle rounded-lg border border-border-subtle bg-canvas">
-                      {passkeys.map((item) => (
-                        <li key={item.id} className="flex items-center justify-between gap-2 px-3 py-2">
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-medium text-ink">{item.name}</p>
-                            <p className="mt-0.5 truncate text-[12px] text-subtle">Created {item.created_at.slice(0, 10)} · Last used {item.last_used_at ? item.last_used_at.slice(0, 10) : 'Never'}</p>
-                          </div>
-                          <button type="button" onClick={() => void removePasskey(item)} disabled={isOffline || passkeyBusy !== null} className={`${promptSecondaryClass} shrink-0`}>{passkeyBusy === item.id ? 'Removing...' : 'Remove'}</button>
-                        </li>
-                      ))}
-                    </ul>
+                      ) : null}
+                    </section>
                   ) : null}
-                </section>
-              ) : null}
 
-              {onChangePassword && auth?.username ? (
-                <section aria-label="Change password" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
-                  <h3 className="text-sm font-semibold text-ink">Change password</h3>
-                  <p className="mt-1 text-[13px] leading-[1.45] text-muted">Updating your password signs out every other session.</p>
-                  <div className="mt-2.5 space-y-2">
-                    <input aria-label="Current password" placeholder="Current password" type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} disabled={isOffline || passwordBusy} className={accountFieldClass} />
-                    <input aria-label="New password" placeholder="New password (8+ characters)" type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} disabled={isOffline || passwordBusy} className={accountFieldClass} />
-                    <input aria-label="Confirm new password" placeholder="Confirm new password" type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} disabled={isOffline || passwordBusy} className={accountFieldClass} />
-                    <button type="button" onClick={() => void updatePassword()} disabled={isOffline || passwordBusy} className={promptPrimaryClass}>{passwordBusy ? 'Updating...' : 'Update password'}</button>
-                  </div>
-                  {passwordMessage ? <p role="status" className="mt-2 text-[13px] leading-[1.45] text-muted">{passwordMessage}</p> : null}
-                  {passwordError ? <p role="alert" className="mt-2 text-[13px] leading-[1.45] text-crimson">{passwordError}</p> : null}
-                </section>
-              ) : null}
+                  {onChangePassword && auth?.username ? (
+                    <section aria-label="Change password" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
+                      <h3 className="text-sm font-semibold text-ink">Change password</h3>
+                      <p className="mt-1 text-[13px] leading-[1.45] text-muted">Updating your password signs out every other session.</p>
+                      <div className="mt-2.5 space-y-2">
+                        <input aria-label="Current password" placeholder="Current password" type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} disabled={isOffline || passwordBusy} className={accountFieldClass} />
+                        <input aria-label="New password" placeholder="New password (8+ characters)" type="password" autoComplete="new-password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} disabled={isOffline || passwordBusy} className={accountFieldClass} />
+                        <input aria-label="Confirm new password" placeholder="Confirm new password" type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} disabled={isOffline || passwordBusy} className={accountFieldClass} />
+                        <button type="button" onClick={() => void updatePassword()} disabled={isOffline || passwordBusy} className={promptPrimaryClass}>{passwordBusy ? 'Updating...' : 'Update password'}</button>
+                      </div>
+                      {passwordMessage ? <p role="status" className="mt-2 text-[13px] leading-[1.45] text-muted">{passwordMessage}</p> : null}
+                      {passwordError ? <p role="alert" className="mt-2 text-[13px] leading-[1.45] text-crimson">{passwordError}</p> : null}
+                    </section>
+                  ) : null}
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        <div className={`flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-surface/40 px-4 py-3 sm:px-5 ${showUxPanel ? 'justify-between' : 'justify-end'}`}>
-          {confirmDiscardOpen ? (
-            <div role="status" className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface/70 px-3 py-2 text-[13px] leading-[1.45] text-muted">
-              <p>You have unsaved prompt changes.</p>
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="button" onClick={() => setConfirmDiscardOpen(false)}
-                  className={`${confirmButtonClass} border border-border bg-canvas text-prose hover:bg-surface-hover hover:text-ink`}>
-                  Keep editing
-                </button>
-                <button type="button" onClick={() => { setConfirmDiscardOpen(false); onClose() }}
-                  className={`${confirmButtonClass} bg-cobalt-fill text-white hover:bg-cobalt-fill-hover`}>
-                  Discard &amp; close
+            {showPaneFooter ? (
+              <div className={`flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-surface/40 px-4 py-3 sm:px-5 ${showUxPanel ? 'justify-between' : 'justify-end'}`}>
+                {pendingDiscardAction ? (
+                  <div role="status" className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface/70 px-3 py-2 text-[13px] leading-[1.45] text-muted">
+                    <p>You have unsaved prompt changes.</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPendingDiscardAction(null)}
+                        className={`${confirmButtonClass} border border-border bg-canvas text-prose hover:bg-surface-hover hover:text-ink`}
+                      >
+                        Keep editing
+                      </button>
+                      <button
+                        type="button"
+                        onClick={confirmDiscard}
+                        className={`${confirmButtonClass} bg-cobalt-fill text-white hover:bg-cobalt-fill-hover`}
+                      >
+                        {pendingDiscardAction.type === 'tab' ? 'Discard & switch' : 'Discard & close'}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+                {showUxPanel ? (
+                  <button
+                    type="button"
+                    onClick={onReset}
+                    className={`${footerButtonClass} border border-border bg-canvas text-prose hover:bg-surface-hover hover:text-ink`}
+                  >
+                    Reset to defaults
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={requestClose}
+                  className={`${footerButtonClass} bg-cobalt-fill px-4 text-white hover:bg-cobalt-fill-hover`}
+                >
+                  Done
                 </button>
               </div>
-            </div>
-          ) : null}
-          {showUxPanel ? (
-            <button type="button" onClick={onReset}
-              className={`${footerButtonClass} border border-border bg-canvas text-prose hover:bg-surface-hover hover:text-ink`}>
-              Reset to defaults
-            </button>
-          ) : null}
-          <button type="button" onClick={requestClose}
-            className={`${footerButtonClass} bg-cobalt-fill px-4 text-white hover:bg-cobalt-fill-hover`}>
-            Done
-          </button>
+            ) : null}
+          </div>
         </div>
       </div>
     </div>

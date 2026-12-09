@@ -3,7 +3,6 @@ import type { JSX } from 'react'
 import { apiClient } from './api/client'
 import type { Article, StreamItem, StreamScope } from './api/types'
 import { DeviceApproveScreen } from './components/DeviceApproveScreen'
-import { FeedManagerModal } from './components/FeedManagerModal'
 import { FrontPage } from './components/FrontPage'
 import {
   IconArrowLeft,
@@ -19,7 +18,7 @@ import { MobileTabBar } from './components/MobileTabBar'
 import { PasskeyPromptModal } from './components/PasskeyPromptModal'
 import { QuickSwitcher } from './components/QuickSwitcher'
 import { SaveUrlBar } from './components/SaveUrlBar'
-import { SettingsModal } from './components/SettingsModal'
+import { SettingsModal, type SettingsTab } from './components/SettingsModal'
 import { SetupScreen } from './components/SetupScreen'
 import { ShortcutsModal } from './components/ShortcutsModal'
 import { Sidebar } from './components/Sidebar'
@@ -265,9 +264,10 @@ function Reader({
   >(new Set<number>())
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('ux')
+  const [settingsEditFeedId, setSettingsEditFeedId] = useState<number | null>(null)
+  const [settingsAddFeedOpen, setSettingsAddFeedOpen] = useState(false)
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false)
-  const [feedManagerOpen, setFeedManagerOpen] = useState(false)
-  const [editFeedId, setEditFeedId] = useState<number | null>(null)
   const [confirmingHeaderDelete, setConfirmingHeaderDelete] = useState(false)
   const [deletingHeaderFeed, setDeletingHeaderFeed] = useState(false)
   const [topicManagerOpen, setTopicManagerOpen] = useState(false)
@@ -305,7 +305,6 @@ function Reader({
   const autoReadEnabled =
     settings.autoMarkReadOnScroll &&
     (scope === 'all' || scope === 'topic' || scope === 'feed' || scope === 'social') &&
-    !feedManagerOpen &&
     !topicManagerOpen &&
     !settingsOpen &&
     !shortcutsOpen &&
@@ -863,11 +862,6 @@ function Reader({
       setShortcutsOpen(false)
       return
     }
-    if (feedManagerOpen) {
-      setFeedManagerOpen(false)
-      setEditFeedId(null)
-      return
-    }
     const item = items[focus.itemIndex]
     if (item && focus.subIndex !== null) {
       const article =
@@ -908,7 +902,6 @@ function Reader({
 
   useKeyboardNav({
     enabled:
-      !feedManagerOpen &&
       !topicManagerOpen &&
       !shortcutsOpen &&
       !quickSwitcherOpen &&
@@ -970,6 +963,8 @@ function Reader({
     store.scope === 'feed' && store.scopeId != null
       ? (store.sidebar?.feeds.find((feed) => feed.id === store.scopeId) ?? null)
       : null
+  const isActiveSocialFeed = activeFeed?.kind === 'social'
+  const isActiveRssFeed = activeFeed != null && !isActiveSocialFeed
   const activeTopic =
     store.scope === 'topic' && store.scopeId != null
       ? (store.sidebar?.topics.find((topic) => topic.id === store.scopeId) ?? null)
@@ -1003,10 +998,22 @@ function Reader({
     setConfirmingHeaderTopicDelete(false)
   }, [store.scope, store.scopeId])
 
-  function openFeedManager(feedId: number | null = null): void {
+  function openSettings(
+    tab: SettingsTab = 'ux',
+    opts?: { editFeedId?: number | null; addFeedOpen?: boolean },
+  ): void {
     setMobileOpen(false)
-    setEditFeedId(feedId)
-    setFeedManagerOpen(true)
+    setSettingsInitialTab(tab)
+    setSettingsEditFeedId(opts?.editFeedId ?? null)
+    setSettingsAddFeedOpen(Boolean(opts?.addFeedOpen))
+    setSettingsOpen(true)
+  }
+
+  function closeSettings(): void {
+    setSettingsOpen(false)
+    setSettingsInitialTab('ux')
+    setSettingsEditFeedId(null)
+    setSettingsAddFeedOpen(false)
   }
 
   function openTopicManager(topicId: number | null = null): void {
@@ -1018,7 +1025,6 @@ function Reader({
   const pullToRefresh = usePullToRefresh({
     onRefresh: () => store.syncNow(),
     disabled:
-      feedManagerOpen ||
       topicManagerOpen ||
       settingsOpen ||
       shortcutsOpen ||
@@ -1151,8 +1157,8 @@ function Reader({
         onTopicFeedback={(topicId, value) =>
           void store.setFeedback('topic', topicId, value)
         }
-        onAddFeed={() => openFeedManager(null)}
-        onOpenSettings={() => { setMobileOpen(false); setSettingsOpen(true) }}
+        onAddFeed={() => openSettings('feeds', { addFeedOpen: true })}
+        onOpenSettings={() => openSettings('ux')}
         onManageTopics={() => openTopicManager(null)}
         syncMeta={store.syncMeta}
         syncing={store.syncing}
@@ -1215,12 +1221,23 @@ function Reader({
             </>
           ) : null}
           <div className="ml-auto flex min-w-0 items-center gap-1.5 lg:gap-2">
-            {activeFeed ? (
+            {isActiveSocialFeed ? (
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Social settings"
+                  onClick={() => openSettings('social')}
+                  className="h-8 shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
+                >
+                  Social settings
+                </button>
+              </div>
+            ) : isActiveRssFeed ? (
               <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
                   aria-label="Edit feed"
-                  onClick={() => openFeedManager(activeFeed.id)}
+                  onClick={() => openSettings('feeds', { editFeedId: activeFeed.id })}
                   className="h-8 shrink-0 rounded-lg border border-border bg-canvas px-2.5 text-[13px] font-medium text-prose transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
                 >
                   Edit
@@ -1367,7 +1384,7 @@ function Reader({
             <button
               type="button"
               aria-label="Settings"
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => openSettings('ux')}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border text-muted transition-colors duration-150 hover:bg-surface-hover hover:text-ink"
             >
               <IconSettings className="h-4 w-4" />
@@ -1421,7 +1438,7 @@ function Reader({
                 <button
                   type="button"
                   aria-label="Settings"
-                  onClick={() => setSettingsOpen(true)}
+                  onClick={() => openSettings('ux')}
                   className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cobalt"
                 >
                   <span className="edition-glass-orb">
@@ -1537,12 +1554,20 @@ function Reader({
                           />
                         </>
                       ) : null}
-                      {activeFeed ? (
+                      {isActiveSocialFeed ? (
+                        <StreamOptionButton
+                          label="Social settings"
+                          onClick={() => {
+                            setMobileStreamMenuOpen(false)
+                            openSettings('social')
+                          }}
+                        />
+                      ) : isActiveRssFeed ? (
                         <StreamOptionButton
                           label="Edit feed"
                           onClick={() => {
                             setMobileStreamMenuOpen(false)
-                            openFeedManager(activeFeed.id)
+                            openSettings('feeds', { editFeedId: activeFeed.id })
                           }}
                         />
                       ) : null}
@@ -1852,15 +1877,38 @@ function Reader({
           )
         }}
       />
-      <FeedManagerModal
-        open={feedManagerOpen}
+      <TopicManagerModal
+        open={topicManagerOpen}
+        topics={store.sidebar?.topics ?? []}
+        initialEditTopicId={editTopicId}
+        onClose={() => {
+          setTopicManagerOpen(false)
+          setEditTopicId(null)
+        }}
+        onCreateTopic={async (input) => {
+          await apiClient.createTopic(input)
+          await store.refreshSidebar()
+        }}
+        onUpdateTopic={async (id, patch) => {
+          await apiClient.updateTopic(id, patch)
+          await store.refreshSidebar()
+        }}
+        onDeleteTopic={deleteTopicById}
+        onPreviewTopic={apiClient.previewTopic}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        onChange={updateSettings}
+        onReset={resetSettings}
+        onClose={closeSettings}
+        isOffline={store.isOffline}
+        initialTab={settingsInitialTab}
+        initialEditFeedId={settingsEditFeedId}
+        initialAddFeedOpen={settingsAddFeedOpen}
         feeds={store.sidebar?.feeds ?? []}
         categories={store.sidebar?.categories ?? []}
-        initialEditFeedId={editFeedId}
-        onClose={() => {
-          setFeedManagerOpen(false)
-          setEditFeedId(null)
-        }}
         exportOPMLUrl={apiClient.exportOPMLUrl}
         onDiscover={apiClient.discoverFeeds}
         onCreateFeed={async (input) => {
@@ -1877,6 +1925,11 @@ function Reader({
           await store.refreshSidebar()
         }}
         onLoadSocialSources={apiClient.listSocialSources}
+        onConnectFeedback={async (input) => {
+          const source = await apiClient.connectFeedback(input)
+          await Promise.all([store.refreshSidebar(), store.refresh()])
+          return source
+        }}
         onConnectBluesky={async (input) => {
           const source = await apiClient.connectBluesky(input)
           await Promise.all([store.refreshSidebar(), store.refresh()])
@@ -1907,34 +1960,6 @@ function Reader({
           await store.refresh()
           return account
         }}
-      />
-      <TopicManagerModal
-        open={topicManagerOpen}
-        topics={store.sidebar?.topics ?? []}
-        initialEditTopicId={editTopicId}
-        onClose={() => {
-          setTopicManagerOpen(false)
-          setEditTopicId(null)
-        }}
-        onCreateTopic={async (input) => {
-          await apiClient.createTopic(input)
-          await store.refreshSidebar()
-        }}
-        onUpdateTopic={async (id, patch) => {
-          await apiClient.updateTopic(id, patch)
-          await store.refreshSidebar()
-        }}
-        onDeleteTopic={deleteTopicById}
-        onPreviewTopic={apiClient.previewTopic}
-      />
-
-      <SettingsModal
-        open={settingsOpen}
-        settings={settings}
-        onChange={updateSettings}
-        onReset={resetSettings}
-        onClose={() => setSettingsOpen(false)}
-        isOffline={store.isOffline}
         auth={store.auth}
         onLoadPrompts={apiClient.getPrompts}
         onSavePrompt={apiClient.updatePrompt}

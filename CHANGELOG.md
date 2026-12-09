@@ -2,11 +2,16 @@
 
 All notable user-facing changes to Edition are documented here. **Settings -> Releases** renders these release notes directly from this file, including offline.
 
-## 2026-12-09: JSON Feed Social Sources and Atom Poller Upgrades
+## 2026-12-09: Native Feedback Integration, Social Link Feeds, and Unified Settings
 
 ### Added
-- **JSON Feed and Feedback social sources:** Connect JSON Feed 1.1 social feeds (such as Feedback for X, Threads, and LinkedIn) under **Manage Feeds -> Social** with AES-GCM encrypted feed URL storage, redacted URL display, conditional `ETag`/`Last-Modified` polling, author follow toggles, repost/reply filters, and `LinkedIn` and `JSON Feed` labels in **Articles & social**.
+- **One-step Feedback connection:** Paste any Feedback feed, OPML, or base URL with feed token under **Settings -> Social** to auto-discover X, Threads, and LinkedIn sources, toggle individual sources, keep per-source conditional polling watermarks, and preserve follow-graph and reply/mention semantics.
+- **First-class per-platform social link feeds:** Outbound web links shared on X, Threads, LinkedIn, and Bluesky surface as dedicated feeds (`X Links`, `Threads Links`, `LinkedIn Links`, `Bluesky Links`) under the **Social Links** category in the sidebar, supporting unread counts, mark-all-as-read, and offline PWA sync.
+- **JSON Feed social sources:** Connect standalone JSON Feed 1.1 social feeds under **Settings -> Social** with AES-GCM encrypted feed URL storage, redacted URL display, conditional `ETag`/`Last-Modified` polling, author follow toggles, repost/reply filters, and `LinkedIn` and `JSON Feed` labels in **Articles & social**.
 - **Atom related link extraction and in-place entry updates:** Atom feeds now extract `<link rel="related">` URLs ahead of inline links and update existing articles in place when `<updated>` advances while preserving read and saved state.
+
+### Changed
+- **Unified Settings workspace:** Merged **Manage feeds** (`Feeds` and `Social`) into a single responsive **Settings** dialog (`Feeds`, `Social`, `Reading`, `Prompts`, `Capture`, `Account`, `Releases`) with one **Settings** button in the sidebar footer, a quick **+** add-feed shortcut beside **Feeds**, and a **Social settings** header button on social link feeds.
 
 ## 2026-12-07: v2026.12.07 - Articles & Social, Shared Links, and Social Clustering
 

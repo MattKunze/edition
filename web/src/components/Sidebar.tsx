@@ -27,7 +27,7 @@ export interface SidebarProps {
   onCloseMobile?: () => void
   onSelectScope: (scope: StreamScope, scopeId?: number | null) => void
   onTopicFeedback: (topicId: number, value: -1 | 0 | 1) => void
-  onAddFeed: () => void
+  onAddFeed?: () => void
   onOpenSettings?: () => void
   onManageTopics?: () => void
   syncMeta?: SyncMeta | null
@@ -304,17 +304,30 @@ export function Sidebar({
           </section>
 
           <section className="mt-6 border-t border-border pt-4">
-            <h2>
-              <button
-                type="button"
-                aria-expanded={feedsOpen}
-                onClick={() => setFeedsOpen((open) => !open)}
-                className="flex w-full items-center justify-between rounded-md px-2.5 py-1 text-[13px] font-medium text-muted transition-colors duration-150 hover:text-ink"
-              >
-                <span>Feeds</span>
-                <IconChevron open={feedsOpen} className="h-3.5 w-3.5 text-subtle" />
-              </button>
-            </h2>
+            <div className="flex items-center justify-between gap-1 px-2.5 py-0.5">
+              <h2 className="min-w-0 flex-1">
+                <button
+                  type="button"
+                  aria-expanded={feedsOpen}
+                  onClick={() => setFeedsOpen((open) => !open)}
+                  className="flex w-full items-center justify-between rounded-md py-1 text-[13px] font-medium text-muted transition-colors duration-150 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt"
+                >
+                  <span>Feeds</span>
+                  <IconChevron open={feedsOpen} className="h-3.5 w-3.5 text-subtle" />
+                </button>
+              </h2>
+              {onAddFeed ? (
+                <button
+                  type="button"
+                  aria-label="Add feed"
+                  title="Add feed"
+                  onClick={onAddFeed}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-subtle transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt md:h-7 md:w-7"
+                >
+                  <IconPlus className="h-3.5 w-3.5" />
+                </button>
+              ) : null}
+            </div>
             {feedsOpen ? (
               <div className="mt-2">
                 <div className="relative px-1 pb-2.5">
@@ -359,11 +372,13 @@ export function Sidebar({
                             }`}
                           >
                             {feed.title}
-                          </span>
+                          </span>{' '}
                           {feed.paused ? (
-                            <span className="shrink-0 text-[13px] italic text-subtle">
-                              Paused
-                            </span>
+                            <>
+                              <span className="shrink-0 text-[13px] italic text-subtle">
+                                Paused
+                              </span>{' '}
+                            </>
                           ) : null}
                           <span className="shrink-0 text-[13px] tabular-nums text-muted">
                             {feed.unread_count}
@@ -434,18 +449,11 @@ export function Sidebar({
               </button>
             </div>
           ) : null}
-          <button
-            type="button"
-            onClick={onAddFeed}
-            className="flex min-h-[44px] w-full items-center justify-center rounded-lg border border-border bg-canvas px-3 text-[13px] font-medium text-prose shadow-[0_1px_2px_rgba(17,19,24,0.04)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[36px]"
-          >
-            Manage feeds
-          </button>
           {onOpenSettings ? (
             <button
               type="button"
               onClick={onOpenSettings}
-              className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-[13px] font-medium text-muted shadow-[0_1px_2px_rgba(17,19,24,0.04)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[36px]"
+              className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-canvas px-3 text-[13px] font-medium text-prose shadow-[0_1px_2px_rgba(17,19,24,0.04)] dark:shadow-[0_1px_2px_rgba(0,0,0,0.45)] transition-colors duration-150 hover:bg-surface-hover hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-cobalt sm:min-h-[36px]"
             >
               <IconSettings className="h-3.5 w-3.5 shrink-0" />
               Settings

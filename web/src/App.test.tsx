@@ -1154,16 +1154,17 @@ describe('App', () => {
       expect(screen.getAllByRole('heading', { name: 'Techmeme' }).length).toBeGreaterThan(0),
     )
 
-    // Quick Edit opens Manage feeds directly on Techmeme in edit mode.
+    // Quick Edit opens unified Settings directly to Feeds on Techmeme in edit mode.
     const editButtons = screen.getAllByRole('button', { name: 'Edit feed' })
     fireEvent.click(editButtons[0])
 
-    const dialog = await screen.findByRole('dialog', { name: 'Manage feeds' })
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' })
+    expect(within(dialog).getByRole('tab', { name: 'Feeds' })).toHaveAttribute('aria-selected', 'true')
     const feedRow = within(dialog).getByTestId('manage-feed-1')
     const urlInput = within(feedRow).getByLabelText('Feed URL')
     expect(urlInput).toHaveValue('https://techmeme.example/feed')
 
-    // Reader hotkeys must stay inert while FeedManagerModal is open.
+    // Reader hotkeys must stay inert while Settings is open on Feeds.
     fetchMock.mockClear()
     fireEvent.keyDown(document, { key: 'm' })
     fireEvent.keyDown(document, { key: '?' })
@@ -1177,9 +1178,9 @@ describe('App', () => {
       expect(patchedBody).toEqual({ url: 'https://techmeme.example/new-feed' }),
     )
 
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Close feed manager' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close settings' }))
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: 'Manage feeds' })).not.toBeInTheDocument(),
+      expect(screen.queryByRole('dialog', { name: 'Settings' })).not.toBeInTheDocument(),
     )
 
     // Quick Unsubscribe in feed header requires confirmation, then returns to All Unread.
@@ -1231,10 +1232,12 @@ describe('App', () => {
     expect(screen.getByText('Standalone Lead Story')).toBeInTheDocument()
     const streamCallsBefore = streamCalls(fetchMock).length
 
+    expect(within(screen.getByTestId('sidebar')).queryByRole('button', { name: 'Manage feeds' })).not.toBeInTheDocument()
     fireEvent.click(
-      within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Manage feeds' }),
+      within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Settings' }),
     )
-    const dialog = await screen.findByRole('dialog', { name: 'Manage feeds' })
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' })
+    fireEvent.click(within(dialog).getByRole('tab', { name: 'Feeds' }))
     const feedRow = within(dialog).getByTestId('manage-feed-1')
     fireEvent.click(within(feedRow).getByRole('button', { name: 'Unsubscribe Techmeme' }))
     fireEvent.click(
@@ -1867,7 +1870,7 @@ describe('App', () => {
     const sidebar = screen.getByTestId('sidebar')
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Settings' }))
     const dialog = await screen.findByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
     fireEvent.click(
       within(dialog).getByRole('switch', { name: 'Mark read on scroll' }),
@@ -1875,7 +1878,7 @@ describe('App', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
     await waitFor(() =>
       expect(
-        screen.queryByRole('dialog', { name: 'Reading & UX settings' }),
+        screen.queryByRole('dialog', { name: 'Settings' }),
       ).not.toBeInTheDocument(),
     )
 
@@ -1915,7 +1918,7 @@ describe('App', () => {
     const sidebar = screen.getByTestId('sidebar')
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Settings' }))
     const dialog = await screen.findByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
     const gutterGroup = within(dialog).getByRole('group', {
       name: 'Navigation buttons',
@@ -1976,7 +1979,7 @@ describe('App', () => {
     const sidebar = screen.getByTestId('sidebar')
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Settings' }))
     const dialog = await screen.findByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
 
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Prompts' }))
@@ -2017,7 +2020,7 @@ describe('App', () => {
     const sidebar = screen.getByTestId('sidebar')
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Settings' }))
     const dialog = await screen.findByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Compact' }))
@@ -2028,7 +2031,7 @@ describe('App', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }))
     await waitFor(() =>
       expect(
-        screen.queryByRole('dialog', { name: 'Reading & UX settings' }),
+        screen.queryByRole('dialog', { name: 'Settings' }),
       ).not.toBeInTheDocument(),
     )
 
@@ -2047,7 +2050,7 @@ describe('App', () => {
 
     fireEvent.click(within(sidebar).getByRole('button', { name: 'Settings' }))
     const reopened = await screen.findByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
     fireEvent.click(
       within(within(reopened).getByRole('group', { name: 'Collapse articles & social' }))
@@ -2056,7 +2059,7 @@ describe('App', () => {
     fireEvent.click(within(reopened).getByRole('button', { name: 'Done' }))
     await waitFor(() =>
       expect(
-        screen.queryByRole('dialog', { name: 'Reading & UX settings' }),
+        screen.queryByRole('dialog', { name: 'Settings' }),
       ).not.toBeInTheDocument(),
     )
 
@@ -2075,7 +2078,7 @@ describe('App', () => {
       }),
     )
     const dialog = await screen.findByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
     const themeGroup = within(dialog).getByRole('group', { name: 'Theme' })
 
@@ -2133,7 +2136,7 @@ describe('App', () => {
       }),
     )
     const dialog = await screen.findByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
     const themeGroup = within(dialog).getByRole('group', { name: 'Theme' })
 
@@ -2286,7 +2289,7 @@ describe('App', () => {
       }),
     )
     const dialog = await screen.findByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
     expect(
       within(dialog).getByRole('tab', { name: 'Reading' }),
@@ -3018,7 +3021,7 @@ describe('App', () => {
       }),
     )
     const dialog = await screen.findByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Account' }))
 
@@ -3088,7 +3091,7 @@ describe('App', () => {
       }),
     )
     const dialog = await screen.findByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Account' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out' }))
@@ -3114,7 +3117,7 @@ describe('App', () => {
       }),
     )
     const dialog = await screen.findByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
 
     expect(
@@ -3132,7 +3135,7 @@ describe('App', () => {
       }),
     )
     const dialog = await screen.findByRole('dialog', {
-      name: 'Reading & UX settings',
+      name: 'Settings',
     })
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Releases' }))
 
@@ -3279,9 +3282,9 @@ describe('App', () => {
     )
 
     fireEvent.click(
-      within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Manage feeds' }),
+      within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Settings' }),
     )
-    const dialog = await screen.findByRole('dialog', { name: 'Manage feeds' })
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' })
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Social' }))
 
     fireEvent.change(await within(dialog).findByLabelText('Bluesky handle'), {
@@ -3375,11 +3378,12 @@ describe('App', () => {
       }),
     )
 
-    fireEvent.click(within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Manage feeds' }))
-    const dialog = await screen.findByRole('dialog', { name: 'Manage feeds' })
+    fireEvent.click(within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Settings' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' })
     fireEvent.click(within(dialog).getByRole('tab', { name: 'Social' }))
 
     const section = await within(dialog).findByRole('region', { name: 'Connect JSON Feed' })
+    fireEvent.click(within(section).getByText('Connect another JSON Feed 1.1 URL'))
     fireEvent.change(within(section).getByLabelText('JSON Feed URL'), {
       target: { value: 'https://feedback.example/feeds/secret99/linkedin/following.json' },
     })
@@ -3456,10 +3460,136 @@ describe('App', () => {
     fireEvent.click(
       within(screen.getByTestId('sidebar')).getByRole('button', { name: 'Settings' }),
     )
-    const dialog = await screen.findByRole('dialog', { name: 'Reading & UX settings' })
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' })
     const voicesGroup = within(dialog).getByRole('group', { name: 'Collapse articles & social' })
     fireEvent.click(within(voicesGroup).getByRole('button', { name: 'Always' }))
     expect(streamListSpy.lastProps?.defaultSourcesCollapsed).toBe(true)
     expect('defaultVoicesCollapsed' in (streamListSpy.lastProps ?? {})).toBe(false)
+  })
+
+  it('TestSidebarAddFeedButtonOpensSettingsToFeedsWithAddPanelOpen', async () => {
+    await renderLoadedApp()
+
+    const sidebar = screen.getByTestId('sidebar')
+    expect(within(sidebar).queryByRole('button', { name: 'Manage feeds' })).not.toBeInTheDocument()
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Add feed' }))
+
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' })
+    expect(within(dialog).getByRole('tab', { name: 'Feeds' })).toHaveAttribute('aria-selected', 'true')
+    expect(within(dialog).getByLabelText('Feed or site URL')).toBeInTheDocument()
+  })
+
+  it('TestSocialLinkFeedHeaderShowsSocialSettingsAndConnectsFeedback', async () => {
+    let feedbackConnected = false
+    const feedbackSource: SocialSource = {
+      id: 30,
+      platform: 'feedback',
+      account_id: 'https://feedback.example:8444',
+      handle: 'Feedback (feedback.example)',
+      service_url: 'https://feedback.example:8444',
+      auth_mode: 'token',
+      config: {
+        voice_scope: 'follows_and_network',
+        include_reposts: true,
+        include_replies: false,
+        show_inline_desktop: true,
+        discovered_sources: [
+          {
+            platform: 'x',
+            kind: 'following',
+            title: 'X Following',
+            slug: 'following',
+            stored_item_count: 10,
+          },
+        ],
+      },
+      follows_count: 0,
+      error_count: 0,
+      enabled: true,
+      created_at: '2026-12-09T09:00:00Z',
+      updated_at: '2026-12-09T09:00:00Z',
+    }
+    const xFeed = {
+      id: 50,
+      kind: 'social',
+      title: 'X Links',
+      url: 'edition://social-links/x',
+      category_id: 9,
+      category_name: 'Social Links',
+      unread_count: 3,
+      error_count: 0,
+      paused: false,
+    }
+
+    const fetchMock = await renderLoadedApp(
+      readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse({
+            ...clone(sidebarFixture),
+            social_connected: true,
+            social_unread: 3,
+            categories: [...sidebarFixture.categories, { id: 9, name: 'Social Links' }],
+            feeds: [...clone(sidebarFixture.feeds), xFeed],
+          }),
+        'GET /api/social/sources': () =>
+          jsonResponse({
+            sources: feedbackConnected ? [clone(feedbackSource)] : [],
+            muted_accounts: [],
+          }),
+        'POST /api/social/sources/feedback': () => {
+          feedbackConnected = true
+          return jsonResponse({ source: clone(feedbackSource) }, 201)
+        },
+      }),
+    )
+
+    const sidebar = screen.getByTestId('sidebar')
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Feeds' }))
+    fireEvent.click(within(sidebar).getByTestId('feed-row-50'))
+
+    await waitFor(() =>
+      expect(screen.getAllByRole('heading', { name: 'X Links' }).length).toBeGreaterThan(0),
+    )
+
+    // Viewing a kind === 'social' feed hides RSS Edit/Unsubscribe and offers Social settings.
+    expect(screen.queryByRole('button', { name: 'Edit feed' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Unsubscribe/i })).not.toBeInTheDocument()
+
+    // Mobile stream options popover also offers Social settings instead of Edit feed.
+    fireEvent.click(screen.getByTestId('mobile-stream-options'))
+    const popover = screen.getByTestId('mobile-stream-options-popover')
+    expect(within(popover).queryByRole('button', { name: 'Edit feed' })).not.toBeInTheDocument()
+    fireEvent.click(within(popover).getByRole('button', { name: 'Social settings' }))
+
+    const mobileOpenedDialog = await screen.findByRole('dialog', { name: 'Settings' })
+    expect(within(mobileOpenedDialog).getByRole('tab', { name: 'Social' })).toHaveAttribute('aria-selected', 'true')
+    fireEvent.click(within(mobileOpenedDialog).getByRole('button', { name: 'Close settings' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Settings' })).not.toBeInTheDocument())
+
+    const socialSettingsButton = screen.getByRole('button', { name: 'Social settings' })
+    fireEvent.click(socialSettingsButton)
+
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' })
+    expect(within(dialog).getByRole('tab', { name: 'Social' })).toHaveAttribute('aria-selected', 'true')
+
+    // Reader hotkeys stay inert while Settings is open on Social.
+    fetchMock.mockClear()
+    fireEvent.keyDown(document, { key: 'm' })
+    fireEvent.keyDown(document, { key: '?' })
+    expect(screen.queryByRole('dialog', { name: /shortcuts/i })).not.toBeInTheDocument()
+    expect(readMutationCalls(fetchMock)).toHaveLength(0)
+
+    const section = await within(dialog).findByRole('region', { name: 'Connect Feedback' })
+    fireEvent.change(within(section).getByLabelText('Feedback URL'), {
+      target: { value: 'https://feedback.example:8444/feeds/secret99/all.opml' },
+    })
+    fireEvent.click(within(section).getByRole('button', { name: 'Connect Feedback' }))
+
+    expect(await within(dialog).findByText('Feedback (feedback.example)')).toBeInTheDocument()
+    expect(postBody(fetchMock, '/api/social/sources/feedback')).toEqual({
+      url: 'https://feedback.example:8444/feeds/secret99/all.opml',
+      include_reposts: true,
+      include_replies: false,
+    })
   })
 })
