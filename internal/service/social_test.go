@@ -2,6 +2,8 @@ package service_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -704,5 +706,307 @@ func TestSocialVoicesRankingFollowsOnlyAndBatchStreamLoading(t *testing.T) {
 	}
 	if len(onlyVoices.InlineVoices) != 4 || onlyVoices.TotalVoices != 5 {
 		t.Errorf("follows_only voices = %d inline, %d total; want 4 inline, 5 total", len(onlyVoices.InlineVoices), onlyVoices.TotalVoices)
+	}
+}
+
+func TestJSONFeedConnectPollFollowsLifecycleAndRedaction(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	queue := &socialEnqueuer{}
+	now := time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC)
+	const secretTok = "svc-secret-feed-tok-777"
+	const querySecret = "svc-query-secret-888"
+
+	var pollRequests int
+	var gotConditional bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/feeds/"+secretTok+"/invalid.json"):
+			http.NotFound(w, r)
+		case strings.HasPrefix(r.URL.Path, "/feeds/"+secretTok+"/all.json"):
+			pollRequests++
+			if r.Header.Get("If-None-Match") == `"jf-etag-1"` {
+				gotConditional = true
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"jf-etag-1"`)
+			w.Header().Set("Last-Modified", "Wed, 09 Dec 2026 04:55:00 GMT")
+			_, _ = fmt.Fprintf(w, `{
+				"version": "https://jsonfeed.org/version/1.1",
+				"title": "Feedback Combined",
+				"items": [
+					{
+						"id": "urn:feedback:x:101",
+						"url": "https://x.com/alice/status/101",
+						"external_url": "https://story.example/x-link",
+						"content_text": "Substantive X commentary explaining the architecture behind this release.",
+						"date_published": %q,
+						"authors": [{"name": "Alice (@alice)", "url": "https://x.com/alice"}],
+						"_feedback": {
+							"platform": "x",
+							"remote_id": "101",
+							"conversation_id": "101",
+							"author_handle": "alice",
+							"author_name": "Alice",
+							"outbound_urls": [{"resolved_url": "https://story.example/x-link", "title": "X Link Story"}],
+							"metrics": {"likes": 12}
+						}
+					},
+					{
+						"id": "urn:feedback:x:102",
+						"url": "https://x.com/alice/status/102",
+						"content_text": "Self thread continuation over fifty runes that should be embedded when aiReady is true.",
+						"date_published": %q,
+						"tags": ["x", "reply"],
+						"_feedback": {
+							"platform": "x",
+							"remote_id": "102",
+							"conversation_id": "101",
+							"author_handle": "alice",
+							"author_name": "Alice"
+						}
+					},
+					{
+						"id": "urn:feedback:x:103",
+						"url": "https://x.com/stranger/status/103",
+						"content_text": "Reposted link that should be filtered when include_reposts is false.",
+						"date_published": %q,
+						"tags": ["x", "repost"],
+						"_feedback": {
+							"platform": "x",
+							"remote_id": "103",
+							"author_handle": "stranger",
+							"author_name": "Stranger",
+							"reposted_by_handle": "alice",
+							"outbound_urls": [{"resolved_url": "https://story.example/reposted-link", "title": "Reposted Link"}]
+						}
+					},
+					{
+						"id": "urn:feedback:threads:201",
+						"url": "https://www.threads.net/@bob/post/201",
+						"content_text": "Reply to unfollowed root on Threads that should drop when include_replies is false.",
+						"date_published": %q,
+						"tags": ["threads", "reply"],
+						"_feedback": {
+							"platform": "threads",
+							"remote_id": "201",
+							"conversation_id": "9999",
+							"author_handle": "bob",
+							"author_name": "Bob",
+							"outbound_urls": [{"resolved_url": "https://story.example/reply-link", "title": "Reply Link"}]
+						}
+					}
+				]
+			}`,
+				now.Add(-10*time.Minute).Format(time.RFC3339),
+				now.Add(-9*time.Minute).Format(time.RFC3339),
+				now.Add(-8*time.Minute).Format(time.RFC3339),
+				now.Add(-7*time.Minute).Format(time.RFC3339),
+			)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	jfConn := social.NewJSONFeedConnector(social.JSONFeedOptions{HTTPClient: srv.Client()})
+	svc := service.NewSocialService(d, map[string]social.SocialConnector{"jsonfeed": jfConn}, queue, true).
+		WithClock(func() time.Time { return now })
+
+	// Validation errors reject non-http, invalid voice_scope, and unreachable/404 feeds without leaking token.
+	if _, err := svc.ConnectJSONFeed(ctx, service.ConnectJSONFeedInput{FeedURL: "ftp://example.com/feed.json"}); !errors.Is(err, service.ErrInvalidInput) {
+		t.Errorf("non-http FeedURL err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := svc.ConnectJSONFeed(ctx, service.ConnectJSONFeedInput{FeedURL: srv.URL + "/feeds/" + secretTok + "/all.json", VoiceScope: "bad"}); !errors.Is(err, service.ErrInvalidInput) {
+		t.Errorf("invalid VoiceScope err = %v, want ErrInvalidInput", err)
+	}
+	badURL := srv.URL + "/feeds/" + secretTok + "/invalid.json?token=" + querySecret
+	_, err := svc.ConnectJSONFeed(ctx, service.ConnectJSONFeedInput{FeedURL: badURL})
+	if !errors.Is(err, service.ErrInvalidInput) {
+		t.Fatalf("404 feed err = %v, want ErrInvalidInput", err)
+	}
+	if strings.Contains(err.Error(), secretTok) || strings.Contains(err.Error(), querySecret) {
+		t.Fatalf("ConnectJSONFeed error leaked secret token: %v", err)
+	}
+
+	// Successful connect defaults treat_as_followed=true, redacts service_url, hashes account_id, enqueues only timeline poll.
+	feedURL := srv.URL + "/feeds/" + secretTok + "/all.json?token=" + querySecret
+	falseVal := false
+	src, err := svc.ConnectJSONFeed(ctx, service.ConnectJSONFeedInput{
+		FeedURL:        feedURL,
+		IncludeReposts: &falseVal,
+		IncludeReplies: &falseVal,
+	})
+	if err != nil {
+		t.Fatalf("ConnectJSONFeed failed: %v", err)
+	}
+	sum := sha256.Sum256([]byte(feedURL))
+	wantAcctID := hex.EncodeToString(sum[:])
+	if src.Platform != "jsonfeed" || src.AuthMode != "feed_url" || src.AccountID != wantAcctID || src.Handle != "Feedback Combined" {
+		t.Fatalf("connected source = %+v, want platform=jsonfeed auth_mode=feed_url account_id=%s handle='Feedback Combined'", src, wantAcctID)
+	}
+	if strings.Contains(src.ServiceURL, secretTok) || strings.Contains(src.ServiceURL, querySecret) {
+		t.Fatalf("ServiceURL leaked secret token: %q", src.ServiceURL)
+	}
+	if src.ServiceURL != srv.URL+"/feeds/***/all.json" {
+		t.Errorf("ServiceURL = %q, want %s/feeds/***/all.json", src.ServiceURL, srv.URL)
+	}
+	queued := queue.snapshot()
+	if len(queued) != 1 || queued[0].kind != service.JobKindSocialTimelinePoll {
+		t.Fatalf("jobs queued on ConnectJSONFeed = %+v, want 1 social_timeline_poll (no follows sync)", queued)
+	}
+
+	// ListSources JSON never leaks secret token.
+	sources, _, err := svc.ListSources(ctx)
+	if err != nil || len(sources) != 1 {
+		t.Fatalf("ListSources = (%+v, %v)", sources, err)
+	}
+	sourcesJSON, _ := json.Marshal(sources)
+	if strings.Contains(string(sourcesJSON), secretTok) || strings.Contains(string(sourcesJSON), querySecret) {
+		t.Fatalf("ListSources JSON leaked secret token: %s", sourcesJSON)
+	}
+
+	// RunSyncFollows is a clean no-op.
+	if err := svc.RunSyncFollows(ctx, src.ID); err != nil {
+		t.Fatalf("RunSyncFollows no-op failed: %v", err)
+	}
+
+	// RunPollTimeline ingests x:101 and self-thread x:102, drops repost x:103 and unfollowed reply threads:201.
+	if err := svc.RunPollTimeline(ctx, src.ID); err != nil {
+		t.Fatalf("RunPollTimeline 1 failed: %v", err)
+	}
+	var postCount int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM social_posts`).Scan(&postCount)
+	if postCount != 2 {
+		t.Fatalf("social_posts count = %d, want 2 (101 + self-thread 102)", postCount)
+	}
+	var aliceID int64
+	var aliceFollowed bool
+	if err := d.QueryRow(ctx, `SELECT id, is_followed FROM social_accounts WHERE platform = 'x' AND remote_id = 'alice'`).Scan(&aliceID, &aliceFollowed); err != nil {
+		t.Fatalf("load alice social_account: %v", err)
+	}
+	if !aliceFollowed {
+		t.Error("alice is_followed = false, want true from TreatAsFollowed")
+	}
+	var followLinkCount int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM social_follows WHERE source_id = ? AND account_id = ?`, src.ID, aliceID).Scan(&followLinkCount)
+	if followLinkCount != 1 {
+		t.Errorf("social_follows link count = %d, want 1", followLinkCount)
+	}
+	var promotedCount int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE canonical_url = 'https://story.example/x-link'`).Scan(&promotedCount)
+	if promotedCount != 1 {
+		t.Errorf("promoted x-link article count = %d, want 1", promotedCount)
+	}
+
+	// Verify linkless self-thread 102 queued social_embed_post.
+	var embedJobs int
+	for _, j := range queue.snapshot() {
+		if j.kind == service.JobKindSocialEmbedPost {
+			embedJobs++
+		}
+	}
+	if embedJobs != 1 {
+		t.Errorf("social_embed_post jobs = %d, want 1", embedJobs)
+	}
+
+	// Second RunPollTimeline sends persisted ETag and gets 304 Not Modified without error.
+	if err := svc.RunPollTimeline(ctx, src.ID); err != nil {
+		t.Fatalf("RunPollTimeline 2 (304) failed: %v", err)
+	}
+	if !gotConditional || pollRequests != 3 { // 1 ValidateFeed + 2 PollTimeline
+		t.Errorf("conditional=%v pollRequests=%d, want true and 3", gotConditional, pollRequests)
+	}
+
+	// RunSyncFollows still does not wipe social_follows.
+	if err := svc.RunSyncFollows(ctx, src.ID); err != nil {
+		t.Fatalf("RunSyncFollows after poll failed: %v", err)
+	}
+	_ = d.QueryRow(ctx, `SELECT is_followed FROM social_accounts WHERE id = ?`, aliceID).Scan(&aliceFollowed)
+	if !aliceFollowed {
+		t.Error("RunSyncFollows cleared alice is_followed")
+	}
+
+	// Disabling source clears is_followed via recomputeFollowedTx; re-enabling restores it.
+	if _, err := svc.UpdateSource(ctx, src.ID, service.SocialSourcePatch{Enabled: &falseVal}); err != nil {
+		t.Fatalf("UpdateSource disable: %v", err)
+	}
+	_ = d.QueryRow(ctx, `SELECT is_followed FROM social_accounts WHERE id = ?`, aliceID).Scan(&aliceFollowed)
+	if aliceFollowed {
+		t.Error("alice is_followed remained true after disabling jsonfeed source")
+	}
+	trueVal := true
+	if _, err := svc.UpdateSource(ctx, src.ID, service.SocialSourcePatch{Enabled: &trueVal}); err != nil {
+		t.Fatalf("UpdateSource re-enable: %v", err)
+	}
+	_ = d.QueryRow(ctx, `SELECT is_followed FROM social_accounts WHERE id = ?`, aliceID).Scan(&aliceFollowed)
+	if !aliceFollowed {
+		t.Error("alice is_followed remained false after re-enabling jsonfeed source")
+	}
+
+	// Disconnecting clears is_followed while preserving promoted articles.
+	if err := svc.DisconnectSource(ctx, src.ID); err != nil {
+		t.Fatalf("DisconnectSource: %v", err)
+	}
+	_ = d.QueryRow(ctx, `SELECT is_followed FROM social_accounts WHERE id = ?`, aliceID).Scan(&aliceFollowed)
+	if aliceFollowed {
+		t.Error("alice is_followed remained true after disconnecting jsonfeed source")
+	}
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE canonical_url = 'https://story.example/x-link'`).Scan(&promotedCount)
+	if promotedCount != 1 {
+		t.Errorf("promoted article deleted on disconnect, count=%d", promotedCount)
+	}
+}
+
+func TestJSONFeedTreatAsFollowedFalseDoesNotPromote(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{
+			"version": "https://jsonfeed.org/version/1.1",
+			"title": "Unfollowed Stream",
+			"items": [{
+				"id": "jf-1",
+				"url": "https://blog.example/post/1",
+				"external_url": "https://unfollowed.example/new-article",
+				"content_text": "Sharing a link without treat_as_followed enabled.",
+				"date_published": %q,
+				"authors": [{"name": "Guest", "url": "https://guest.example"}]
+			}]
+		}`, now.Add(-5*time.Minute).Format(time.RFC3339))
+	}))
+	defer srv.Close()
+
+	jfConn := social.NewJSONFeedConnector(social.JSONFeedOptions{HTTPClient: srv.Client()})
+	svc := service.NewSocialService(d, map[string]social.SocialConnector{"jsonfeed": jfConn}, nil, false).
+		WithClock(func() time.Time { return now })
+
+	falseVal := false
+	src, err := svc.ConnectJSONFeed(ctx, service.ConnectJSONFeedInput{
+		FeedURL:         srv.URL + "/feed.json",
+		Label:           "Custom Label",
+		TreatAsFollowed: &falseVal,
+	})
+	if err != nil {
+		t.Fatalf("ConnectJSONFeed failed: %v", err)
+	}
+	if src.Handle != "Custom Label" {
+		t.Errorf("src.Handle = %q, want Custom Label", src.Handle)
+	}
+	if err := svc.RunPollTimeline(ctx, src.ID); err != nil {
+		t.Fatalf("RunPollTimeline failed: %v", err)
+	}
+	var isFollowed bool
+	_ = d.QueryRow(ctx, `SELECT is_followed FROM social_accounts WHERE platform = 'jsonfeed'`).Scan(&isFollowed)
+	if isFollowed {
+		t.Error("is_followed = true, want false when treat_as_followed=false")
+	}
+	var artCount int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE canonical_url = 'https://unfollowed.example/new-article'`).Scan(&artCount)
+	if artCount != 0 {
+		t.Errorf("unfollowed jsonfeed source promoted %d articles, want 0", artCount)
 	}
 }

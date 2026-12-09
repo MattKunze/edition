@@ -81,6 +81,13 @@ func newSocialTestHarness(t *testing.T, withSocial bool) *socialTestHarness {
 					},
 				}},
 			})
+		case "/feeds/api-secret-tok/all.json":
+			w.Header().Set("Content-Type", "application/feed+json")
+			_, _ = w.Write([]byte(`{
+				"version": "https://jsonfeed.org/version/1.1",
+				"title": "Feedback API Test",
+				"items": []
+			}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -104,7 +111,11 @@ func newSocialTestHarness(t *testing.T, withSocial bool) *socialTestHarness {
 			PLCDirectoryURL: bskySrv.URL,
 			DefaultPDSURL:   bskySrv.URL,
 		})
-		socialSvc = service.NewSocialService(d, map[string]social.SocialConnector{"bluesky": bsky}, &socialTestEnqueuer{}, false)
+		jf := social.NewJSONFeedConnector(social.JSONFeedOptions{HTTPClient: bskySrv.Client()})
+		socialSvc = service.NewSocialService(d, map[string]social.SocialConnector{
+			"bluesky":  bsky,
+			"jsonfeed": jf,
+		}, &socialTestEnqueuer{}, false)
 	}
 
 	stream := service.NewStreamService(d).WithSocial(socialSvc)
@@ -161,6 +172,7 @@ func TestSocialAuthAndPrivilegeSeparation(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/social/sources"},
 		{http.MethodPost, "/api/social/sources/bluesky"},
+		{http.MethodPost, "/api/social/sources/jsonfeed"},
 		{http.MethodPatch, "/api/social/sources/1"},
 		{http.MethodDelete, "/api/social/sources/1"},
 		{http.MethodPost, "/api/social/sources/1/sync"},
@@ -181,6 +193,7 @@ func TestSocialAuthAndPrivilegeSeparation(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/social/sources", nil},
 		{http.MethodPost, "/api/social/sources/bluesky", map[string]string{"handle": "me.bsky.social", "app_password": "pw"}},
+		{http.MethodPost, "/api/social/sources/jsonfeed", map[string]string{"feed_url": "https://example.com/feed.json"}},
 		{http.MethodPatch, "/api/social/sources/1", map[string]any{"enabled": false}},
 		{http.MethodDelete, "/api/social/sources/1", nil},
 		{http.MethodPost, "/api/social/sources/1/sync", nil},
@@ -363,6 +376,7 @@ func TestSocialHandlersValidationAndContracts(t *testing.T) {
 	}{
 		{http.MethodGet, "/api/social/sources", nilH.cookie, "", nil},
 		{http.MethodPost, "/api/social/sources/bluesky", nilH.cookie, "", map[string]string{"handle": "a", "app_password": "b"}},
+		{http.MethodPost, "/api/social/sources/jsonfeed", nilH.cookie, "", map[string]string{"feed_url": "https://example.com/feed.json"}},
 		{http.MethodPatch, "/api/social/sources/1", nilH.cookie, "", map[string]any{"enabled": false}},
 		{http.MethodDelete, "/api/social/sources/1", nilH.cookie, "", nil},
 		{http.MethodPost, "/api/social/sources/1/sync", nilH.cookie, "", nil},
@@ -513,4 +527,51 @@ func TestSocialHandlersValidationAndContracts(t *testing.T) {
 	if !strings.Contains(string(body), "https://rss.example/feed.xml") {
 		t.Errorf("OPML export missing RSS feed: %s", body)
 	}
+}
+
+func TestConnectJSONFeedHandler(t *testing.T) {
+	h := newSocialTestHarness(t, true)
+	client := &http.Client{}
+
+	// Connect valid JSON Feed -> 201 Created + Cache-Control: no-store + redacted service_url.
+	resp, body := authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/jsonfeed",
+		map[string]any{
+			"feed_url": h.bskySrv.URL + "/feeds/api-secret-tok/all.json?token=api-query-tok",
+			"label":    "My Feedback",
+		}, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusCreated)
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("POST /api/social/sources/jsonfeed Cache-Control = %q, want no-store", cc)
+	}
+	if strings.Contains(string(body), "api-secret-tok") || strings.Contains(string(body), "api-query-tok") {
+		t.Fatalf("connect response leaked secret token: %s", body)
+	}
+	var out struct {
+		Source model.SocialSource `json:"source"`
+	}
+	authTestDecode(t, body, &out)
+	if out.Source.Platform != "jsonfeed" || out.Source.AuthMode != "feed_url" ||
+		out.Source.Handle != "My Feedback" || out.Source.ServiceURL != h.bskySrv.URL+"/feeds/***/all.json" {
+		t.Fatalf("unexpected source: %+v", out.Source)
+	}
+
+	// GET /api/social/sources also redacts token.
+	resp, body = authTestRequest(t, client, http.MethodGet, h.server.URL+"/api/social/sources", nil, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusOK)
+	if strings.Contains(string(body), "api-secret-tok") || strings.Contains(string(body), "api-query-tok") {
+		t.Fatalf("GET /api/social/sources leaked secret token: %s", body)
+	}
+
+	// Unreachable / 404 feed -> 400 Bad Request without leaking token.
+	resp, body = authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/jsonfeed",
+		map[string]any{"feed_url": h.bskySrv.URL + "/feeds/api-secret-tok/missing.json"}, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusBadRequest)
+	if strings.Contains(string(body), "api-secret-tok") {
+		t.Fatalf("400 response leaked secret token: %s", body)
+	}
+
+	// Invalid JSON body -> 400.
+	resp, body = authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/jsonfeed",
+		map[string]any{"feed_url": "not-a-url"}, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusBadRequest)
 }

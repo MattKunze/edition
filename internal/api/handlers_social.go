@@ -58,6 +58,26 @@ func (h *handlers) connectBluesky(w http.ResponseWriter, r *http.Request) {
 	}{Source: source})
 }
 
+// connectJSONFeed validates and connects a JSON Feed 1.1 or Feedback social feed source.
+func (h *handlers) connectJSONFeed(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.requireSocial(w) {
+		return
+	}
+	var body service.ConnectJSONFeedInput
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	source, err := h.social.ConnectJSONFeed(r.Context(), body)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusCreated, struct {
+		Source model.SocialSource `json:"source"`
+	}{Source: source})
+}
+
 // updateSocialSource updates enabled state and display/polling preferences for a source.
 func (h *handlers) updateSocialSource(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")

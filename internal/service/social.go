@@ -3,6 +3,8 @@ package service
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +42,16 @@ type ConnectBlueskyInput struct {
 	ShowInlineDesktop *bool  `json:"show_inline_desktop,omitempty"`
 }
 
+type ConnectJSONFeedInput struct {
+	FeedURL           string `json:"feed_url"`
+	Label             string `json:"label,omitempty"`
+	TreatAsFollowed   *bool  `json:"treat_as_followed,omitempty"`
+	VoiceScope        string `json:"voice_scope,omitempty"`
+	IncludeReposts    *bool  `json:"include_reposts,omitempty"`
+	IncludeReplies    *bool  `json:"include_replies,omitempty"`
+	ShowInlineDesktop *bool  `json:"show_inline_desktop,omitempty"`
+}
+
 type SocialSourcePatch struct {
 	Enabled           *bool   `json:"enabled,omitempty"`
 	VoiceScope        *string `json:"voice_scope,omitempty"`
@@ -59,6 +71,10 @@ type blueskyAuthenticator interface {
 	CreateSession(ctx context.Context, pdsURL, identifier, appPassword string) (*social.BlueskyCredentials, error)
 }
 
+type jsonFeedValidator interface {
+	ValidateFeed(ctx context.Context, feedURL string) (feedTitle string, err error)
+}
+
 type SocialService struct {
 	db         *db.DB
 	connectors map[string]social.SocialConnector
@@ -69,6 +85,16 @@ type SocialService struct {
 
 func NewSocialService(d *db.DB, connectors map[string]social.SocialConnector, queue model.JobEnqueuer, aiReady bool) *SocialService {
 	return &SocialService{db: d, connectors: connectors, queue: queue, aiReady: aiReady, now: func() time.Time { return time.Now().UTC() }}
+}
+
+func (s *SocialService) HasFollows(platform string) bool {
+	conn, ok := s.connectors[platform]
+	return ok && conn.Capabilities().HasFollows
+}
+
+func (s *SocialService) HasBacklinks(platform string) bool {
+	conn, ok := s.connectors[platform]
+	return ok && conn.Capabilities().HasBacklinks
 }
 
 func (s *SocialService) WithClock(now func() time.Time) *SocialService {
@@ -211,6 +237,61 @@ func (s *SocialService) ConnectBluesky(ctx context.Context, in ConnectBlueskyInp
 	return scanSocialSource(s.db.QueryRow(ctx, selectSocialSourceSQL+` WHERE ss.id = ?`, id))
 }
 
+func (s *SocialService) ConnectJSONFeed(ctx context.Context, in ConnectJSONFeedInput) (model.SocialSource, error) {
+	feedURL := strings.TrimSpace(in.FeedURL)
+	u, uerr := url.Parse(feedURL)
+	var scopePtr *string
+	if in.VoiceScope != "" {
+		scopePtr = &in.VoiceScope
+	}
+	cfg, err := mergeSocialConfig("", scopePtr, in.IncludeReposts, in.IncludeReplies, in.ShowInlineDesktop)
+	if uerr != nil || u.Hostname() == "" || (strings.ToLower(u.Scheme) != "http" && strings.ToLower(u.Scheme) != "https") || err != nil {
+		return model.SocialSource{}, ErrInvalidInput
+	}
+	validator, ok := s.connectors["jsonfeed"].(jsonFeedValidator)
+	if !ok {
+		return model.SocialSource{}, ErrUnavailable
+	}
+	feedTitle, err := validator.ValidateFeed(ctx, feedURL)
+	if err != nil {
+		msg := strings.ReplaceAll(err.Error(), feedURL, social.RedactFeedURL(feedURL))
+		return model.SocialSource{}, fmt.Errorf("%w: %s", ErrInvalidInput, msg)
+	}
+
+	treatAsFollowed := true
+	if in.TreatAsFollowed != nil {
+		treatAsFollowed = *in.TreatAsFollowed
+	}
+	key, err := social.EnsureCredentialsKey(ctx, s.db)
+	if err != nil {
+		return model.SocialSource{}, err
+	}
+	enc, err := social.EncryptJSON(key, social.JSONFeedCredentials{
+		FeedURL:         feedURL,
+		TreatAsFollowed: treatAsFollowed,
+	})
+	if err != nil {
+		return model.SocialSource{}, err
+	}
+
+	sum := sha256.Sum256([]byte(feedURL))
+	accountID := hex.EncodeToString(sum[:])
+	handle := cmp.Or(strings.TrimSpace(in.Label), strings.TrimSpace(feedTitle), u.Hostname(), "JSON Feed")
+	serviceURL := social.RedactFeedURL(feedURL)
+	cfgRaw, _ := json.Marshal(cfg)
+	nowStr := db.FormatTime(s.now())
+
+	var id int64
+	if err := s.db.WriteQueryRow(ctx, `INSERT INTO social_sources (platform, account_id, handle, service_url, auth_mode, credentials_enc, config_json, enabled, error_count, last_error, created_at, updated_at) VALUES ('jsonfeed', ?, ?, ?, 'feed_url', ?, ?, 1, 0, '', ?, ?) ON CONFLICT (platform, account_id) DO UPDATE SET handle = excluded.handle, service_url = excluded.service_url, auth_mode = excluded.auth_mode, credentials_enc = excluded.credentials_enc, config_json = excluded.config_json, enabled = 1, error_count = 0, last_error = '', updated_at = excluded.updated_at RETURNING id`,
+		accountID, handle, serviceURL, enc, string(cfgRaw), nowStr, nowStr).Scan(&id); err != nil {
+		return model.SocialSource{}, fmt.Errorf("save jsonfeed source: %w", err)
+	}
+	if err := s.TriggerSync(ctx, id); err != nil {
+		return model.SocialSource{}, err
+	}
+	return scanSocialSource(s.db.QueryRow(ctx, selectSocialSourceSQL+` WHERE ss.id = ?`, id))
+}
+
 func recomputeFollowedTx(ctx context.Context, tx *db.Tx, filterSQL string, arg any) error {
 	_, err := tx.Exec(ctx, `UPDATE social_accounts SET is_followed = CASE WHEN EXISTS (SELECT 1 FROM social_follows sf JOIN social_sources ss ON ss.id = sf.source_id WHERE sf.account_id = social_accounts.id AND ss.enabled = 1) THEN 1 ELSE 0 END WHERE `+filterSQL, arg)
 	return err
@@ -264,15 +345,18 @@ func (s *SocialService) DisconnectSource(ctx context.Context, id int64) error {
 }
 
 func (s *SocialService) TriggerSync(ctx context.Context, id int64) error {
-	var exists bool
-	if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM social_sources WHERE id = ?)`, id).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
+	var platform string
+	err := s.db.QueryRow(ctx, `SELECT platform FROM social_sources WHERE id = ?`, id).Scan(&platform)
+	if errors.Is(err, db.ErrNoRows) {
 		return ErrNotFound
 	}
+	if err != nil {
+		return err
+	}
 	if s.queue != nil {
-		_ = s.queue.Enqueue(ctx, JobKindSocialFollowsSync, "", map[string]int64{"source_id": id})
+		if conn, ok := s.connectors[platform]; !ok || conn.Capabilities().HasFollows {
+			_ = s.queue.Enqueue(ctx, JobKindSocialFollowsSync, "", map[string]int64{"source_id": id})
+		}
 		_ = s.queue.Enqueue(ctx, JobKindSocialTimelinePoll, "", map[string]int64{"source_id": id})
 	}
 	return nil
@@ -609,6 +693,9 @@ func (s *SocialService) runSourceConn(ctx context.Context, sourceID int64, fn fu
 
 func (s *SocialService) RunSyncFollows(ctx context.Context, sourceID int64) error {
 	return s.runSourceConn(ctx, sourceID, func(conn social.SocialConnector, srcCfg social.SourceConfig, _ model.SocialSourceConfig, _ *time.Time) error {
+		if !conn.Capabilities().HasFollows {
+			return nil
+		}
 		follows, err := conn.SyncFollows(ctx, srcCfg)
 		if err != nil {
 			return err
@@ -640,8 +727,24 @@ func (s *SocialService) RunSyncFollows(ctx context.Context, sourceID int64) erro
 	})
 }
 
+func postPlatform(p social.NormalizedPost, fallback string) string {
+	return strings.ToLower(cmp.Or(strings.TrimSpace(p.Platform), strings.TrimSpace(p.Author.Platform), fallback))
+}
+
 func (s *SocialService) RunPollTimeline(ctx context.Context, sourceID int64) error {
 	return s.runSourceConn(ctx, sourceID, func(conn social.SocialConnector, srcCfg social.SourceConfig, sc model.SocialSourceConfig, lastPostAt *time.Time) error {
+		hasFollows := conn.Capabilities().HasFollows
+		treatAsFollowed := false
+		if srcCfg.Platform == "jsonfeed" || !hasFollows {
+			var jfCreds social.JSONFeedCredentials
+			if len(srcCfg.Credentials) > 0 {
+				if err := json.Unmarshal(srcCfg.Credentials, &jfCreds); err != nil {
+					return fmt.Errorf("decode jsonfeed credentials: %w", err)
+				}
+			}
+			treatAsFollowed = jfCreds.TreatAsFollowed
+		}
+
 		since := lastPostAt
 		if since == nil {
 			t := s.now().Add(-24 * time.Hour)
@@ -651,10 +754,17 @@ func (s *SocialService) RunPollTimeline(ctx context.Context, sourceID int64) err
 		if err != nil {
 			return err
 		}
-		followedList, err := queryAll(ctx, s.db, `SELECT remote_id FROM social_accounts WHERE platform = ? AND is_followed = 1 AND muted = 0`, func(r rowScanner) (string, error) {
-			var v string
-			return v, r.Scan(&v)
-		}, srcCfg.Platform)
+		followedQuery, followedArgs := `SELECT platform, remote_id FROM social_accounts WHERE platform = ? AND is_followed = 1 AND muted = 0`, []any{srcCfg.Platform}
+		if !hasFollows {
+			followedQuery, followedArgs = `SELECT platform, remote_id FROM social_accounts WHERE is_followed = 1 AND muted = 0`, nil
+		}
+		followedList, err := queryAll(ctx, s.db, followedQuery, func(r rowScanner) (string, error) {
+			var plat, rid string
+			if err := r.Scan(&plat, &rid); err != nil {
+				return "", err
+			}
+			return strings.ToLower(plat) + "\x00" + rid, nil
+		}, followedArgs...)
 		if err != nil {
 			return err
 		}
@@ -663,21 +773,46 @@ func (s *SocialService) RunPollTimeline(ctx context.Context, sourceID int64) err
 			followed[r] = true
 		}
 		batchAuthors := make(map[string]string, len(page.Posts))
+		replyFollowed := followed
+		if !hasFollows && treatAsFollowed {
+			replyFollowed = make(map[string]bool, len(followed)+len(page.Posts))
+			for k, v := range followed {
+				replyFollowed[k] = v
+			}
+		}
 		for _, p := range page.Posts {
-			batchAuthors[p.RemoteID] = p.Author.RemoteID
+			plat := postPlatform(p, srcCfg.Platform)
+			batchAuthors[plat+"\x00"+p.RemoteID] = p.Author.RemoteID
+			if !hasFollows && treatAsFollowed {
+				replyFollowed[plat+"\x00"+p.Author.RemoteID] = true
+			}
 		}
 		filtered := make([]social.NormalizedPost, 0, len(page.Posts))
 		for _, p := range page.Posts {
-			if !sc.IncludeReposts && len(p.RepostedBy) > 0 && !followed[p.Author.RemoteID] {
+			plat := postPlatform(p, srcCfg.Platform)
+			if !sc.IncludeReposts && len(p.RepostedBy) > 0 && (!hasFollows || !followed[plat+"\x00"+p.Author.RemoteID]) {
 				continue
 			}
-			if !sc.IncludeReplies && p.IsReply && !isFollowedReply(ctx, s.db, srcCfg.Platform, p, batchAuthors, followed) {
+			if !sc.IncludeReplies && p.IsReply && !isFollowedReply(ctx, s.db, plat, p, batchAuthors, replyFollowed) {
 				continue
 			}
 			filtered = append(filtered, p)
 		}
-		if _, err := s.IngestPosts(ctx, sourceID, "timeline", filtered); err != nil {
+		var hints map[string]bool
+		if !hasFollows && treatAsFollowed {
+			hints = make(map[string]bool, len(filtered))
+			for _, p := range filtered {
+				plat := postPlatform(p, srcCfg.Platform)
+				hints[plat+"\x00"+p.Author.RemoteID] = true
+			}
+		}
+		if _, err := s.ingestPosts(ctx, "timeline", filtered, hints); err != nil {
 			return err
+		}
+		if !hasFollows && treatAsFollowed && len(filtered) > 0 {
+			if err := s.linkSourceFollows(ctx, sourceID, srcCfg.Platform, filtered); err != nil {
+				return err
+			}
 		}
 		newest := lastPostAt
 		if page.NewestAt != nil && (newest == nil || page.NewestAt.After(*newest)) {
@@ -690,13 +825,41 @@ func (s *SocialService) RunPollTimeline(ctx context.Context, sourceID int64) err
 	})
 }
 
+func (s *SocialService) linkSourceFollows(ctx context.Context, sourceID int64, fallbackPlatform string, posts []social.NormalizedPost) error {
+	type acctKey struct {
+		plat, remoteID string
+	}
+	seen := make(map[acctKey]bool, len(posts))
+	keys := make([]acctKey, 0, len(posts))
+	for _, p := range posts {
+		k := acctKey{plat: postPlatform(p, fallbackPlatform), remoteID: p.Author.RemoteID}
+		if k.remoteID != "" && !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	return s.withTx(ctx, func(tx *db.Tx) error {
+		nowStr := db.FormatTime(s.now())
+		for _, k := range keys {
+			var accountID int64
+			if err := tx.QueryRow(ctx, `SELECT id FROM social_accounts WHERE platform = ? AND remote_id = ?`, k.plat, k.remoteID).Scan(&accountID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT OR REPLACE INTO social_follows (source_id, account_id, synced_at) VALUES (?, ?, ?)`, sourceID, accountID, nowStr); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func isFollowedReply(ctx context.Context, d *db.DB, plat string, p social.NormalizedPost, batchAuthors map[string]string, followed map[string]bool) bool {
 	if p.ReplyRootRemoteID == "" {
 		return false
 	}
+	rootAuthor, inBatch := batchAuthors[plat+"\x00"+p.ReplyRootRemoteID]
 	if strings.HasPrefix(p.ReplyRootRemoteID, "at://"+p.Author.RemoteID+"/") ||
-		batchAuthors[p.ReplyRootRemoteID] == p.Author.RemoteID ||
-		followed[batchAuthors[p.ReplyRootRemoteID]] {
+		(inBatch && (rootAuthor == p.Author.RemoteID || followed[plat+"\x00"+rootAuthor])) {
 		return true
 	}
 	var ok bool

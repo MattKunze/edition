@@ -148,6 +148,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("POST /api/social/ingest", auth.RequireAuth(http.HandlerFunc(h.ingestSocialPosts)))
 	mux.Handle("GET /api/social/sources", auth.RequireSession(http.HandlerFunc(h.listSocialSources)))
 	mux.Handle("POST /api/social/sources/bluesky", auth.RequireSession(http.HandlerFunc(h.connectBluesky)))
+	mux.Handle("POST /api/social/sources/jsonfeed", auth.RequireSession(http.HandlerFunc(h.connectJSONFeed)))
 	mux.Handle("PATCH /api/social/sources/{id}", auth.RequireSession(http.HandlerFunc(h.updateSocialSource)))
 	mux.Handle("DELETE /api/social/sources/{id}", auth.RequireSession(http.HandlerFunc(h.disconnectSocialSource)))
 	mux.Handle("POST /api/social/sources/{id}/sync", auth.RequireSession(http.HandlerFunc(h.syncSocialSource)))

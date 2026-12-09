@@ -256,8 +256,10 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		}
 	}
 	blueskyConnector := social.NewBlueskyConnector(bskyOpts)
+	jsonFeedConnector := social.NewJSONFeedConnector(social.JSONFeedOptions{HTTPClient: bskyOpts.HTTPClient})
 	socialService := service.NewSocialService(d, map[string]social.SocialConnector{
-		"bluesky": blueskyConnector,
+		"bluesky":  blueskyConnector,
+		"jsonfeed": jsonFeedConnector,
 	}, queue, aiReady)
 	socialClusterer := clustering.NewSocialClusterer(d, embedder, decider, promptService, clustering.SocialClusterConfig{
 		EmbedModel:   cfg.EmbedModel,
@@ -877,7 +879,7 @@ func (a *App) enqueueDueSocialJobs(ctx context.Context, now time.Time) error {
 		if cfg.VoiceScope == "" {
 			cfg.VoiceScope = "follows_and_network"
 		}
-		if networkPlatform == "" && cfg.VoiceScope == "follows_and_network" {
+		if networkPlatform == "" && cfg.VoiceScope == "follows_and_network" && (a.Social == nil || a.Social.HasBacklinks(s.platform)) {
 			networkPlatform = s.platform
 		}
 		if s.lastSyncedAt == nil || !s.lastSyncedAt.After(pollCutoff) {
@@ -886,7 +888,7 @@ func (a *App) enqueueDueSocialJobs(ctx context.Context, now time.Time) error {
 				return fmt.Errorf("enqueue social timeline poll for source %d: %w", s.id, err)
 			}
 		}
-		if s.followsSyncedAt == nil || !s.followsSyncedAt.After(followsCutoff) {
+		if (a.Social == nil || a.Social.HasFollows(s.platform)) && (s.followsSyncedAt == nil || !s.followsSyncedAt.After(followsCutoff)) {
 			dedupeKey := fmt.Sprintf("social_follows_sync:%d:%d", s.id, followsBucket)
 			if err := a.Queue.Enqueue(ctx, service.JobKindSocialFollowsSync, dedupeKey, socialSourcePayload{SourceID: s.id}); err != nil {
 				return fmt.Errorf("enqueue social follows sync for source %d: %w", s.id, err)
