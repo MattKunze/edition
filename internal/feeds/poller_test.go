@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mmcdole/gofeed"
+
 	"github.com/obra/edition/internal/db"
 )
 
@@ -1040,6 +1042,359 @@ func TestPollerSkipsInsertAfterUnsubscribeDuringFetch(t *testing.T) {
 	state := pollerTestLoadFeed(t, d, feedID)
 	if state.lastPolledAt != nil {
 		t.Errorf("last_polled_at after in-flight unsubscribe = %v, want NULL", state.lastPolledAt)
+	}
+}
+
+// TestPollerExtractsAtomRelatedLinksFirst proves Atom <link rel="related">
+// URLs are placed at the front of linked_urls before body links, without
+// duplicating links already present in content or matching the article host.
+func TestPollerExtractsAtomRelatedLinksFirst(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
+		fmt.Fprint(w, `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Social Atom Feed</title>
+  <id>tag:x.com,2026:alice</id>
+  <updated>2026-12-09T04:00:00Z</updated>
+  <link rel="alternate" href="https://x.com/alice"/>
+  <entry>
+    <id>tag:x.com,2026:status-1</id>
+    <title>Great read</title>
+    <updated>2026-12-09T04:00:00Z</updated>
+    <link rel="alternate" href="https://x.com/alice/status/1"/>
+    <link rel="related" href="https://arstechnica.com/story"/>
+    <link rel="related" href="https://example.net/second-related?utm_source=atom#sec"/>
+    <content type="html"><![CDATA[<p>See <a href="https://example.org/body-first">body link</a> and <a href="https://arstechnica.com/story?utm_source=body">dup ars</a> and <a href="https://x.com/alice/status/2">same host</a>.</p>]]></content>
+  </entry>
+</feed>`)
+	}))
+	defer srv.Close()
+
+	var feedID int64
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (kind, url, title) VALUES ('atom', ?, 'Social Atom Feed') RETURNING id`,
+		srv.URL+"/atom.xml",
+	).Scan(&feedID); err != nil {
+		t.Fatalf("insert feed: %v", err)
+	}
+
+	poller := NewPoller(d, srv.Client(), &pollerTestEnqueuer{}, 1)
+	if err := poller.PollFeedNow(ctx, feedID); err != nil {
+		t.Fatalf("PollFeedNow: %v", err)
+	}
+
+	articles := pollerTestLoadArticles(t, d, feedID)
+	if len(articles) != 1 {
+		t.Fatalf("article count = %d, want 1", len(articles))
+	}
+	want := []string{
+		"https://arstechnica.com/story",
+		"https://example.net/second-related",
+		"https://example.org/body-first",
+	}
+	if !slices.Equal(articles[0].linkedURLs, want) {
+		t.Fatalf("linked_urls = %v, want %v", articles[0].linkedURLs, want)
+	}
+}
+
+// TestPollerUpdatesExistingEntryWhenUpdatedAdvancesPreservingReadAndSaved proves
+// an existing Atom entry is updated in place when <updated> advances and content,
+// title, or links change, without clearing read/saved state or churning on re-poll.
+func TestPollerUpdatesExistingEntryWhenUpdatedAdvancesPreservingReadAndSaved(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+
+	var (
+		mu       sync.Mutex
+		feedBody string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		body := feedBody
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+
+	atomDoc := func(updated time.Time, title, relatedURL, contentHTML string) string {
+		return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Thread Feed</title>
+  <id>tag:x.com,2026:alice</id>
+  <updated>%s</updated>
+  <link rel="alternate" href="https://x.com/alice"/>
+  <entry>
+    <id>tag:x.com,2026:thread-1</id>
+    <title>%s</title>
+    <updated>%s</updated>
+    <link rel="alternate" href="https://x.com/alice/status/1"/>
+    <link rel="related" href="%s"/>
+    <content type="html"><![CDATA[%s]]></content>
+  </entry>
+</feed>`, updated.UTC().Format(time.RFC3339), title, updated.UTC().Format(time.RFC3339), relatedURL, contentHTML)
+	}
+
+	t1 := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+	mu.Lock()
+	feedBody = atomDoc(t1, "Thread part 1", "https://example.org/initial", "<p>Opening post.</p>")
+	mu.Unlock()
+
+	var feedID int64
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (kind, url, title) VALUES ('atom', ?, 'Thread Feed') RETURNING id`,
+		srv.URL+"/atom.xml",
+	).Scan(&feedID); err != nil {
+		t.Fatalf("insert feed: %v", err)
+	}
+
+	enqueuer := &pollerTestEnqueuer{}
+	poller := NewPoller(d, srv.Client(), enqueuer, 1)
+	if err := poller.PollFeedNow(ctx, feedID); err != nil {
+		t.Fatalf("first PollFeedNow: %v", err)
+	}
+
+	articles := pollerTestLoadArticles(t, d, feedID)
+	if len(articles) != 1 {
+		t.Fatalf("article count after first poll = %d, want 1", len(articles))
+	}
+	initial := articles[0]
+
+	readAt := db.FormatTime(time.Now().UTC().Add(-2 * time.Minute))
+	savedAt := db.FormatTime(time.Now().UTC().Add(-1 * time.Minute))
+	if _, err := d.Exec(ctx,
+		`UPDATE articles SET is_read = 1, read_at = ?, is_saved = 1, saved_at = ? WHERE id = ?`,
+		readAt, savedAt, initial.id,
+	); err != nil {
+		t.Fatalf("mark article read and saved: %v", err)
+	}
+
+	var stateUpdatedAfterFirst string
+	if err := d.QueryRow(ctx, `SELECT state_updated_at FROM articles WHERE id = ?`, initial.id).Scan(&stateUpdatedAfterFirst); err != nil {
+		t.Fatalf("query initial state_updated_at: %v", err)
+	}
+
+	t2 := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Second)
+	mu.Lock()
+	feedBody = atomDoc(
+		t2,
+		"Thread part 1 (2/2)",
+		"https://arstechnica.com/thread-story",
+		`<p>Opening post.</p><p>Appended thread reply with <a href="https://example.org/followup">follow-up</a>.</p>`,
+	)
+	mu.Unlock()
+
+	time.Sleep(5 * time.Millisecond)
+	if err := poller.PollFeedNow(ctx, feedID); err != nil {
+		t.Fatalf("second PollFeedNow: %v", err)
+	}
+
+	if got := pollerTestCountArticles(t, d, feedID); got != 1 {
+		t.Fatalf("article count after update poll = %d, want 1", got)
+	}
+	if got := len(enqueuer.snapshot()); got != 1 {
+		t.Fatalf("job count after update poll = %d, want 1 (no duplicate initial jobs)", got)
+	}
+
+	updated := pollerTestLoadArticles(t, d, feedID)[0]
+	if updated.id != initial.id {
+		t.Errorf("updated article id = %d, want %d", updated.id, initial.id)
+	}
+	if updated.title != "Thread part 1 (2/2)" {
+		t.Errorf("title = %q, want %q", updated.title, "Thread part 1 (2/2)")
+	}
+	if !strings.Contains(updated.contentHTML, "Appended thread reply") {
+		t.Errorf("content_html = %q, want appended thread reply", updated.contentHTML)
+	}
+	if !strings.Contains(updated.contentText, "Appended thread reply") {
+		t.Errorf("content_text = %q, want appended thread reply", updated.contentText)
+	}
+	wantLinks := []string{"https://arstechnica.com/thread-story", "https://example.org/followup"}
+	if !slices.Equal(updated.linkedURLs, wantLinks) {
+		t.Errorf("linked_urls = %v, want %v", updated.linkedURLs, wantLinks)
+	}
+
+	var (
+		isRead                  int
+		gotReadAt               string
+		isSaved                 int
+		gotSavedAt              string
+		stateUpdatedAfterSecond string
+	)
+	if err := d.QueryRow(ctx,
+		`SELECT is_read, COALESCE(read_at, ''), is_saved, COALESCE(saved_at, ''), state_updated_at FROM articles WHERE id = ?`,
+		initial.id,
+	).Scan(&isRead, &gotReadAt, &isSaved, &gotSavedAt, &stateUpdatedAfterSecond); err != nil {
+		t.Fatalf("query preserved user state: %v", err)
+	}
+	if isRead != 1 || gotReadAt != readAt {
+		t.Errorf("read state = (%d, %q), want (1, %q)", isRead, gotReadAt, readAt)
+	}
+	if isSaved != 1 || gotSavedAt != savedAt {
+		t.Errorf("saved state = (%d, %q), want (1, %q)", isSaved, gotSavedAt, savedAt)
+	}
+	if stateUpdatedAfterSecond <= stateUpdatedAfterFirst {
+		t.Errorf("state_updated_at = %q, want > %q after in-place update", stateUpdatedAfterSecond, stateUpdatedAfterFirst)
+	}
+
+	time.Sleep(5 * time.Millisecond)
+	if err := poller.PollFeedNow(ctx, feedID); err != nil {
+		t.Fatalf("third PollFeedNow: %v", err)
+	}
+	var stateUpdatedAfterThird string
+	if err := d.QueryRow(ctx, `SELECT state_updated_at FROM articles WHERE id = ?`, initial.id).Scan(&stateUpdatedAfterThird); err != nil {
+		t.Fatalf("query third state_updated_at: %v", err)
+	}
+	if stateUpdatedAfterThird != stateUpdatedAfterSecond {
+		t.Errorf("state_updated_at bumped on unchanged re-poll: got %q, want %q", stateUpdatedAfterThird, stateUpdatedAfterSecond)
+	}
+}
+
+// TestPollerSkipsUpdateWhenUpdatedDoesNotAdvance proves an entry whose <updated>
+// timestamp is not newer than the stored timestamp is not overwritten even if
+// feed markup differs.
+func TestPollerSkipsUpdateWhenUpdatedDoesNotAdvance(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+
+	t1 := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second).Format(time.RFC3339)
+	var (
+		mu       sync.Mutex
+		title    = "Original title"
+		bodyHTML = "<p>Original body</p>"
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		curTitle, curBody := title, bodyHTML
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/atom+xml; charset=utf-8")
+		fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Stable Feed</title>
+  <id>tag:x.com,2026:stable</id>
+  <updated>%s</updated>
+  <link rel="alternate" href="https://x.com/stable"/>
+  <entry>
+    <id>tag:x.com,2026:stable-1</id>
+    <title>%s</title>
+    <updated>%s</updated>
+    <link rel="alternate" href="https://x.com/stable/status/1"/>
+    <content type="html"><![CDATA[%s]]></content>
+  </entry>
+</feed>`, t1, curTitle, t1, curBody)
+	}))
+	defer srv.Close()
+
+	var feedID int64
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (kind, url, title) VALUES ('atom', ?, 'Stable Feed') RETURNING id`,
+		srv.URL+"/atom.xml",
+	).Scan(&feedID); err != nil {
+		t.Fatalf("insert feed: %v", err)
+	}
+
+	poller := NewPoller(d, srv.Client(), &pollerTestEnqueuer{}, 1)
+	if err := poller.PollFeedNow(ctx, feedID); err != nil {
+		t.Fatalf("first PollFeedNow: %v", err)
+	}
+
+	mu.Lock()
+	title = "Mutated title without updated bump"
+	bodyHTML = "<p>Mutated body</p>"
+	mu.Unlock()
+
+	if err := poller.PollFeedNow(ctx, feedID); err != nil {
+		t.Fatalf("second PollFeedNow: %v", err)
+	}
+
+	got := pollerTestLoadArticles(t, d, feedID)[0]
+	if got.title != "Original title" {
+		t.Errorf("title = %q, want %q when <updated> did not advance", got.title, "Original title")
+	}
+	if !strings.Contains(got.contentHTML, "Original body") {
+		t.Errorf("content_html = %q, want original body", got.contentHTML)
+	}
+}
+
+// TestPollerExtractsJSONFeedExternalURLFirst proves JSON Feed external_url
+// entries are placed first in linked_urls before body links without duplicates.
+func TestPollerExtractsJSONFeedExternalURLFirst(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/feed+json; charset=utf-8")
+		fmt.Fprint(w, `{
+  "version": "https://jsonfeed.org/version/1.1",
+  "title": "Linkblog JSON",
+  "home_page_url": "https://mastodon.social/@alice",
+  "items": [
+    {
+      "id": "jf-1",
+      "url": "https://mastodon.social/@alice/123",
+      "external_url": "https://arstechnica.com/json-story?utm_source=jf",
+      "title": "JSON linked story",
+      "content_html": "<p>Note <a href=\"https://example.org/body-link\">body</a> and <a href=\"https://arstechnica.com/json-story\">dup</a>.</p>",
+      "date_published": "2026-12-09T04:00:00Z"
+    }
+  ]
+}`)
+	}))
+	defer srv.Close()
+
+	var feedID int64
+	if err := d.WriteQueryRow(ctx,
+		`INSERT INTO feeds (kind, url, title) VALUES ('jsonfeed', ?, 'Linkblog JSON') RETURNING id`,
+		srv.URL+"/feed.json",
+	).Scan(&feedID); err != nil {
+		t.Fatalf("insert feed: %v", err)
+	}
+
+	poller := NewPoller(d, srv.Client(), &pollerTestEnqueuer{}, 1)
+	if err := poller.PollFeedNow(ctx, feedID); err != nil {
+		t.Fatalf("PollFeedNow: %v", err)
+	}
+
+	articles := pollerTestLoadArticles(t, d, feedID)
+	if len(articles) != 1 {
+		t.Fatalf("article count = %d, want 1", len(articles))
+	}
+	want := []string{
+		"https://arstechnica.com/json-story",
+		"https://example.org/body-link",
+	}
+	if !slices.Equal(articles[0].linkedURLs, want) {
+		t.Fatalf("linked_urls = %v, want %v", articles[0].linkedURLs, want)
+	}
+}
+
+// TestExtractItemLinkedURLs proves extractItemLinkedURLs filters unsafe,
+// same-host, and duplicate links, ignores articleURL itself, and orders
+// item.Links entries ahead of HTML body links.
+func TestExtractItemLinkedURLs(t *testing.T) {
+	articleURL := "https://x.com/alice/status/1"
+	got := extractItemLinkedURLs(articleURL, nil, `<p><a href="https://example.org/only-body">body</a></p>`)
+	if want := []string{"https://example.org/only-body"}; !slices.Equal(got, want) {
+		t.Fatalf("nil item linked_urls = %v, want %v", got, want)
+	}
+
+	item := &gofeed.Item{
+		Links: []string{
+			"https://x.com/alice/status/1",
+			"https://x.com/alice/other",
+			"javascript:alert(1)",
+			"/relative/path",
+			"https://arstechnica.com/story/?utm_source=atom#frag",
+			"https://arstechnica.com/story",
+		},
+	}
+	got = extractItemLinkedURLs(articleURL, item, `<p><a href="https://example.org/body-a">a</a> and <a href="https://arstechnica.com/story">dup</a></p>`)
+	want := []string{"https://arstechnica.com/story", "https://example.org/body-a"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("extractItemLinkedURLs = %v, want %v", got, want)
 	}
 }
 

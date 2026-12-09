@@ -10,11 +10,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/atom"
 
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/model"
@@ -136,7 +138,9 @@ func (p *Poller) PollFeedNow(ctx context.Context, feedID int64) error {
 			pollerShortError(fmt.Errorf("read feed: %w", err)))
 	}
 
-	parsed, err := gofeed.NewParser().Parse(bytes.NewReader(body))
+	parser := gofeed.NewParser()
+	parser.AtomTranslator = &atomRelatedTranslator{&gofeed.DefaultAtomTranslator{}}
+	parsed, err := parser.Parse(bytes.NewReader(body))
 	if err != nil {
 		return p.recordPollFailure(ctx, feedID, feed.errorCount,
 			pollerShortError(fmt.Errorf("parse feed: %w", err)))
@@ -357,6 +361,7 @@ func (p *Poller) insertArticle(ctx context.Context, tx db.DBTX, feedID int64, fe
 	if publishedAtValue == nil {
 		publishedAtValue = db.FormatTime(now)
 	}
+	linkedJSON := db.JSONStrings(extractItemLinkedURLs(articleURL, item, contentHTML))
 
 	var articleID int64
 	err := tx.WriteQueryRow(ctx, `
@@ -368,7 +373,7 @@ func (p *Poller) insertArticle(ctx context.Context, tx db.DBTX, feedID int64, fe
 		guid,
 		articleURL,
 		CanonicalizeURL(articleURL),
-		db.JSONStrings(ExtractLinkedURLs(articleURL, contentHTML)),
+		linkedJSON,
 		title,
 		author,
 		contentHTML,
@@ -378,12 +383,109 @@ func (p *Poller) insertArticle(ctx context.Context, tx db.DBTX, feedID int64, fe
 		db.FormatTime(now),
 	).Scan(&articleID)
 	if errors.Is(err, db.ErrNoRows) {
-		return pollNewArticle{}, false, nil
+		return pollNewArticle{}, false, p.updateExistingArticle(ctx, tx, feedID, guid, title, contentHTML, contentText, linkedJSON, item.UpdatedParsed, now)
 	}
 	if err != nil {
 		return pollNewArticle{}, false, fmt.Errorf("insert article %q: %w", guid, err)
 	}
 	return pollNewArticle{id: articleID, contentText: contentText}, true, nil
+}
+
+func (p *Poller) updateExistingArticle(ctx context.Context, tx db.DBTX, feedID int64, guid, title, contentHTML, contentText, linkedJSON string, updatedParsed *time.Time, now time.Time) error {
+	if updatedParsed == nil {
+		return nil
+	}
+	var (
+		existingID                             int64
+		existingTitle, existingContent, links  string
+		existingPublishedAt, existingFetchedAt time.Time
+	)
+	err := tx.QueryRow(ctx, `
+		SELECT id, title, COALESCE(content_html, ''), linked_urls, published_at, fetched_at
+		FROM articles
+		WHERE feed_id = ? AND guid = ?`,
+		feedID, guid,
+	).Scan(&existingID, &existingTitle, &existingContent, &links,
+		db.ScanTime(&existingPublishedAt), db.ScanTime(&existingFetchedAt))
+	if err != nil {
+		return fmt.Errorf("load existing article %q: %w", guid, err)
+	}
+	baseline := existingFetchedAt
+	if existingPublishedAt.After(baseline) {
+		baseline = existingPublishedAt
+	}
+	if !updatedParsed.UTC().After(baseline) ||
+		(title == existingTitle && contentHTML == existingContent && linkedJSON == links) {
+		return nil
+	}
+	nowText := db.FormatTime(now)
+	if _, err := tx.Exec(ctx, `
+		UPDATE articles
+		SET title = ?, content_html = ?, content_text = ?, linked_urls = ?, fetched_at = ?, state_updated_at = ?
+		WHERE id = ?`,
+		title, contentHTML, contentText, linkedJSON, nowText, nowText, existingID,
+	); err != nil {
+		return fmt.Errorf("update article %q: %w", guid, err)
+	}
+	return nil
+}
+
+// atomRelatedTranslator preserves Atom entry <link rel="related"> hrefs on Item.Links.
+type atomRelatedTranslator struct{ *gofeed.DefaultAtomTranslator }
+
+func (t *atomRelatedTranslator) Translate(feed any) (*gofeed.Feed, error) {
+	gf, err := t.DefaultAtomTranslator.Translate(feed)
+	if err != nil {
+		return gf, err
+	}
+	if atomFeed, ok := feed.(*atom.Feed); ok && gf != nil {
+		for i, entry := range atomFeed.Entries {
+			if i >= len(gf.Items) || entry == nil || gf.Items[i] == nil {
+				continue
+			}
+			for _, l := range entry.Links {
+				if l != nil && strings.EqualFold(l.Rel, "related") && l.Href != "" {
+					gf.Items[i].Links = append(gf.Items[i].Links, l.Href)
+				}
+			}
+		}
+	}
+	return gf, nil
+}
+
+// extractItemLinkedURLs collects external article links, placing safe
+// different-host URLs from item.Links (such as Atom rel="related" and JSON
+// Feed external_url) ahead of HTML body links without duplicates.
+func extractItemLinkedURLs(articleURL string, item *gofeed.Item, contentHTML string) []string {
+	var baseHost string
+	if base, err := url.Parse(articleURL); err == nil {
+		baseHost = base.Hostname()
+	}
+	links := []string{}
+	seen := make(map[string]bool)
+	if canonicalArticle := CanonicalizeURL(articleURL); canonicalArticle != "" {
+		seen[canonicalArticle] = true
+	}
+	if item != nil {
+		for _, raw := range item.Links {
+			safe := SafeHTTPURL(raw)
+			u, err := url.Parse(safe)
+			if safe == "" || err != nil || (baseHost != "" && strings.EqualFold(u.Hostname(), baseHost)) {
+				continue
+			}
+			if canonical := CanonicalizeURL(safe); canonical != "" && !seen[canonical] {
+				seen[canonical] = true
+				links = append(links, canonical)
+			}
+		}
+	}
+	for _, link := range ExtractLinkedURLs(articleURL, contentHTML) {
+		if !seen[link] {
+			seen[link] = true
+			links = append(links, link)
+		}
+	}
+	return links
 }
 
 // recordPollFailure increments the feed's error count and schedules the next
