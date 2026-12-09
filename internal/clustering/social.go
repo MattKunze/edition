@@ -51,11 +51,21 @@ func NewSocialClusterer(d *db.DB, embedder model.Embedder, decider model.Decider
 }
 
 type socialPost struct {
-	id, authorID                                           int64
-	platform, authorName, text, quotedText, replyRoot, mod string
-	isReply                                                int
-	postedAt                                               time.Time
-	vector                                                 []float32
+	id, authorID                                       int64
+	platform, sourceKind, authorName, text, quotedText string
+	replyRoot, mod                                     string
+	isReply                                            int
+	postedAt                                           time.Time
+	vector                                             []float32
+}
+
+func isAdmissibleSocialSourceKind(kind string) bool {
+	switch kind {
+	case "following", "list", "mentions", "replies", "bookmarks", "profile":
+		return true
+	default:
+		return false
+	}
 }
 
 type socialCand struct {
@@ -76,14 +86,14 @@ func (c *SocialClusterer) loadPost(ctx context.Context, socialPostID int64, need
 	var displayName, handle string
 	var isFollowed, muted int
 	err := c.db.QueryRow(ctx, `SELECT sp.platform, sp.author_id, sp.text, sp.quoted_text, sp.reply_root_remote_id,
-		sp.is_reply, sp.posted_at, sa.display_name, sa.handle, sa.is_followed, sa.muted
+		sp.is_reply, sp.source_kind, sp.posted_at, sa.display_name, sa.handle, sa.is_followed, sa.muted
 		FROM social_posts sp JOIN social_accounts sa ON sa.id = sp.author_id WHERE sp.id = ?`, socialPostID,
 	).Scan(&post.platform, &post.authorID, &post.text, &post.quotedText, &post.replyRoot,
-		&post.isReply, db.ScanTime(&post.postedAt), &displayName, &handle, &isFollowed, &muted)
+		&post.isReply, &post.sourceKind, db.ScanTime(&post.postedAt), &displayName, &handle, &isFollowed, &muted)
 	if errors.Is(err, db.ErrNoRows) {
 		return post, false, fmt.Errorf("social post %d not found", socialPostID)
 	}
-	if err != nil || isFollowed == 0 || muted != 0 {
+	if err != nil || muted != 0 || (isFollowed == 0 && !isAdmissibleSocialSourceKind(post.sourceKind)) {
 		return post, false, err
 	}
 	if post.authorName = displayName; post.authorName == "" {
@@ -117,7 +127,8 @@ func (c *SocialClusterer) EmbedPost(ctx context.Context, socialPostID int64) err
 	if cleanLen(post.text)+cleanLen(post.quotedText) < 50 {
 		return nil
 	}
-	if post.isReply != 0 {
+	bypassReplyRoot := post.sourceKind == "mentions" || post.sourceKind == "replies"
+	if post.isReply != 0 && !bypassReplyRoot {
 		var rootAuthorID, rootFollowed, rootMuted int64
 		if strings.TrimSpace(post.replyRoot) == "" || c.db.QueryRow(ctx, `SELECT root.author_id, ra.is_followed, ra.muted
 			FROM social_posts root JOIN social_accounts ra ON ra.id = root.author_id

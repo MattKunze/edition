@@ -53,11 +53,12 @@ type ConnectJSONFeedInput struct {
 }
 
 type SocialSourcePatch struct {
-	Enabled           *bool   `json:"enabled,omitempty"`
-	VoiceScope        *string `json:"voice_scope,omitempty"`
-	IncludeReposts    *bool   `json:"include_reposts,omitempty"`
-	IncludeReplies    *bool   `json:"include_replies,omitempty"`
-	ShowInlineDesktop *bool   `json:"show_inline_desktop,omitempty"`
+	Enabled           *bool     `json:"enabled,omitempty"`
+	VoiceScope        *string   `json:"voice_scope,omitempty"`
+	IncludeReposts    *bool     `json:"include_reposts,omitempty"`
+	IncludeReplies    *bool     `json:"include_replies,omitempty"`
+	ShowInlineDesktop *bool     `json:"show_inline_desktop,omitempty"`
+	DisabledSources   *[]string `json:"disabled_sources,omitempty"`
 }
 
 type SocialIngestResult struct {
@@ -121,6 +122,7 @@ func mergeSocialConfig(raw string, scope *string, reposts, replies, desktop *boo
 			*p[0] = *p[1]
 		}
 	}
+	cfg.DisabledSources = normalizeDisabledSources(cfg.DisabledSources)
 	return cfg, nil
 }
 
@@ -227,9 +229,15 @@ func (s *SocialService) ConnectBluesky(ctx context.Context, in ConnectBlueskyInp
 	nowStr := db.FormatTime(s.now())
 
 	var id int64
-	if err := s.db.WriteQueryRow(ctx, `INSERT INTO social_sources (platform, account_id, handle, service_url, auth_mode, credentials_enc, config_json, enabled, error_count, last_error, created_at, updated_at) VALUES ('bluesky', ?, ?, ?, 'app_password', ?, ?, 1, 0, '', ?, ?) ON CONFLICT (platform, account_id) DO UPDATE SET handle = excluded.handle, service_url = excluded.service_url, auth_mode = excluded.auth_mode, credentials_enc = excluded.credentials_enc, config_json = excluded.config_json, enabled = 1, error_count = 0, last_error = '', updated_at = excluded.updated_at RETURNING id`,
-		cmp.Or(creds.DID, did), strings.ToLower(cmp.Or(creds.Handle, normHandle, strings.TrimPrefix(handle, "@"))), cmp.Or(creds.PDSURL, pdsURL), enc, string(cfgRaw), nowStr, nowStr).Scan(&id); err != nil {
-		return model.SocialSource{}, fmt.Errorf("save bluesky source: %w", err)
+	if err := s.withTx(ctx, func(tx *db.Tx) error {
+		if err := tx.WriteQueryRow(ctx, `INSERT INTO social_sources (platform, account_id, handle, service_url, auth_mode, credentials_enc, config_json, enabled, error_count, last_error, created_at, updated_at) VALUES ('bluesky', ?, ?, ?, 'app_password', ?, ?, 1, 0, '', ?, ?) ON CONFLICT (platform, account_id) DO UPDATE SET handle = excluded.handle, service_url = excluded.service_url, auth_mode = excluded.auth_mode, credentials_enc = excluded.credentials_enc, config_json = excluded.config_json, enabled = 1, error_count = 0, last_error = '', updated_at = excluded.updated_at RETURNING id`,
+			cmp.Or(creds.DID, did), strings.ToLower(cmp.Or(creds.Handle, normHandle, strings.TrimPrefix(handle, "@"))), cmp.Or(creds.PDSURL, pdsURL), enc, string(cfgRaw), nowStr, nowStr).Scan(&id); err != nil {
+			return fmt.Errorf("save bluesky source: %w", err)
+		}
+		_, err := s.EnsurePlatformLinkFeedTx(ctx, tx, "bluesky")
+		return err
+	}); err != nil {
+		return model.SocialSource{}, err
 	}
 	if err := s.TriggerSync(ctx, id); err != nil {
 		return model.SocialSource{}, err
@@ -302,16 +310,24 @@ func (s *SocialService) ConnectJSONFeed(ctx context.Context, in ConnectJSONFeedI
 	return scanSocialSource(s.db.QueryRow(ctx, selectSocialSourceSQL+` WHERE ss.id = ?`, id))
 }
 
-func recomputeFollowedTx(ctx context.Context, tx *db.Tx, filterSQL string, arg any) error {
-	_, err := tx.Exec(ctx, `UPDATE social_accounts SET is_followed = CASE WHEN EXISTS (SELECT 1 FROM social_follows sf JOIN social_sources ss ON ss.id = sf.source_id WHERE sf.account_id = social_accounts.id AND ss.enabled = 1) THEN 1 ELSE 0 END WHERE `+filterSQL, arg)
+func recomputeFollowedTx(ctx context.Context, tx *db.Tx, filterSQL string, args ...any) error {
+	_, err := tx.Exec(ctx, `UPDATE social_accounts SET is_followed = CASE WHEN EXISTS (SELECT 1 FROM social_follows sf JOIN social_sources ss ON ss.id = sf.source_id WHERE sf.account_id = social_accounts.id AND ss.enabled = 1) THEN 1 ELSE 0 END WHERE `+filterSQL, args...)
 	return err
 }
 
 func (s *SocialService) UpdateSource(ctx context.Context, id int64, patch SocialSourcePatch) (model.SocialSource, error) {
+	var credKey []byte
+	if patch.DisabledSources != nil {
+		var err error
+		if credKey, err = social.EnsureCredentialsKey(ctx, s.db); err != nil {
+			return model.SocialSource{}, err
+		}
+	}
 	if err := s.withTx(ctx, func(tx *db.Tx) error {
-		var cfgJSON string
+		var platform, cfgJSON string
+		var enc []byte
 		var enabled bool
-		if err := tx.QueryRow(ctx, `SELECT config_json, enabled FROM social_sources WHERE id = ?`, id).Scan(&cfgJSON, &enabled); errors.Is(err, db.ErrNoRows) {
+		if err := tx.QueryRow(ctx, `SELECT platform, config_json, credentials_enc, enabled FROM social_sources WHERE id = ?`, id).Scan(&platform, &cfgJSON, &enc, &enabled); errors.Is(err, db.ErrNoRows) {
 			return ErrNotFound
 		} else if err != nil {
 			return err
@@ -323,13 +339,69 @@ func (s *SocialService) UpdateSource(ctx context.Context, id int64, patch Social
 		if err != nil {
 			return err
 		}
+
+		prevDisabled := normalizeDisabledSources(cfg.DisabledSources)
+		var newlyReenabled []string
+		var affectedAccountIDs []int64
+		if patch.DisabledSources != nil {
+			nextDisabled := normalizeDisabledSources(*patch.DisabledSources)
+			cfg.DisabledSources = nextDisabled
+			nextSet := make(map[string]bool, len(nextDisabled))
+			for _, k := range nextDisabled {
+				nextSet[k] = true
+			}
+			for _, k := range prevDisabled {
+				if !nextSet[k] {
+					newlyReenabled = append(newlyReenabled, k)
+				}
+			}
+			if len(nextDisabled) > 0 {
+				keysJSON := db.JSONStrings(nextDisabled)
+				affectedAccountIDs, err = queryAll(ctx, tx, `SELECT DISTINCT account_id FROM social_follows WHERE source_id = ? AND source_key IN (SELECT value FROM json_each(?))`,
+					func(r rowScanner) (int64, error) {
+						var aid int64
+						return aid, r.Scan(&aid)
+					}, id, keysJSON)
+				if err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `DELETE FROM social_follows WHERE source_id = ? AND source_key IN (SELECT value FROM json_each(?))`, id, keysJSON); err != nil {
+					return err
+				}
+			}
+		}
+
+		newEnc := enc
+		if platform == "feedback" && len(newlyReenabled) > 0 && len(enc) > 0 && len(credKey) > 0 {
+			var creds social.FeedbackCredentials
+			if derr := social.DecryptJSON(credKey, enc, &creds); derr == nil && len(creds.SourceETags) > 0 {
+				modified := false
+				for _, k := range newlyReenabled {
+					if _, ok := creds.SourceETags[k]; ok {
+						delete(creds.SourceETags, k)
+						modified = true
+					}
+				}
+				if modified {
+					if reEnc, eerr := social.EncryptJSON(credKey, creds); eerr == nil {
+						newEnc = reEnc
+					}
+				}
+			}
+		}
+
 		enabledChanged := patch.Enabled != nil && *patch.Enabled != enabled
 		if patch.Enabled != nil {
 			enabled = *patch.Enabled
 		}
 		cfgRaw, _ := json.Marshal(cfg)
-		if _, err := tx.Exec(ctx, `UPDATE social_sources SET enabled = ?, config_json = ?, updated_at = ? WHERE id = ?`, enabled, string(cfgRaw), db.FormatTime(s.now()), id); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE social_sources SET enabled = ?, config_json = ?, credentials_enc = ?, updated_at = ? WHERE id = ?`, enabled, string(cfgRaw), newEnc, db.FormatTime(s.now()), id); err != nil {
 			return err
+		}
+		if len(affectedAccountIDs) > 0 {
+			if err := recomputeFollowedTx(ctx, tx, `id IN (SELECT value FROM json_each(?))`, db.JSONInt64s(affectedAccountIDs)); err != nil {
+				return err
+			}
 		}
 		if enabledChanged {
 			return recomputeFollowedTx(ctx, tx, `id IN (SELECT account_id FROM social_follows WHERE source_id = ?)`, id)
@@ -431,9 +503,24 @@ type queuedSocialJob struct {
 	payload         any
 }
 
+type socialIngestItem struct {
+	post            social.NormalizedPost
+	followSourceKey string
+	promoteLinks    bool
+	initialRead     bool
+}
+
 func (s *SocialService) ingestPosts(ctx context.Context, origin string, posts []social.NormalizedPost, hints map[string]bool) (SocialIngestResult, error) {
+	items := make([]socialIngestItem, len(posts))
+	for i, p := range posts {
+		items[i] = socialIngestItem{post: p}
+	}
+	return s.ingestItems(ctx, 0, origin, items, hints)
+}
+
+func (s *SocialService) ingestItems(ctx context.Context, sourceID int64, origin string, items []socialIngestItem, hints map[string]bool) (SocialIngestResult, error) {
 	var res SocialIngestResult
-	if len(posts) == 0 {
+	if len(items) == 0 {
 		return res, nil
 	}
 	// Enqueue after commit so SQLite's single write connection never deadlocks against the queue.
@@ -441,22 +528,26 @@ func (s *SocialService) ingestPosts(ctx context.Context, origin string, posts []
 	err := s.withTx(ctx, func(tx *db.Tx) error {
 		now := s.now()
 		nowStr := db.FormatTime(now)
-		_, _ = tx.Exec(ctx, `INSERT OR IGNORE INTO feeds (kind, url, title, paused, poll_interval_sec) VALUES ('social', 'edition://social-links', 'Social Links', 1, 86400)`)
-		var socialFeedID int64
-		if err := tx.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'social' ORDER BY id LIMIT 1`).Scan(&socialFeedID); err != nil {
-			return err
-		}
+		feedIDs := make(map[string]int64)
 
-		for _, post := range posts {
+		for _, item := range items {
+			post := item.post
 			plat := strings.ToLower(cmp.Or(strings.TrimSpace(post.Platform), strings.TrimSpace(post.Author.Platform)))
 			handle := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(post.Author.Handle), "@"))
+			followHint := hints[plat+"\x00"+post.Author.RemoteID] || item.followSourceKey != ""
 			var authorID int64
 			var authorFollowed, authorMuted bool
 			if err := tx.WriteQueryRow(ctx, `INSERT INTO social_accounts (platform, remote_id, handle, display_name, avatar_url, profile_url, is_followed, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (platform, remote_id) DO UPDATE SET handle = CASE WHEN excluded.handle != '' THEN excluded.handle ELSE social_accounts.handle END, display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE social_accounts.display_name END, avatar_url = CASE WHEN excluded.avatar_url != '' THEN excluded.avatar_url ELSE social_accounts.avatar_url END, profile_url = CASE WHEN excluded.profile_url != '' THEN excluded.profile_url ELSE social_accounts.profile_url END, is_followed = CASE WHEN excluded.is_followed = 1 THEN 1 ELSE social_accounts.is_followed END, updated_at = excluded.updated_at RETURNING id, is_followed, muted`,
 				plat, post.Author.RemoteID, handle, strings.TrimSpace(post.Author.DisplayName),
-				feeds.SafeHTTPURL(post.Author.AvatarURL), feeds.SafeHTTPURL(post.Author.ProfileURL), b2i(hints[plat+"\x00"+post.Author.RemoteID]), nowStr,
+				feeds.SafeHTTPURL(post.Author.AvatarURL), feeds.SafeHTTPURL(post.Author.ProfileURL), b2i(followHint), nowStr,
 			).Scan(&authorID, &authorFollowed, &authorMuted); err != nil {
 				return fmt.Errorf("upsert social account: %w", err)
+			}
+			if item.followSourceKey != "" && sourceID > 0 {
+				if _, err := tx.Exec(ctx, `INSERT OR REPLACE INTO social_follows (source_id, source_key, account_id, synced_at) VALUES (?, ?, ?, ?)`,
+					sourceID, item.followSourceKey, authorID, nowStr); err != nil {
+					return fmt.Errorf("upsert social follow: %w", err)
+				}
 			}
 
 			postID, mergedReposts, err := upsertSocialPostTx(ctx, tx, plat, authorID, post, origin, now, nowStr)
@@ -480,15 +571,23 @@ func (s *SocialService) ingestPosts(ctx context.Context, origin string, posts []
 					canonical, canonical, safe).Scan(&artID, &artTitle, &artSnippet)
 
 				if errors.Is(err, db.ErrNoRows) {
-					eligible := authorFollowed || origin == "push"
+					eligible := authorFollowed || origin == "push" || item.promoteLinks
 					if !eligible && origin == "timeline" && len(mergedReposts) > 0 {
 						_ = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM social_accounts WHERE platform = ? AND is_followed = 1 AND muted = 0 AND handle IN (SELECT value FROM json_each(?)))`, plat, db.JSONStrings(mergedReposts)).Scan(&eligible)
 					}
 					if !eligible {
 						continue
 					}
+					targetFeedID, ok := feedIDs[plat]
+					if !ok {
+						targetFeedID, err = s.EnsurePlatformLinkFeedTx(ctx, tx, plat)
+						if err != nil {
+							return err
+						}
+						feedIDs[plat] = targetFeedID
+					}
 					var created bool
-					artID, artTitle, artSnippet, created, err = promoteSocialArticleTx(ctx, tx, socialFeedID, safe, canonical, link, post.PostedAt, now, nowStr)
+					artID, artTitle, artSnippet, created, err = promoteSocialArticleTx(ctx, tx, targetFeedID, safe, canonical, link, post.PostedAt, now, nowStr, item.initialRead)
 					if err != nil {
 						return err
 					}
@@ -514,7 +613,8 @@ func (s *SocialService) ingestPosts(ctx context.Context, origin string, posts []
 				}
 			}
 
-			if len(post.OutboundURLs) == 0 && authorFollowed && s.aiReady && shouldEmbedLinklessPostTx(ctx, tx, plat, authorID, post) {
+			eligibleEmbed := post.SourceKind != "search" && (authorFollowed || isCuratedFeedbackKind(post.SourceKind))
+			if len(post.OutboundURLs) == 0 && eligibleEmbed && s.aiReady && shouldEmbedLinklessPostTx(ctx, tx, plat, authorID, post) {
 				pending = append(pending, queuedSocialJob{JobKindSocialEmbedPost, fmt.Sprintf("social_embed_post:%d", postID), map[string]int64{"social_post_id": postID}})
 			}
 		}
@@ -531,10 +631,30 @@ func (s *SocialService) ingestPosts(ctx context.Context, origin string, posts []
 	return res, nil
 }
 
+func sourceKindRank(k string) int {
+	switch k {
+	case "following":
+		return 3
+	case "list", "mentions", "replies", "bookmarks", "profile":
+		return 2
+	case "search":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func preferredSourceKind(existingKind, incomingKind string) string {
+	if sourceKindRank(incomingKind) > sourceKindRank(existingKind) || (existingKind == "" && incomingKind != "") {
+		return incomingKind
+	}
+	return existingKind
+}
+
 func upsertSocialPostTx(ctx context.Context, tx *db.Tx, plat string, authorID int64, post social.NormalizedPost, origin string, now time.Time, nowStr string) (int64, []string, error) {
 	var existingID int64
-	var existingReposts string
-	if err := tx.QueryRow(ctx, `SELECT id, reposted_by_json FROM social_posts WHERE platform = ? AND remote_id = ?`, plat, post.RemoteID).Scan(&existingID, &existingReposts); err != nil && !errors.Is(err, db.ErrNoRows) {
+	var existingReposts, existingSourceKind string
+	if err := tx.QueryRow(ctx, `SELECT id, reposted_by_json, source_kind FROM social_posts WHERE platform = ? AND remote_id = ?`, plat, post.RemoteID).Scan(&existingID, &existingReposts, &existingSourceKind); err != nil && !errors.Is(err, db.ErrNoRows) {
 		return 0, nil, err
 	}
 	var merged []string
@@ -549,20 +669,21 @@ func upsertSocialPostTx(ctx context.Context, tx *db.Tx, plat string, authorID in
 	quotedAuthor := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(post.QuotedAuthorHandle), "@"))
 
 	if existingID > 0 {
-		_, err := tx.Exec(ctx, `UPDATE social_posts SET post_url = ?, text = ?, quoted_text = ?, quoted_url = ?, quoted_author_handle = ?, reply_root_remote_id = ?, is_reply = ?, reposted_by_json = ?, like_count = ?, repost_count = ?, reply_count = ?, quote_count = ?, fetched_at = ? WHERE id = ?`,
+		nextKind := preferredSourceKind(existingSourceKind, post.SourceKind)
+		_, err := tx.Exec(ctx, `UPDATE social_posts SET post_url = ?, text = ?, quoted_text = ?, quoted_url = ?, quoted_author_handle = ?, reply_root_remote_id = ?, is_reply = ?, reposted_by_json = ?, like_count = ?, repost_count = ?, reply_count = ?, quote_count = ?, source_kind = ?, fetched_at = ? WHERE id = ?`,
 			feeds.SafeHTTPURL(post.PostURL), post.Text, post.QuotedText, quotedURL, quotedAuthor,
 			post.ReplyRootRemoteID, post.IsReply, repostedJSON,
-			post.LikeCount, post.RepostCount, post.ReplyCount, post.QuoteCount, nowStr, existingID)
+			post.LikeCount, post.RepostCount, post.ReplyCount, post.QuoteCount, nextKind, nowStr, existingID)
 		return existingID, merged, err
 	}
 	var newID int64
-	err := tx.WriteQueryRow(ctx, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, quoted_text, quoted_url, quoted_author_handle, reply_root_remote_id, is_reply, reposted_by_json, like_count, repost_count, reply_count, quote_count, ingest_origin, posted_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+	err := tx.WriteQueryRow(ctx, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, quoted_text, quoted_url, quoted_author_handle, reply_root_remote_id, is_reply, reposted_by_json, like_count, repost_count, reply_count, quote_count, ingest_origin, source_kind, posted_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		plat, post.RemoteID, authorID, feeds.SafeHTTPURL(post.PostURL), post.Text, post.QuotedText, quotedURL, quotedAuthor, post.ReplyRootRemoteID, post.IsReply, repostedJSON, post.LikeCount, post.RepostCount, post.ReplyCount, post.QuoteCount,
-		cmp.Or(origin, "timeline"), db.FormatTime(cmp.Or(post.PostedAt, now)), nowStr).Scan(&newID)
+		cmp.Or(origin, "timeline"), post.SourceKind, db.FormatTime(cmp.Or(post.PostedAt, now)), nowStr).Scan(&newID)
 	return newID, merged, err
 }
 
-func promoteSocialArticleTx(ctx context.Context, tx *db.Tx, feedID int64, safeURL, canonical string, link social.ExtractedLink, postedAt, now time.Time, nowStr string) (int64, string, string, bool, error) {
+func promoteSocialArticleTx(ctx context.Context, tx *db.Tx, feedID int64, safeURL, canonical string, link social.ExtractedLink, postedAt, now time.Time, nowStr string, initialRead bool) (int64, string, string, bool, error) {
 	domain := ""
 	if u, err := url.Parse(safeURL); err == nil {
 		domain = strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
@@ -581,25 +702,38 @@ func promoteSocialArticleTx(ctx context.Context, tx *db.Tx, feedID int64, safeUR
 	}
 	metaRaw, _ := json.Marshal(meta)
 
+	var readAt any
+	if initialRead {
+		readAt = nowStr
+	}
 	var id int64
 	err := tx.WriteQueryRow(ctx, `INSERT INTO articles (feed_id, guid, url, canonical_url, title, content_text, extraction_status, source_meta, published_at, fetched_at, state_updated_at) VALUES (?, ?, ?, ?, ?, ?, 'none', ?, ?, ?, ?) ON CONFLICT (feed_id, guid) DO NOTHING RETURNING id`,
 		feedID, canonical, safeURL, canonical, title, desc, string(metaRaw),
 		db.FormatTime(cmp.Or(postedAt, now)), nowStr, nowStr).Scan(&id)
+	// Set initial read state when newly promoted from >7d initial-backfill bookmarks.
 	if errors.Is(err, db.ErrNoRows) {
 		var existingTitle, existingSnippet string
 		err = tx.QueryRow(ctx, `SELECT id, title, substr(COALESCE(NULLIF(trim(content_text), ''), trim(extracted_text), ''), 1, 360) FROM articles WHERE feed_id = ? AND guid = ?`, feedID, canonical).Scan(&id, &existingTitle, &existingSnippet)
 		return id, existingTitle, existingSnippet, false, err
+	}
+	if err == nil && initialRead {
+		if _, uerr := tx.Exec(ctx, `UPDATE articles SET is_read = 1, read_at = ? WHERE id = ?`, readAt, id); uerr != nil {
+			return 0, "", "", false, uerr
+		}
 	}
 	return id, title, desc, err == nil, err
 }
 
 func shouldEmbedLinklessPostTx(ctx context.Context, tx *db.Tx, plat string, authorID int64, post social.NormalizedPost) bool {
 	cleaned := strings.TrimSpace(urlPattern.ReplaceAllString(post.Text, "") + " " + urlPattern.ReplaceAllString(post.QuotedText, ""))
-	if utf8.RuneCountInString(cleaned) < 50 || (post.IsReply && strings.TrimSpace(post.ReplyRootRemoteID) == "") {
+	if utf8.RuneCountInString(cleaned) < 50 {
 		return false
 	}
-	if !post.IsReply {
+	if !post.IsReply || post.SourceKind == "mentions" || post.SourceKind == "replies" {
 		return true
+	}
+	if strings.TrimSpace(post.ReplyRootRemoteID) == "" {
+		return false
 	}
 	var rootAuthorID int64
 	var rootFollowed, rootMuted bool
@@ -743,6 +877,9 @@ func postPlatform(p social.NormalizedPost, fallback string) string {
 
 func (s *SocialService) RunPollTimeline(ctx context.Context, sourceID int64) error {
 	return s.runSourceConn(ctx, sourceID, func(conn social.SocialConnector, srcCfg social.SourceConfig, sc model.SocialSourceConfig, lastPostAt *time.Time) error {
+		if srcCfg.Platform == "feedback" {
+			return s.runFeedbackPollTimeline(ctx, conn, srcCfg, sc)
+		}
 		hasFollows := conn.Capabilities().HasFollows
 		treatAsFollowed := false
 		if srcCfg.Platform == "jsonfeed" || !hasFollows {
@@ -906,20 +1043,32 @@ func (s *SocialService) findBacklinkSource(ctx context.Context) (int64, string, 
 	if err != nil {
 		return 0, "", false, err
 	}
+	if len(rows) == 0 {
+		return 0, "", true, nil
+	}
 	var backlinkID int64
 	var backlinkPlat string
-	allowNetwork := len(rows) == 0
+	var hasBacklinkSource, allowBacklinkNetwork, allowOtherNetwork bool
 	for _, r := range rows {
-		if cfg, _ := mergeSocialConfig(r.json, nil, nil, nil, nil); cfg.VoiceScope == "follows_and_network" {
-			allowNetwork = true
-			if backlinkID == 0 {
-				if conn, ok := s.connectors[r.plat]; ok && conn.Capabilities().HasBacklinks {
+		cfg, _ := mergeSocialConfig(r.json, nil, nil, nil, nil)
+		conn, hasConn := s.connectors[r.plat]
+		isBacklinkCapable := r.plat == "bluesky" || (hasConn && conn.Capabilities().HasBacklinks)
+		if isBacklinkCapable {
+			hasBacklinkSource = true
+			if cfg.VoiceScope == "follows_and_network" {
+				allowBacklinkNetwork = true
+				if backlinkID == 0 && hasConn && conn.Capabilities().HasBacklinks {
 					backlinkID, backlinkPlat = r.id, r.plat
 				}
 			}
+		} else if cfg.VoiceScope == "follows_and_network" {
+			allowOtherNetwork = true
 		}
 	}
-	return backlinkID, backlinkPlat, allowNetwork, nil
+	if hasBacklinkSource {
+		return backlinkID, backlinkPlat, allowBacklinkNetwork, nil
+	}
+	return 0, "", allowOtherNetwork, nil
 }
 
 func (s *SocialService) RunBacklinkFetch(ctx context.Context, canonicalURL string) error {
@@ -996,18 +1145,20 @@ func (s *SocialService) attachVariantBacklinks(ctx context.Context, platform, ca
 type voiceAttachmentRow struct {
 	itemKind      string
 	targetID      int64
+	sourceKind    string
 	voice         model.SocialVoice
 	isSubstantive bool
 	cachedHits    int
 }
 
-const voiceColsSQL = `sp.id, sp.author_id, sp.platform, sp.remote_id, sp.post_url, sa.handle, sa.display_name, sa.avatar_url, sa.profile_url, sa.is_followed, sp.text, sp.quoted_text, sp.quoted_url, sp.quoted_author_handle, sp.reposted_by_json, spa.match_kind, spa.is_substantive, sp.like_count, sp.repost_count, sp.reply_count, sp.quote_count, sp.posted_at`
+const voiceColsSQL = `sp.id, sp.author_id, sp.platform, sp.remote_id, sp.post_url, sp.source_kind, sa.handle, sa.display_name, sa.avatar_url, sa.profile_url, sa.is_followed, sp.text, sp.quoted_text, sp.quoted_url, sp.quoted_author_handle, sp.reposted_by_json, spa.match_kind, spa.is_substantive, sp.like_count, sp.repost_count, sp.reply_count, sp.quote_count, sp.posted_at`
 
 func scanVoiceRow(rows rowScanner) (voiceAttachmentRow, error) {
 	var r voiceAttachmentRow
 	err := rows.Scan(
 		&r.itemKind, &r.targetID,
 		&r.voice.PostID, &r.voice.AccountID, &r.voice.Platform, &r.voice.RemoteID, &r.voice.PostURL,
+		&r.sourceKind,
 		&r.voice.Handle, &r.voice.DisplayName, &r.voice.AvatarURL, &r.voice.ProfileURL, &r.voice.IsFollowed,
 		&r.voice.Text, &r.voice.QuotedText, &r.voice.QuotedURL, &r.voice.QuotedAuthorHandle,
 		db.ScanStringSlice(&r.voice.RepostedBy), &r.voice.MatchKind, &r.isSubstantive,
@@ -1155,7 +1306,7 @@ func b2i(b bool) int {
 func buildStoryVoicesSummary(rows []voiceAttachmentRow, allowNetwork bool, cachedHits int, fetchedAt *time.Time, maxInline, maxAlso int) model.StoryVoicesSummary {
 	byPost := make(map[int64]voiceAttachmentRow, len(rows))
 	for _, r := range rows {
-		if !allowNetwork && !r.voice.IsFollowed {
+		if !allowNetwork && !r.voice.IsFollowed && !isCuratedFeedbackKind(r.sourceKind) {
 			continue
 		}
 		if prev, ok := byPost[r.voice.PostID]; ok {
@@ -1173,7 +1324,8 @@ func buildStoryVoicesSummary(rows []voiceAttachmentRow, allowNetwork bool, cache
 		if r.voice.IsFollowed {
 			followedAuthors[r.voice.AccountID] = true
 		}
-		if r.isSubstantive && (r.voice.IsFollowed || (allowNetwork && (r.voice.LikeCount >= 2 || r.voice.QuoteCount >= 1 || r.voice.ReplyCount >= 2))) {
+		curated := isCuratedFeedbackKind(r.sourceKind)
+		if r.isSubstantive && (r.voice.IsFollowed || curated || (allowNetwork && (r.voice.LikeCount >= 2 || r.voice.QuoteCount >= 1 || r.voice.ReplyCount >= 2))) {
 			inlineCand = append(inlineCand, r)
 		} else {
 			rest = append(rest, r)
@@ -1190,7 +1342,12 @@ func buildStoryVoicesSummary(rows []voiceAttachmentRow, allowNetwork bool, cache
 		if a.voice.IsFollowed && b.voice.IsFollowed {
 			sa, sb = t1(a.voice), t1(b.voice)
 		}
-		return cmp.Or(cmp.Compare(b2i(b.voice.IsFollowed), b2i(a.voice.IsFollowed)), cmp.Compare(sb, sa), b.voice.PostedAt.Compare(a.voice.PostedAt))
+		return cmp.Or(
+			cmp.Compare(b2i(b.voice.IsFollowed), b2i(a.voice.IsFollowed)),
+			cmp.Compare(b2i(isCuratedFeedbackKind(b.sourceKind)), b2i(isCuratedFeedbackKind(a.sourceKind))),
+			cmp.Compare(sb, sa),
+			b.voice.PostedAt.Compare(a.voice.PostedAt),
+		)
 	})
 	selectedInline := map[int64]bool{}
 	var inline []model.SocialVoice

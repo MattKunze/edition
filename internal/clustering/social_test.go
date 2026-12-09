@@ -793,3 +793,113 @@ func TestSocialClustererClusterPostCombinesClustersAndArticlesTopFive(t *testing
 		t.Fatalf("lowest-similarity 6th candidate leaked into top 5: %q", decider.states[0])
 	}
 }
+
+func TestSocialClustererCuratedFeedbackKinds(t *testing.T) {
+	pool := db.NewTestDB(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
+	unfollowedID := socialTestSeedAccount(t, pool, "curated.example", "Curated Author", false, false)
+	mutedID := socialTestSeedAccount(t, pool, "muted.example", "Muted Author", false, true)
+	longText := "Substantive systems commentary exceeding fifty runes for semantic clustering verification."
+
+	seedWithKind := func(authorID int64, sourceKind string, isReply bool, replyRoot string) int64 {
+		t.Helper()
+		seq := socialTestPostSeq.Add(1)
+		var id int64
+		err := pool.WriteQueryRow(ctx, `
+			INSERT INTO social_posts (
+				platform, remote_id, author_id, post_url, text,
+				reply_root_remote_id, is_reply, source_kind, posted_at
+			) VALUES ('x', ?, ?, ?, ?, ?, ?, ?, ?)
+			RETURNING id`,
+			fmt.Sprintf("fb-%d", seq),
+			authorID,
+			fmt.Sprintf("https://x.com/user/status/%d", seq),
+			longText,
+			replyRoot,
+			boolToInt(isReply),
+			sourceKind,
+			db.FormatTime(t0),
+		).Scan(&id)
+		if err != nil {
+			t.Fatalf("seed post kind=%s: %v", sourceKind, err)
+		}
+		return id
+	}
+
+	admitted := []struct {
+		name string
+		id   int64
+	}{
+		{"following", seedWithKind(unfollowedID, "following", false, "")},
+		{"list", seedWithKind(unfollowedID, "list", false, "")},
+		{"bookmarks", seedWithKind(unfollowedID, "bookmarks", false, "")},
+		{"profile", seedWithKind(unfollowedID, "profile", false, "")},
+		{"mentions_reply_no_root", seedWithKind(unfollowedID, "mentions", true, "")},
+		{"replies_reply_unfollowed_root", seedWithKind(unfollowedID, "replies", true, "stranger-root")},
+	}
+	rejected := []struct {
+		name string
+		id   int64
+	}{
+		{"search", seedWithKind(unfollowedID, "search", false, "")},
+		{"empty_kind_unfollowed", seedWithKind(unfollowedID, "", false, "")},
+		{"bookmarks_reply_missing_root", seedWithKind(unfollowedID, "bookmarks", true, "stranger-root")},
+		{"muted_mentions", seedWithKind(mutedID, "mentions", true, "")},
+	}
+
+	embedder := &storyFakeEmbedder{vectors: [][]float32{{1, 0, 0}}}
+	decider := &storyFakeDecider{scoresByCall: []map[string]float64{
+		{"cand_1": 0.90}, {"cand_1": 0.90}, {"cand_1": 0.90},
+		{"cand_1": 0.90}, {"cand_1": 0.90}, {"cand_1": 0.90},
+	}}
+	sc := NewSocialClusterer(pool, embedder, decider, nil, SocialClusterConfig{
+		EmbedModel:   "test-embed",
+		DeciderModel: "test-decider",
+	})
+
+	rssFeed := storyTestFeed(t, pool, "Tech RSS", "https://tech.example/rss")
+	artID := storyTestInsertArticle(t, pool, storyTestArticleInput{
+		FeedID:      rssFeed,
+		Title:       "Storage Engine Internals",
+		URL:         "https://tech.example/storage",
+		ContentText: "Deep dive into storage engine internals.",
+		PublishedAt: t0.Add(-time.Hour),
+	})
+	storyTestInsertEmbedding(t, pool, artID, "test-embed", []float32{1, 0, 0})
+
+	for _, tc := range admitted {
+		before := embedder.calls
+		if err := sc.EmbedPost(ctx, tc.id); err != nil {
+			t.Fatalf("EmbedPost(%s): %v", tc.name, err)
+		}
+		if embedder.calls != before+1 {
+			t.Fatalf("EmbedPost(%s) did not embed (calls %d -> %d)", tc.name, before, embedder.calls)
+		}
+		if err := sc.ClusterPost(ctx, tc.id); err != nil {
+			t.Fatalf("ClusterPost(%s): %v", tc.name, err)
+		}
+	}
+	if decider.calls != len(admitted) {
+		t.Fatalf("ClusterPost decider calls = %d, want %d", decider.calls, len(admitted))
+	}
+
+	for _, tc := range rejected {
+		before := embedder.calls
+		if err := sc.EmbedPost(ctx, tc.id); err != nil {
+			t.Fatalf("EmbedPost(%s): %v", tc.name, err)
+		}
+		if embedder.calls != before {
+			t.Fatalf("EmbedPost(%s) embedded rejected post!", tc.name)
+		}
+		socialTestSeedEmbedding(t, pool, tc.id, "test-embed", []float32{1, 0, 0})
+		deciderBefore := decider.calls
+		if err := sc.ClusterPost(ctx, tc.id); err != nil {
+			t.Fatalf("ClusterPost(%s): %v", tc.name, err)
+		}
+		if decider.calls != deciderBefore && tc.name != "bookmarks_reply_missing_root" {
+			t.Fatalf("ClusterPost(%s) admitted rejected post to decider!", tc.name)
+		}
+	}
+}

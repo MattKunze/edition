@@ -78,6 +78,26 @@ func (h *handlers) connectJSONFeed(w http.ResponseWriter, r *http.Request) {
 	}{Source: source})
 }
 
+// connectFeedback validates and connects a Feedback instance via base URL or tokenized URL.
+func (h *handlers) connectFeedback(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !h.requireSocial(w) {
+		return
+	}
+	var body service.ConnectFeedbackInput
+	if !decodeJSONBody(w, r, &body) {
+		return
+	}
+	source, err := h.social.ConnectFeedback(r.Context(), body)
+	if err != nil {
+		writeServiceError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusCreated, struct {
+		Source model.SocialSource `json:"source"`
+	}{Source: source})
+}
+
 // updateSocialSource updates enabled state and display/polling preferences for a source.
 func (h *handlers) updateSocialSource(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1055,5 +1056,509 @@ func TestJSONFeedTreatAsFollowedFalseDoesNotPromote(t *testing.T) {
 	_ = d.QueryRow(ctx, `SELECT is_followed FROM social_accounts WHERE platform = 'jsonfeed'`).Scan(&isFollowed)
 	if isFollowed {
 		t.Error("expected is_followed=false after reconnecting same feed with treat_as_followed=false")
+	}
+}
+
+func TestConnectFeedbackAndPoll(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	queue := &socialEnqueuer{}
+	clockNow := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
+	const tok1 = "fb-secret-tok-1111"
+	const tok2 = "fb-secret-tok-2222"
+
+	var pollPhase atomic.Int32
+	pollPhase.Store(1)
+	var brokenSearch atomic.Bool
+	var xFollowingHits atomic.Int32
+	var xFollowingETagCount atomic.Int32
+	var xBookmarksETagCount atomic.Int32
+	var validToken atomic.Value
+	validToken.Store(tok1)
+
+	makeItem := func(id, postURL, platform, remoteID, handle, name, text string, publishedAt time.Time, opts map[string]any) map[string]any {
+		fbMeta := map[string]any{
+			"platform":      platform,
+			"remote_id":     remoteID,
+			"author_handle": handle,
+			"author_name":   name,
+		}
+		for k, v := range opts {
+			fbMeta[k] = v
+		}
+		item := map[string]any{
+			"id":             id,
+			"url":            postURL,
+			"content_text":   text,
+			"date_published": publishedAt.Format(time.RFC3339),
+			"authors":        []map[string]any{{"name": name, "url": postURL}},
+			"_feedback":      fbMeta,
+		}
+		return item
+	}
+
+	writeFeed := func(w http.ResponseWriter, etag string, r *http.Request, title string, items []map[string]any) bool {
+		if etag != "" && r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return true
+		}
+		if etag != "" {
+			w.Header().Set("ETag", etag)
+		}
+		w.Header().Set("Content-Type", "application/feed+json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"version": "https://jsonfeed.org/version/1.1",
+			"title":   title,
+			"items":   items,
+		})
+		return false
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := validToken.Load().(string)
+		prefix := "/feeds/" + tok
+		if !strings.HasPrefix(r.URL.Path, prefix+"/") {
+			http.NotFound(w, r)
+			return
+		}
+		sub := strings.TrimPrefix(r.URL.Path, prefix)
+		switch sub {
+		case "/sources.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version":   1,
+				"generator": "Feedback",
+				"base_url":  "https://ignore.example",
+				"sources": []map[string]any{
+					{"id": 1, "platform": "x", "kind": "following", "title": "X Following", "slug": "following", "stored_item_count": 20},
+					{"id": 2, "platform": "threads", "kind": "following", "title": "Threads Following", "slug": "following", "stored_item_count": 5},
+					{"id": 3, "platform": "x", "kind": "list", "title": "X Eng List", "slug": "list-eng", "stored_item_count": 4},
+					{"id": 4, "platform": "linkedin", "kind": "mentions", "title": "LinkedIn Comments", "slug": "comments", "stored_item_count": 3},
+					{"id": 5, "platform": "x", "kind": "replies", "title": "X Replies", "slug": "replies", "stored_item_count": 3},
+					{"id": 6, "platform": "x", "kind": "bookmarks", "title": "X Bookmarks", "slug": "bookmarks", "stored_item_count": 6},
+					{"id": 7, "platform": "x", "kind": "profile", "title": "X Profile", "slug": "profile", "stored_item_count": 2},
+					{"id": 8, "platform": "x", "kind": "search", "title": "X Search", "slug": "search", "stored_item_count": 9},
+				},
+			})
+		case "/x/following.json":
+			xFollowingHits.Add(1)
+			if r.Header.Get("If-None-Match") != "" {
+				xFollowingETagCount.Add(1)
+			}
+			items := []map[string]any{
+				makeItem("xf-1", "https://x.com/xf1/status/1", "x", "xf1-p1", "xf1", "X Follow One",
+					"Great systems writeup from X following timeline.", clockNow.Add(-10*time.Minute),
+					map[string]any{"outbound_urls": []map[string]any{{"resolved_url": "https://story.example/x-follow", "title": "X Follow Story"}}}),
+				makeItem("xf-old", "https://x.com/xfold/status/2", "x", "xfold-p2", "xfold", "X Follow Old",
+					"Ten day old post should be dropped on initial 7d backfill.", clockNow.Add(-10*24*time.Hour),
+					map[string]any{"outbound_urls": []map[string]any{{"resolved_url": "https://story.example/x-too-old", "title": "Too Old"}}}),
+			}
+			if pollPhase.Load() >= 2 {
+				items = append(items, makeItem("xf-2", "https://x.com/xf2/status/3", "x", "xf2-p3", "xf2", "X Follow Two",
+					"Fresh X following post in phase 2.", clockNow.Add(-1*time.Minute), nil))
+				writeFeed(w, `"xf-etag-2"`, r, "X Following", items)
+				return
+			}
+			writeFeed(w, `"xf-etag-1"`, r, "X Following", items)
+		case "/threads/following.json":
+			items := []map[string]any{
+				makeItem("tf-1", "https://threads.net/@th1/post/1", "threads", "tf1-p1", "th1", "Threads One",
+					"Threads following commentary linking to a technical post.", clockNow.Add(-30*time.Minute),
+					map[string]any{"outbound_urls": []map[string]any{{"resolved_url": "https://story.example/threads-follow", "title": "Threads Story"}}}),
+			}
+			writeFeed(w, `"tf-etag-1"`, r, "Threads Following", items)
+		case "/x/list-eng.json":
+			items := []map[string]any{
+				makeItem("xl-1", "https://x.com/listauthor/status/1", "x", "xl1-p1", "listauthor", "List Author",
+					"Curated list linkless observation about database storage engines exceeding fifty runes.", clockNow.Add(-20*time.Minute), nil),
+				makeItem("xl-2", "https://x.com/listauthor/status/2", "x", "xl1-p2", "listauthor", "List Author",
+					"Curated list commentary on existing RSS article with zero likes.", clockNow.Add(-25*time.Minute),
+					map[string]any{"outbound_urls": []map[string]any{{"resolved_url": "https://rss.example/shared-fb", "title": "Shared RSS"}}}),
+			}
+			writeFeed(w, `"xl-etag-1"`, r, "X Eng List", items)
+		case "/linkedin/comments.json":
+			items := []map[string]any{
+				makeItem("lm-1", "https://www.linkedin.com/feed/update/urn:li:activity:10", "linkedin", "lm1-p1", "licommenter", "LI Commenter",
+					"Four day old LinkedIn mention comment on existing RSS article with zero likes.", clockNow.Add(-4*24*time.Hour),
+					map[string]any{
+						"is_reply":             true,
+						"reply_root_remote_id": "urn:li:activity:stranger-root",
+						"outbound_urls":        []map[string]any{{"resolved_url": "https://story.example/li-mention", "title": "LinkedIn Mention Link"}},
+					}),
+				makeItem("lm-2", "https://www.linkedin.com/feed/update/urn:li:activity:11", "linkedin", "lm1-p2", "licommenter", "LI Commenter",
+					"Four day old linkless LinkedIn comment replying to unfollowed root exceeding fifty runes.", clockNow.Add(-4*24*time.Hour),
+					map[string]any{
+						"is_reply":             true,
+						"reply_root_remote_id": "urn:li:activity:stranger-root",
+					}),
+			}
+			if pollPhase.Load() >= 2 {
+				items = append(items, makeItem("lm-3", "https://www.linkedin.com/feed/update/urn:li:activity:12", "linkedin", "lm1-p3", "licommenter2", "LI Commenter Two",
+					"Newly captured four day old LinkedIn comment in poll 2 despite newer X post.", clockNow.Add(-4*24*time.Hour),
+					map[string]any{
+						"outbound_urls": []map[string]any{{"resolved_url": "https://story.example/li-phase2", "title": "LinkedIn Phase 2 Link"}},
+					}))
+				writeFeed(w, `"lm-etag-2"`, r, "LinkedIn Comments", items)
+				return
+			}
+			writeFeed(w, `"lm-etag-1"`, r, "LinkedIn Comments", items)
+		case "/x/replies.json":
+			items := []map[string]any{
+				makeItem("xr-1", "https://x.com/replier/status/1", "x", "xr1-p1", "replier", "Replier",
+					"Explicit replies source post to stranger root sharing a web link.", clockNow.Add(-15*time.Minute),
+					map[string]any{
+						"is_reply":             true,
+						"reply_root_remote_id": "x-stranger-root",
+						"outbound_urls":        []map[string]any{{"resolved_url": "https://rss.example/shared-fb", "title": "Shared RSS"}},
+					}),
+				makeItem("xr-2", "https://x.com/replier/status/2", "x", "xr1-p2", "replier", "Replier",
+					"Explicit replies source linkless reply exceeding fifty runes for Phase 2 embedding.", clockNow.Add(-14*time.Minute),
+					map[string]any{
+						"is_reply":             true,
+						"reply_root_remote_id": "x-stranger-root",
+					}),
+			}
+			writeFeed(w, `"xr-etag-1"`, r, "X Replies", items)
+		case "/x/bookmarks.json":
+			if r.Header.Get("If-None-Match") != "" {
+				xBookmarksETagCount.Add(1)
+			}
+			items := []map[string]any{
+				makeItem("xb-old", "https://x.com/bmauthor/status/1", "x", "xb1-old", "bmauthor", "Bookmark Author",
+					"Old bookmarked post from thirty days ago should promote as read.", clockNow.Add(-30*24*time.Hour),
+					map[string]any{"outbound_urls": []map[string]any{{"resolved_url": "https://story.example/old-bookmark", "title": "Old Bookmark"}}}),
+				makeItem("xb-recent", "https://x.com/bmauthor/status/2", "x", "xb1-recent", "bmauthor", "Bookmark Author",
+					"Recent bookmarked post from two days ago should promote as unread.", clockNow.Add(-2*24*time.Hour),
+					map[string]any{"outbound_urls": []map[string]any{{"resolved_url": "https://story.example/recent-bookmark", "title": "Recent Bookmark"}}}),
+			}
+			if pollPhase.Load() >= 2 {
+				items = append(items, makeItem("xb-new-old", "https://x.com/bmauthor/status/3", "x", "xb1-new-old", "bmauthor", "Bookmark Author",
+					"Newly captured old bookmark on poll 2 should promote as unread.", clockNow.Add(-45*24*time.Hour),
+					map[string]any{"outbound_urls": []map[string]any{{"resolved_url": "https://story.example/new-old-bookmark", "title": "New Old Bookmark"}}}))
+				writeFeed(w, `"xb-etag-2"`, r, "X Bookmarks", items)
+				return
+			}
+			writeFeed(w, `"xb-etag-1"`, r, "X Bookmarks", items)
+		case "/x/profile.json":
+			items := []map[string]any{
+				makeItem("xp-1", "https://x.com/profauthor/status/1", "x", "xp1-p1", "profauthor", "Profile Author",
+					"Profile source post commenting substantively on shared RSS story with zero likes.", clockNow.Add(-40*time.Minute),
+					map[string]any{"outbound_urls": []map[string]any{{"resolved_url": "https://rss.example/shared-fb", "title": "Shared RSS"}}}),
+				makeItem("xp-2", "https://x.com/profauthor/status/2", "x", "xp1-p2", "profauthor", "Profile Author",
+					"Profile source linkless observation exceeding fifty runes for semantic clustering.", clockNow.Add(-39*time.Minute), nil),
+			}
+			writeFeed(w, `"xp-etag-1"`, r, "X Profile", items)
+		case "/x/search.json":
+			if brokenSearch.Load() {
+				http.Error(w, "upstream search error", http.StatusInternalServerError)
+				return
+			}
+			items := []map[string]any{
+				makeItem("xs-1", "https://x.com/searchauthor/status/1", "x", "xs1-p1", "searchauthor", "Search Author",
+					"Keyword search commentary linking to shared RSS article and a new search URL.", clockNow.Add(-50*time.Minute),
+					map[string]any{"outbound_urls": []map[string]any{
+						{"resolved_url": "https://rss.example/shared-fb", "title": "Shared RSS"},
+						{"resolved_url": "https://story.example/search-link", "title": "Search Link"},
+					}}),
+				makeItem("xs-2", "https://x.com/searchauthor/status/2", "x", "xs1-p2", "searchauthor", "Search Author",
+					"Keyword search linkless chatter exceeding fifty runes that must never embed semantically.", clockNow.Add(-49*time.Minute), nil),
+			}
+			writeFeed(w, `"xs-etag-1"`, r, "X Search", items)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Also seed a fake Bluesky connector so we can test follows_only isolation alongside Feedback.
+	var bskyBacklinkCalls atomic.Int32
+	bskyConn := &fakeBlueskyConnector{
+		caps: social.Capabilities{HasTimeline: true, HasFollows: true, HasBacklinks: true},
+		resolveFn: func(_ context.Context, _ string) (string, string, string, error) {
+			return "did:plc:me-fb", "https://pds.example", "me.bsky.social", nil
+		},
+		createSessFn: func(_ context.Context, pdsURL, _, _ string) (*social.BlueskyCredentials, error) {
+			return &social.BlueskyCredentials{Handle: "me.bsky.social", DID: "did:plc:me-fb", PDSURL: pdsURL}, nil
+		},
+		backlinksFn: func(_ context.Context, _ social.SourceConfig, _ string, _ int) (social.BacklinkResult, error) {
+			bskyBacklinkCalls.Add(1)
+			return social.BacklinkResult{HitsTotal: 10}, nil
+		},
+	}
+
+	fbConn := social.NewFeedbackConnector(social.JSONFeedOptions{HTTPClient: srv.Client()})
+	svc := service.NewSocialService(d, map[string]social.SocialConnector{
+		"feedback": fbConn,
+		"bluesky":  bskyConn,
+	}, queue, true).WithClock(func() time.Time { return clockNow })
+
+	// Seed an existing RSS article for commentary attachment checks.
+	rssFeed := seedFeed(t, d, "Shared Tech RSS")
+	rssArtID := insertID(t, d, `
+		INSERT INTO articles (feed_id, guid, url, canonical_url, title, content_text, published_at)
+		VALUES (?, 'shared-fb', 'https://rss.example/shared-fb', 'https://rss.example/shared-fb', 'Shared RSS Story', 'Detailed RSS article text.', ?)
+		RETURNING id`, rssFeed, db.FormatTime(clockNow.Add(-2*time.Hour)))
+
+	// Invalid inputs redact secrets.
+	if _, err := svc.ConnectFeedback(ctx, service.ConnectFeedbackInput{URL: "ftp://bad.example/feeds/" + tok1 + "/all.opml"}); !errors.Is(err, service.ErrInvalidInput) || strings.Contains(err.Error(), tok1) {
+		t.Fatalf("bad scheme err = %v, want ErrInvalidInput without token", err)
+	}
+	if _, err := svc.ConnectFeedback(ctx, service.ConnectFeedbackInput{URL: srv.URL + "/feeds/wrong-tok-999/all.opml"}); !errors.Is(err, service.ErrInvalidInput) || strings.Contains(err.Error(), "wrong-tok-999") {
+		t.Fatalf("bad token err = %v, want ErrInvalidInput without token", err)
+	}
+
+	// Connect via tokenized all.opml with IncludeReplies=false (mentions/replies must bypass).
+	falseVal := false
+	src, err := svc.ConnectFeedback(ctx, service.ConnectFeedbackInput{
+		URL:            srv.URL + "/feeds/" + tok1 + "/all.opml",
+		IncludeReplies: &falseVal,
+	})
+	if err != nil {
+		t.Fatalf("ConnectFeedback: %v", err)
+	}
+	if src.Platform != "feedback" || src.AuthMode != "token" || src.AccountID != strings.ToLower(srv.URL) || src.ServiceURL != strings.ToLower(srv.URL) {
+		t.Fatalf("connected source = %+v", src)
+	}
+	if strings.Contains(src.ServiceURL, tok1) || !strings.HasPrefix(src.Handle, "Feedback (") {
+		t.Errorf("source handle/service_url = %q / %q", src.Handle, src.ServiceURL)
+	}
+	if len(src.Config.DiscoveredSources) != 8 {
+		t.Fatalf("discovered_sources len = %d, want 8", len(src.Config.DiscoveredSources))
+	}
+	// Ensure only timeline poll is queued.
+	var pollQueued, followQueued int
+	for _, j := range queue.snapshot() {
+		if j.kind == service.JobKindSocialTimelinePoll {
+			pollQueued++
+		}
+		if j.kind == service.JobKindSocialFollowsSync {
+			followQueued++
+		}
+	}
+	if pollQueued != 1 || followQueued != 0 {
+		t.Fatalf("queued poll=%d follow=%d, want 1 and 0", pollQueued, followQueued)
+	}
+
+	// Verify per-platform link feeds + Social Links category were lazily provisioned.
+	for _, want := range []struct {
+		url, title string
+	}{
+		{"edition://social-links/x", "X Links"},
+		{"edition://social-links/threads", "Threads Links"},
+		{"edition://social-links/linkedin", "LinkedIn Links"},
+	} {
+		var title, catName, kind string
+		var paused bool
+		if err := d.QueryRow(ctx, `SELECT f.title, COALESCE(c.name, ''), f.kind, f.paused FROM feeds f LEFT JOIN categories c ON c.id = f.category_id WHERE f.url = ?`, want.url).
+			Scan(&title, &catName, &kind, &paused); err != nil {
+			t.Fatalf("missing feed %s: %v", want.url, err)
+		}
+		if title != want.title || catName != "Social Links" || kind != "social" || !paused {
+			t.Errorf("feed %s = (%q, %q, %q, paused=%v), want (%q, Social Links, social, true)", want.url, title, catName, kind, paused, want.title)
+		}
+	}
+
+	// Reconnecting updates token without duplicating social_sources rows.
+	validToken.Store(tok2)
+	src2, err := svc.ConnectFeedback(ctx, service.ConnectFeedbackInput{
+		URL:            srv.URL,
+		Token:          tok2,
+		IncludeReplies: &falseVal,
+	})
+	if err != nil {
+		t.Fatalf("reconnect ConnectFeedback: %v", err)
+	}
+	if src2.ID != src.ID {
+		t.Fatalf("reconnect created duplicate source %d != %d", src2.ID, src.ID)
+	}
+
+	// Poll 1: exercises all 7 kinds, 7d window vs bookmarks exception, and follow separation.
+	if err := svc.RunPollTimeline(ctx, src.ID); err != nil {
+		t.Fatalf("RunPollTimeline 1: %v", err)
+	}
+
+	// Check follow graph: xf1 and th1 are followed; listauthor, licommenter, replier, bmauthor, profauthor, searchauthor are NOT followed.
+	checkFollowed := func(plat, remoteID string, want bool) {
+		t.Helper()
+		var got bool
+		if err := d.QueryRow(ctx, `SELECT is_followed FROM social_accounts WHERE platform = ? AND remote_id = ?`, plat, remoteID).Scan(&got); err != nil {
+			t.Fatalf("load account %s/%s: %v", plat, remoteID, err)
+		}
+		if got != want {
+			t.Errorf("account %s/%s is_followed = %v, want %v", plat, remoteID, got, want)
+		}
+	}
+	checkFollowed("x", "xf1", true)
+	checkFollowed("threads", "th1", true)
+	for _, unfollowed := range [][2]string{
+		{"x", "listauthor"}, {"linkedin", "licommenter"}, {"x", "replier"},
+		{"x", "bmauthor"}, {"x", "profauthor"}, {"x", "searchauthor"},
+	} {
+		checkFollowed(unfollowed[0], unfollowed[1], false)
+	}
+
+	// Old x/following >7d post dropped; 4-day-old LinkedIn mention kept; old & recent bookmarks kept with expected is_read.
+	assertArticle := func(canonicalURL, wantFeedURL string, wantExists, wantRead bool) {
+		t.Helper()
+		var feedURL string
+		var isRead bool
+		err := d.QueryRow(ctx, `SELECT f.url, a.is_read FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE a.canonical_url = ?`, canonicalURL).Scan(&feedURL, &isRead)
+		if !wantExists {
+			if !errors.Is(err, db.ErrNoRows) {
+				t.Fatalf("article %s exists (err=%v), want absent", canonicalURL, err)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("article %s missing: %v", canonicalURL, err)
+		}
+		if feedURL != wantFeedURL || isRead != wantRead {
+			t.Errorf("article %s = (feed=%q, isRead=%v), want (%q, %v)", canonicalURL, feedURL, isRead, wantFeedURL, wantRead)
+		}
+	}
+	assertArticle("https://story.example/x-follow", "edition://social-links/x", true, false)
+	assertArticle("https://story.example/x-too-old", "", false, false)
+	assertArticle("https://story.example/threads-follow", "edition://social-links/threads", true, false)
+	assertArticle("https://story.example/li-mention", "edition://social-links/linkedin", true, false)
+	assertArticle("https://story.example/old-bookmark", "edition://social-links/x", true, true)
+	assertArticle("https://story.example/recent-bookmark", "edition://social-links/x", true, false)
+	assertArticle("https://story.example/search-link", "edition://social-links/x", true, false)
+
+	// Verify linkless embed jobs: queued for list (xl-1), mentions (lm-2), replies (xr-2), profile (xp-2), NOT search (xs-2)!
+	embeddedRemoteIDs := make(map[string]bool)
+	for _, j := range queue.snapshot() {
+		if j.kind != service.JobKindSocialEmbedPost {
+			continue
+		}
+		var p struct {
+			SocialPostID int64 `json:"social_post_id"`
+		}
+		_ = json.Unmarshal(j.payload, &p)
+		var rid string
+		_ = d.QueryRow(ctx, `SELECT remote_id FROM social_posts WHERE id = ?`, p.SocialPostID).Scan(&rid)
+		embeddedRemoteIDs[rid] = true
+	}
+	for _, want := range []string{"xl1-p1", "lm1-p2", "xr1-p2", "xp1-p2"} {
+		if !embeddedRemoteIDs[want] {
+			t.Errorf("missing linkless embed job for %s (got %v)", want, embeddedRemoteIDs)
+		}
+	}
+	if embeddedRemoteIDs["xs1-p2"] {
+		t.Errorf("search post xs1-p2 must NOT enqueue linkless embed job")
+	}
+
+	// Verify GetVoices on rssArtID surfaces curated Feedback voices (list, replies, profile) inline with 0 likes, while search stays in AlsoVoices.
+	voices, err := svc.GetVoices(ctx, "article", rssArtID, false)
+	if err != nil {
+		t.Fatalf("GetVoices: %v", err)
+	}
+	if len(voices.InlineVoices) != 3 {
+		t.Fatalf("InlineVoices = %d (%+v), want 3 (list, replies, profile)", len(voices.InlineVoices), voices.InlineVoices)
+	}
+	if len(voices.AlsoVoices) != 1 || voices.AlsoVoices[0].Handle != "searchauthor" {
+		t.Fatalf("AlsoVoices = %+v, want searchauthor only", voices.AlsoVoices)
+	}
+
+	// Poll 2: partial failure (x/search returns 500) + newly captured >7d bookmark unread + 4d LinkedIn comment after newer X post.
+	pollPhase.Store(2)
+	brokenSearch.Store(true)
+	if err := svc.RunPollTimeline(ctx, src.ID); err != nil {
+		t.Fatalf("RunPollTimeline 2 (partial error) failed: %v", err)
+	}
+	assertArticle("https://story.example/new-old-bookmark", "edition://social-links/x", true, false)
+	assertArticle("https://story.example/li-phase2", "edition://social-links/linkedin", true, false)
+	if xFollowingETagCount.Load() == 0 || xBookmarksETagCount.Load() == 0 {
+		t.Errorf("expected conditional If-None-Match on poll 2, got xf=%d xb=%d", xFollowingETagCount.Load(), xBookmarksETagCount.Load())
+	}
+
+	sourcesAfterPartial, _, err := svc.ListSources(ctx)
+	if err != nil || len(sourcesAfterPartial) != 1 {
+		t.Fatalf("ListSources after partial failure = (%+v, %v)", sourcesAfterPartial, err)
+	}
+	if sourcesAfterPartial[0].LastError != "" {
+		t.Errorf("source LastError = %q, want empty on partial success", sourcesAfterPartial[0].LastError)
+	}
+	var searchLastErr string
+	for _, ds := range sourcesAfterPartial[0].Config.DiscoveredSources {
+		if strings.Contains(ds.LastError, tok2) || strings.Contains(ds.LastError, tok1) {
+			t.Fatalf("discovered source %s/%s leaked token in last_error: %q", ds.Platform, ds.Slug, ds.LastError)
+		}
+		if ds.Platform == "x" && ds.Slug == "search" {
+			searchLastErr = ds.LastError
+		} else if ds.LastError != "" {
+			t.Errorf("healthy discovered source %s/%s had error: %q", ds.Platform, ds.Slug, ds.LastError)
+		}
+	}
+	if searchLastErr == "" {
+		t.Error("expected redacted last_error on failing x/search discovered source")
+	}
+
+	// Disable x/following via DisabledSources -> clears X-only is_followed, keeps Threads follows and all posts intact, skips HTTP poll.
+	disabled := []string{"x/following"}
+	updated, err := svc.UpdateSource(ctx, src.ID, service.SocialSourcePatch{DisabledSources: &disabled})
+	if err != nil {
+		t.Fatalf("UpdateSource disabled_sources: %v", err)
+	}
+	if len(updated.Config.DisabledSources) != 1 || updated.Config.DisabledSources[0] != "x/following" {
+		t.Fatalf("DisabledSources = %v, want [x/following]", updated.Config.DisabledSources)
+	}
+	checkFollowed("x", "xf1", false)
+	checkFollowed("threads", "th1", true)
+	var storedPosts int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM social_posts`).Scan(&storedPosts)
+	if storedPosts == 0 {
+		t.Fatal("stored social_posts deleted when disabling sub-source")
+	}
+	hitsBefore := xFollowingHits.Load()
+	brokenSearch.Store(false)
+	if err := svc.RunPollTimeline(ctx, src.ID); err != nil {
+		t.Fatalf("RunPollTimeline 3 (disabled x/following): %v", err)
+	}
+	if xFollowingHits.Load() != hitsBefore {
+		t.Errorf("disabled x/following was still fetched (%d -> %d)", hitsBefore, xFollowingHits.Load())
+	}
+
+	// Re-enabling x/following clears its cached ETag and restores is_followed on next poll.
+	emptyDisabled := []string{}
+	if _, err := svc.UpdateSource(ctx, src.ID, service.SocialSourcePatch{DisabledSources: &emptyDisabled}); err != nil {
+		t.Fatalf("UpdateSource re-enable x/following: %v", err)
+	}
+	if err := svc.RunPollTimeline(ctx, src.ID); err != nil {
+		t.Fatalf("RunPollTimeline 4 (re-enabled x/following): %v", err)
+	}
+	checkFollowed("x", "xf1", true)
+
+	// Connect Bluesky as follows_only alongside Feedback -> allowNetworkVoices stays false (search excluded & no SearchBacklinks calls, curated mentions/list still visible).
+	if _, err := svc.ConnectBluesky(ctx, service.ConnectBlueskyInput{
+		Handle:      "me.bsky.social",
+		AppPassword: "pw",
+		VoiceScope:  "follows_only",
+	}); err != nil {
+		t.Fatalf("ConnectBluesky follows_only: %v", err)
+	}
+	bskyNet := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed) VALUES ('bluesky', 'did:plc:net2', 'net2.bsky.social', 0) RETURNING id`)
+	bskyNetPost := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, like_count, posted_at) VALUES ('bluesky', 'net2-p1', ?, 'https://bsky.app/profile/net2/post/1', 'Bluesky network voice with many likes that must stay hidden under follows_only.', 99, ?) RETURNING id`, bskyNet, db.FormatTime(clockNow))
+	execSeed(t, d, `INSERT INTO social_post_attachments (social_post_id, article_id, canonical_url, match_kind, is_substantive) VALUES (?, ?, 'https://rss.example/shared-fb', 'link', 1)`, bskyNetPost, rssArtID)
+
+	bskyBacklinkCalls.Store(0)
+	voicesOnly, err := svc.GetVoices(ctx, "article", rssArtID, true)
+	if err != nil {
+		t.Fatalf("GetVoices follows_only with Feedback: %v", err)
+	}
+	if bskyBacklinkCalls.Load() != 0 {
+		t.Errorf("SearchBacklinks called %d times when Bluesky is follows_only, want 0", bskyBacklinkCalls.Load())
+	}
+	for _, v := range voicesOnly.InlineVoices {
+		if v.Handle == "net2.bsky.social" || v.Handle == "searchauthor" {
+			t.Errorf("network voice %q leaked into InlineVoices under Bluesky follows_only", v.Handle)
+		}
+	}
+	for _, v := range voicesOnly.AlsoVoices {
+		if v.Handle == "net2.bsky.social" || v.Handle == "searchauthor" {
+			t.Errorf("network voice %q leaked into AlsoVoices under Bluesky follows_only", v.Handle)
+		}
+	}
+	if len(voicesOnly.InlineVoices) != 3 {
+		t.Errorf("curated Feedback inline voices = %d, want 3 even when Bluesky is follows_only", len(voicesOnly.InlineVoices))
 	}
 }

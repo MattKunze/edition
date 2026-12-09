@@ -88,6 +88,19 @@ func newSocialTestHarness(t *testing.T, withSocial bool) *socialTestHarness {
 				"title": "Feedback API Test",
 				"items": []
 			}`))
+		case "/feeds/api-fb-tok/sources.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{
+				"version": 1,
+				"generator": "Feedback",
+				"base_url": "https://example.invalid",
+				"sources": [
+					{"id": 1, "platform": "x", "kind": "following", "title": "X Following", "slug": "following", "stored_item_count": 12},
+					{"id": 2, "platform": "linkedin", "kind": "mentions", "title": "LinkedIn Comments", "slug": "comments", "stored_item_count": 3}
+				]
+			}`))
+		case "/feeds/api-fb-err-tok/sources.json":
+			http.Error(w, "upstream failure api-fb-err-tok", http.StatusInternalServerError)
 		default:
 			http.NotFound(w, r)
 		}
@@ -112,9 +125,11 @@ func newSocialTestHarness(t *testing.T, withSocial bool) *socialTestHarness {
 			DefaultPDSURL:   bskySrv.URL,
 		})
 		jf := social.NewJSONFeedConnector(social.JSONFeedOptions{HTTPClient: bskySrv.Client()})
+		fb := social.NewFeedbackConnector(social.JSONFeedOptions{HTTPClient: bskySrv.Client()})
 		socialSvc = service.NewSocialService(d, map[string]social.SocialConnector{
 			"bluesky":  bsky,
 			"jsonfeed": jf,
+			"feedback": fb,
 		}, &socialTestEnqueuer{}, false)
 	}
 
@@ -173,6 +188,7 @@ func TestSocialAuthAndPrivilegeSeparation(t *testing.T) {
 		{http.MethodGet, "/api/social/sources"},
 		{http.MethodPost, "/api/social/sources/bluesky"},
 		{http.MethodPost, "/api/social/sources/jsonfeed"},
+		{http.MethodPost, "/api/social/sources/feedback"},
 		{http.MethodPatch, "/api/social/sources/1"},
 		{http.MethodDelete, "/api/social/sources/1"},
 		{http.MethodPost, "/api/social/sources/1/sync"},
@@ -194,6 +210,7 @@ func TestSocialAuthAndPrivilegeSeparation(t *testing.T) {
 		{http.MethodGet, "/api/social/sources", nil},
 		{http.MethodPost, "/api/social/sources/bluesky", map[string]string{"handle": "me.bsky.social", "app_password": "pw"}},
 		{http.MethodPost, "/api/social/sources/jsonfeed", map[string]string{"feed_url": "https://example.com/feed.json"}},
+		{http.MethodPost, "/api/social/sources/feedback", map[string]string{"url": "https://example.com/feeds/tok/all.opml"}},
 		{http.MethodPatch, "/api/social/sources/1", map[string]any{"enabled": false}},
 		{http.MethodDelete, "/api/social/sources/1", nil},
 		{http.MethodPost, "/api/social/sources/1/sync", nil},
@@ -377,6 +394,7 @@ func TestSocialHandlersValidationAndContracts(t *testing.T) {
 		{http.MethodGet, "/api/social/sources", nilH.cookie, "", nil},
 		{http.MethodPost, "/api/social/sources/bluesky", nilH.cookie, "", map[string]string{"handle": "a", "app_password": "b"}},
 		{http.MethodPost, "/api/social/sources/jsonfeed", nilH.cookie, "", map[string]string{"feed_url": "https://example.com/feed.json"}},
+		{http.MethodPost, "/api/social/sources/feedback", nilH.cookie, "", map[string]string{"url": "https://example.com/feeds/tok/all.opml"}},
 		{http.MethodPatch, "/api/social/sources/1", nilH.cookie, "", map[string]any{"enabled": false}},
 		{http.MethodDelete, "/api/social/sources/1", nilH.cookie, "", nil},
 		{http.MethodPost, "/api/social/sources/1/sync", nilH.cookie, "", nil},
@@ -574,4 +592,82 @@ func TestConnectJSONFeedHandler(t *testing.T) {
 	resp, body = authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/jsonfeed",
 		map[string]any{"feed_url": "not-a-url"}, h.cookie, "")
 	authTestWantStatus(t, resp, body, http.StatusBadRequest)
+}
+
+func TestFeedbackSocialAPI(t *testing.T) {
+	h := newSocialTestHarness(t, true)
+	client := &http.Client{}
+
+	// Auth boundaries: unauthenticated -> 401, bearer -> 403, nil service -> 503.
+	resp, body := authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/feedback",
+		map[string]any{"url": h.bskySrv.URL + "/feeds/api-fb-tok/all.opml"}, nil, "")
+	authTestWantStatus(t, resp, body, http.StatusUnauthorized)
+
+	resp, body = authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/feedback",
+		map[string]any{"url": h.bskySrv.URL + "/feeds/api-fb-tok/all.opml"}, nil, h.bearer)
+	authTestWantStatus(t, resp, body, http.StatusForbidden)
+
+	nilH := newSocialTestHarness(t, false)
+	resp, body = authTestRequest(t, client, http.MethodPost, nilH.server.URL+"/api/social/sources/feedback",
+		map[string]any{"url": h.bskySrv.URL + "/feeds/api-fb-tok/all.opml"}, nilH.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusServiceUnavailable)
+
+	// Bad input -> 400.
+	resp, body = authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/feedback",
+		map[string]any{"url": "not-a-url"}, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusBadRequest)
+
+	// Upstream error -> 400 without leaking token.
+	resp, body = authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/feedback",
+		map[string]any{"url": h.bskySrv.URL + "/feeds/api-fb-err-tok/all.opml"}, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusBadRequest)
+	if strings.Contains(string(body), "api-fb-err-tok") {
+		t.Fatalf("error response leaked token: %s", body)
+	}
+
+	// Valid connect via tokenized all.opml -> 201 Created + zero token + discovered_sources.
+	resp, body = authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/feedback",
+		map[string]any{
+			"url":   h.bskySrv.URL + "/feeds/api-fb-tok/all.opml",
+			"label": "My Feedback",
+		}, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusCreated)
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
+	}
+	if strings.Contains(string(body), "api-fb-tok") {
+		t.Fatalf("connect response leaked token: %s", body)
+	}
+	var out struct {
+		Source model.SocialSource `json:"source"`
+	}
+	authTestDecode(t, body, &out)
+	if out.Source.Platform != "feedback" || out.Source.Handle != "My Feedback" ||
+		out.Source.ServiceURL != strings.ToLower(h.bskySrv.URL) ||
+		len(out.Source.Config.DiscoveredSources) != 2 {
+		t.Fatalf("unexpected source: %+v", out.Source)
+	}
+
+	// PATCH disabled_sources -> 200 OK.
+	resp, body = authTestRequest(t, client, http.MethodPatch, fmt.Sprintf("%s/api/social/sources/%d", h.server.URL, out.Source.ID),
+		map[string]any{"disabled_sources": []string{"x/following"}}, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusOK)
+	authTestDecode(t, body, &out)
+	if len(out.Source.Config.DisabledSources) != 1 || out.Source.Config.DisabledSources[0] != "x/following" {
+		t.Fatalf("patched disabled_sources = %+v, want [x/following]", out.Source.Config.DisabledSources)
+	}
+
+	// GET /api/social/sources returns discovered_sources and disabled_sources without token.
+	resp, body = authTestRequest(t, client, http.MethodGet, h.server.URL+"/api/social/sources", nil, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusOK)
+	if strings.Contains(string(body), "api-fb-tok") {
+		t.Fatalf("list response leaked token: %s", body)
+	}
+	var listOut struct {
+		Sources []model.SocialSource `json:"sources"`
+	}
+	authTestDecode(t, body, &listOut)
+	if len(listOut.Sources) != 1 || len(listOut.Sources[0].Config.DiscoveredSources) != 2 {
+		t.Fatalf("list sources = %+v, want 1 source with 2 discovered_sources", listOut.Sources)
+	}
 }

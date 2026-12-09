@@ -577,3 +577,183 @@ func TestEnqueueDueSocialJobs(t *testing.T) {
 		t.Errorf("backlink jobs when follows_only = %d, want 0", backlinkCount)
 	}
 }
+
+type appFeedbackTransport struct {
+	articleHTML string
+	fallback    http.RoundTripper
+}
+
+func (t *appFeedbackTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Hostname() == "news.example" {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/html; charset=utf-8"}},
+			Body:       io.NopCloser(strings.NewReader(t.articleHTML)),
+			Request:    req,
+		}, nil
+	}
+	return t.fallback.RoundTrip(req)
+}
+
+func TestSocialEndToEndPipelineWithFeedback(t *testing.T) {
+	ctx := context.Background()
+	d := db.NewTestDB(t)
+	now := time.Now().UTC()
+	const fbTok = "app-e2e-fb-tok-99"
+
+	fbSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/feeds/" + fbTok + "/sources.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version":   1,
+				"generator": "Feedback",
+				"sources": []map[string]any{
+					{"id": 1, "platform": "x", "kind": "following", "title": "X Following", "slug": "following", "stored_item_count": 1},
+					{"id": 2, "platform": "linkedin", "kind": "mentions", "title": "LinkedIn Comments", "slug": "comments", "stored_item_count": 1},
+				},
+			})
+		case "/feeds/" + fbTok + "/x/following.json":
+			w.Header().Set("Content-Type", "application/feed+json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": "https://jsonfeed.org/version/1.1",
+				"title":   "X Following",
+				"items": []map[string]any{{
+					"id":             "x-1",
+					"url":            "https://x.com/alice/status/1",
+					"content_text":   "Alice sharing a brand new systems writeup exclusively via Feedback.",
+					"date_published": db.FormatTime(now.Add(-5 * time.Minute)),
+					"_feedback": map[string]any{
+						"platform":      "x",
+						"remote_id":     "x-1",
+						"author_handle": "alice",
+						"author_name":   "Alice",
+						"outbound_urls": []map[string]any{{"resolved_url": "https://news.example/social-only", "title": "Social Only Piece"}},
+					},
+				}},
+			})
+		case "/feeds/" + fbTok + "/linkedin/comments.json":
+			w.Header().Set("Content-Type", "application/feed+json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"version": "https://jsonfeed.org/version/1.1",
+				"title":   "LinkedIn Comments",
+				"items": []map[string]any{{
+					"id":             "li-1",
+					"url":            "https://www.linkedin.com/feed/update/urn:li:activity:1",
+					"content_text":   "Linkless LinkedIn mention: distributed SQLite WAL checkpoints completely changed how we operate single-node readers.",
+					"date_published": db.FormatTime(now.Add(-2 * time.Hour)),
+					"_feedback": map[string]any{
+						"platform":             "linkedin",
+						"remote_id":            "li-1",
+						"author_handle":        "li-commenter",
+						"author_name":          "LI Commenter",
+						"is_reply":             true,
+						"reply_root_remote_id": "urn:li:activity:stranger",
+					},
+				}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fbSrv.Close()
+
+	var rssFeedID, rssArtID int64
+	_ = d.WriteQueryRow(ctx, `INSERT INTO feeds (kind, url, title) VALUES ('rss', 'https://news.example/feed.xml', 'News RSS') RETURNING id`).Scan(&rssFeedID)
+	_ = d.WriteQueryRow(ctx, `
+		INSERT INTO articles (feed_id, guid, url, canonical_url, title, content_text, extraction_status, published_at)
+		VALUES (?, 'rss-1', 'https://news.example/rss-story', 'https://news.example/rss-story', 'SQLite WAL Story', 'Deep benchmark of SQLite WAL checkpoints.', 'ok', ?)
+		RETURNING id`, rssFeedID, db.FormatTime(now.Add(-1*time.Hour))).Scan(&rssArtID)
+	vec := db.EncodeVector([]float32{0.9, 0.2, 0.1, 0.05})
+	_, _ = d.Exec(ctx, `INSERT INTO article_embeddings (article_id, model, dims, embedding) VALUES (?, 'test-embed', 4, ?)`, rssArtID, vec)
+
+	fbTransport := fbSrv.Client().Transport
+	if fbTransport == nil {
+		fbTransport = http.DefaultTransport
+	}
+	application, err := New(ctx, config.Config{
+		Password:          "hunter2",
+		SessionSecret:     "app-feedback-e2e-secret",
+		APIToken:          "ed_app_feedback_e2e",
+		LunaRouteBaseURL:  "http://127.0.0.1:1",
+		EmbedModel:        "test-embed",
+		DeciderModel:      "test-decider",
+		LLMModel:          "test-llm",
+		AllowPrivateFeeds: true,
+		Timezone:          "UTC",
+	},
+		WithDB(d),
+		WithHTTPClient(&http.Client{Transport: &appFeedbackTransport{
+			articleHTML: appSavedPage(),
+			fallback:    fbTransport,
+		}}),
+		WithLunaRouteClients(&appSocialEmbedder{}, &appSocialDecider{}, &appSavedLLM{}),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+
+	apiSrv := httptest.NewServer(application.Handler)
+	defer apiSrv.Close()
+	client := apiSrv.Client()
+
+	loginResp, loginBody := appSocialRequest(t, client, http.MethodPost, apiSrv.URL+"/api/auth/login", nil, "", map[string]string{
+		"password": "hunter2",
+	})
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginResp.StatusCode, loginBody)
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range loginResp.Cookies() {
+		if c.Name == api.SessionCookieName {
+			sessionCookie = c
+		}
+	}
+
+	resp, body := appSocialRequest(t, client, http.MethodPost, apiSrv.URL+"/api/social/sources/feedback", sessionCookie, "", map[string]any{
+		"url": fbSrv.URL + "/feeds/" + fbTok + "/all.opml",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/social/sources/feedback status = %d, body = %s", resp.StatusCode, body)
+	}
+
+	drainAppQueue(t, ctx, application)
+
+	var failedJobs int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE status = 'failed'`).Scan(&failedJobs)
+	if failedJobs != 0 {
+		t.Fatalf("failed jobs = %d, want 0", failedJobs)
+	}
+
+	var xFeedURL string
+	if err := d.QueryRow(ctx, `SELECT f.url FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE a.canonical_url = 'https://news.example/social-only'`).Scan(&xFeedURL); err != nil {
+		t.Fatalf("promoted social-only article missing: %v", err)
+	}
+	if xFeedURL != "edition://social-links/x" {
+		t.Errorf("promoted feed url = %q, want edition://social-links/x", xFeedURL)
+	}
+
+	// Linkless LinkedIn mention should have embedded, semantically attached to rssArtID, and surfaced inline in GetVoices with 0 likes.
+	resp, body = appSocialRequest(t, client, http.MethodGet, fmt.Sprintf("%s/api/stories/article/%d/voices", apiSrv.URL, rssArtID), nil, "ed_app_feedback_e2e", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET voices status = %d, body = %s", resp.StatusCode, body)
+	}
+	var voices model.StoryVoicesSummary
+	_ = json.Unmarshal(body, &voices)
+	if len(voices.InlineVoices) != 1 || voices.InlineVoices[0].Handle != "li-commenter" || voices.InlineVoices[0].IsFollowed {
+		t.Errorf("voices = %+v, want 1 unfollowed inline voice li-commenter", voices)
+	}
+
+	// Scheduler enqueues only timeline_poll for Feedback (no follows_sync, no backlink).
+	_, _ = d.Exec(ctx, `UPDATE social_sources SET last_synced_at = NULL`)
+	_, _ = d.Exec(ctx, `DELETE FROM jobs`)
+	if err := application.enqueueDueSocialJobs(ctx, now.Add(20*time.Minute)); err != nil {
+		t.Fatalf("enqueueDueSocialJobs: %v", err)
+	}
+	var polls, follows, backlinks int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = ?`, service.JobKindSocialTimelinePoll).Scan(&polls)
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = ?`, service.JobKindSocialFollowsSync).Scan(&follows)
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = ?`, service.JobKindSocialBacklink).Scan(&backlinks)
+	if polls != 1 || follows != 0 || backlinks != 0 {
+		t.Errorf("scheduled jobs = (poll=%d, follows=%d, backlinks=%d), want (1, 0, 0)", polls, follows, backlinks)
+	}
+}

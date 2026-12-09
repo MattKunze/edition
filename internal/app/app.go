@@ -257,9 +257,11 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 	}
 	blueskyConnector := social.NewBlueskyConnector(bskyOpts)
 	jsonFeedConnector := social.NewJSONFeedConnector(social.JSONFeedOptions{HTTPClient: bskyOpts.HTTPClient})
+	feedbackConnector := social.NewFeedbackConnector(social.JSONFeedOptions{HTTPClient: bskyOpts.HTTPClient})
 	socialService := service.NewSocialService(d, map[string]social.SocialConnector{
 		"bluesky":  blueskyConnector,
 		"jsonfeed": jsonFeedConnector,
+		"feedback": feedbackConnector,
 	}, queue, aiReady)
 	socialClusterer := clustering.NewSocialClusterer(d, embedder, decider, promptService, clustering.SocialClusterConfig{
 		EmbedModel:   cfg.EmbedModel,
