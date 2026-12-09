@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -266,9 +267,9 @@ func (s *SocialService) runFeedbackPollTimeline(ctx context.Context, conn social
 		disabledSet[k] = true
 	}
 
-	etags := make(map[string]social.FeedbackSyncState, len(creds.SourceETags))
+	startETags := make(map[string]social.FeedbackSyncState, len(creds.SourceETags))
 	for k, v := range creds.SourceETags {
-		etags[k] = v
+		startETags[k] = v
 	}
 
 	now := s.now()
@@ -284,8 +285,7 @@ func (s *SocialService) runFeedbackPollTimeline(ctx context.Context, conn social
 	var collected []collectedSubSource
 	var firstErr error
 	var attempted, succeeded int
-	credsChanged := false
-	var newestPostAt *time.Time
+	updatedETags := make(map[string]social.FeedbackSyncState)
 
 	for i, ms := range manifest.Sources {
 		var key string
@@ -304,7 +304,7 @@ func (s *SocialService) runFeedbackPollTimeline(ctx context.Context, conn social
 		}
 
 		attempted++
-		prevState := etags[key]
+		prevState := startETags[key]
 		isInitialSub := strings.TrimSpace(prevState.LastSyncedAt) == ""
 		posts, nextState, notModified, serr := fb.PollSourceFeed(ctx, creds.BaseURL, creds.FeedToken, ms.Platform, ms.Slug, ms.Kind, 100, prevState)
 		if serr != nil {
@@ -317,8 +317,7 @@ func (s *SocialService) runFeedbackPollTimeline(ctx context.Context, conn social
 		}
 		succeeded++
 		if !notModified && nextState != prevState {
-			etags[key] = nextState
-			credsChanged = true
+			updatedETags[key] = nextState
 		}
 		if notModified || len(posts) == 0 {
 			continue
@@ -326,10 +325,6 @@ func (s *SocialService) runFeedbackPollTimeline(ctx context.Context, conn social
 
 		keptPosts := make([]social.NormalizedPost, 0, len(posts))
 		for _, p := range posts {
-			if !p.PostedAt.IsZero() && (newestPostAt == nil || p.PostedAt.After(*newestPostAt)) {
-				t := p.PostedAt
-				newestPostAt = &t
-			}
 			if isInitialSub && ms.Kind != "bookmarks" && !p.PostedAt.IsZero() && p.PostedAt.Before(cutoff7d) {
 				continue
 			}
@@ -345,132 +340,235 @@ func (s *SocialService) runFeedbackPollTimeline(ctx context.Context, conn social
 		}
 	}
 
-	sc.DiscoveredSources = discovered
-	cfgRaw, _ := json.Marshal(sc)
-
 	if attempted > 0 && succeeded == 0 && firstErr != nil {
-		_, _ = s.db.Exec(ctx, `UPDATE social_sources SET config_json = ?, updated_at = ? WHERE id = ?`,
-			string(cfgRaw), db.FormatTime(now), srcCfg.SourceID)
+		var disconnected bool
+		if uerr := s.withTx(ctx, func(tx *db.Tx) error {
+			var latestCfgJSON string
+			if err := tx.QueryRow(ctx, `SELECT config_json FROM social_sources WHERE id = ?`, srcCfg.SourceID).
+				Scan(&latestCfgJSON); errors.Is(err, db.ErrNoRows) {
+				disconnected = true
+				return nil
+			} else if err != nil {
+				return err
+			}
+			latestCfg, err := mergeSocialConfig(latestCfgJSON, nil, nil, nil, nil)
+			if err != nil {
+				return err
+			}
+			for i := range discovered {
+				if discovered[i].Platform != "" && discovered[i].Slug != "" &&
+					slices.Contains(latestCfg.DisabledSources, strings.ToLower(discovered[i].Platform+"/"+discovered[i].Slug)) {
+					discovered[i].LastError = ""
+				}
+			}
+			latestCfg.DiscoveredSources = discovered
+			latestCfgRaw, _ := json.Marshal(latestCfg)
+			_, err = tx.Exec(ctx, `UPDATE social_sources SET config_json = ?, updated_at = ? WHERE id = ?`,
+				string(latestCfgRaw), db.FormatTime(now), srcCfg.SourceID)
+			return err
+		}); uerr != nil {
+			return errors.New(redactFeedbackText(uerr.Error(), creds.FeedToken))
+		}
+		if disconnected {
+			return nil
+		}
 		return firstErr
 	}
 
-	// Lazily provision per-platform link feeds for any newly enabled Feedback platforms.
-	var missingPlatforms []string
-	seenActivePlats := make(map[string]bool)
-	for _, ds := range discovered {
-		if ds.Platform == "" || seenActivePlats[ds.Platform] || (ds.Slug != "" && disabledSet[strings.ToLower(ds.Platform+"/"+ds.Slug)]) {
-			continue
-		}
-		seenActivePlats[ds.Platform] = true
-		var exists bool
-		if qerr := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM feeds WHERE url = ?)`, "edition://social-links/"+ds.Platform).Scan(&exists); qerr == nil && !exists {
-			missingPlatforms = append(missingPlatforms, ds.Platform)
+	var credKey []byte
+	if len(updatedETags) > 0 {
+		var kerr error
+		credKey, kerr = social.EnsureCredentialsKey(ctx, s.db)
+		if kerr != nil {
+			return kerr
 		}
 	}
-	if len(missingPlatforms) > 0 {
-		if err := s.withTx(ctx, func(tx *db.Tx) error {
-			for _, plat := range missingPlatforms {
-				if _, terr := s.EnsurePlatformLinkFeedTx(ctx, tx, plat); terr != nil {
+
+	var pending []queuedSocialJob
+	if err := s.withTx(ctx, func(tx *db.Tx) error {
+		var latestCfgJSON string
+		var latestEnc []byte
+		var latestEnabled bool
+		if err := tx.QueryRow(ctx, `SELECT config_json, credentials_enc, enabled FROM social_sources WHERE id = ?`, srcCfg.SourceID).
+			Scan(&latestCfgJSON, &latestEnc, &latestEnabled); errors.Is(err, db.ErrNoRows) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+
+		latestCfg, err := mergeSocialConfig(latestCfgJSON, nil, nil, nil, nil)
+		if err != nil {
+			return err
+		}
+		latestDisabledSet := make(map[string]bool, len(latestCfg.DisabledSources))
+		for _, k := range normalizeDisabledSources(latestCfg.DisabledSources) {
+			latestDisabledSet[k] = true
+		}
+		for i := range discovered {
+			if discovered[i].Platform != "" && discovered[i].Slug != "" &&
+				latestDisabledSet[strings.ToLower(discovered[i].Platform+"/"+discovered[i].Slug)] {
+				discovered[i].LastError = ""
+			}
+		}
+		latestCfg.DiscoveredSources = discovered
+
+		newEnc := latestEnc
+		if len(updatedETags) > 0 && len(latestEnc) > 0 && len(credKey) > 0 {
+			var latestCreds social.FeedbackCredentials
+			if derr := social.DecryptJSON(credKey, latestEnc, &latestCreds); derr == nil {
+				credsModified := false
+				for k, nextState := range updatedETags {
+					if latestDisabledSet[k] {
+						continue
+					}
+					prevState := startETags[k]
+					if prevState != (social.FeedbackSyncState{}) {
+						curState, existsNow := latestCreds.SourceETags[k]
+						if !existsNow || curState != prevState {
+							continue
+						}
+					} else if _, existsNow := latestCreds.SourceETags[k]; existsNow {
+						continue
+					}
+					if latestCreds.SourceETags == nil {
+						latestCreds.SourceETags = make(map[string]social.FeedbackSyncState)
+					}
+					latestCreds.SourceETags[k] = nextState
+					credsModified = true
+				}
+				if credsModified {
+					reEnc, eerr := social.EncryptJSON(credKey, latestCreds)
+					if eerr != nil {
+						return eerr
+					}
+					newEnc = reEnc
+				}
+			}
+		}
+
+		latestCfgRaw, _ := json.Marshal(latestCfg)
+		if !latestEnabled {
+			_, err = tx.Exec(ctx, `UPDATE social_sources SET config_json = ?, credentials_enc = ?, updated_at = ? WHERE id = ?`,
+				string(latestCfgRaw), newEnc, db.FormatTime(s.now()), srcCfg.SourceID)
+			return err
+		}
+
+		// Lazily provision per-platform link feeds for active Feedback platforms.
+		seenActivePlats := make(map[string]bool)
+		for _, ds := range discovered {
+			if ds.Platform == "" || seenActivePlats[ds.Platform] || (ds.Slug != "" && latestDisabledSet[strings.ToLower(ds.Platform+"/"+ds.Slug)]) {
+				continue
+			}
+			seenActivePlats[ds.Platform] = true
+			var exists bool
+			if qerr := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM feeds WHERE url = ?)`, "edition://social-links/"+strings.ToLower(ds.Platform)).Scan(&exists); qerr == nil && !exists {
+				if _, terr := s.EnsurePlatformLinkFeedTx(ctx, tx, ds.Platform); terr != nil {
 					return terr
 				}
 			}
-			return nil
-		}); err != nil {
+		}
+
+		type acctFlag struct {
+			key               string
+			isFollowed, muted bool
+		}
+		acctFlags, err := queryAll(ctx, tx, `SELECT platform, remote_id, is_followed, muted FROM social_accounts WHERE is_followed = 1 OR muted = 1`, func(r rowScanner) (acctFlag, error) {
+			var plat, rid string
+			var f acctFlag
+			if err := r.Scan(&plat, &rid, &f.isFollowed, &f.muted); err != nil {
+				return acctFlag{}, err
+			}
+			f.key = strings.ToLower(plat) + "\x00" + rid
+			return f, nil
+		})
+		if err != nil {
 			return err
 		}
-	}
-
-	type acctFlag struct {
-		key               string
-		isFollowed, muted bool
-	}
-	acctFlags, err := queryAll(ctx, s.db, `SELECT platform, remote_id, is_followed, muted FROM social_accounts WHERE is_followed = 1 OR muted = 1`, func(r rowScanner) (acctFlag, error) {
-		var plat, rid string
-		var f acctFlag
-		if err := r.Scan(&plat, &rid, &f.isFollowed, &f.muted); err != nil {
-			return acctFlag{}, err
+		followed := make(map[string]bool, len(acctFlags))
+		muted := make(map[string]bool)
+		for _, f := range acctFlags {
+			if f.muted {
+				muted[f.key] = true
+			} else if f.isFollowed {
+				followed[f.key] = true
+			}
 		}
-		f.key = strings.ToLower(plat) + "\x00" + rid
-		return f, nil
-	})
-	if err != nil {
+
+		batchAuthors := make(map[string]string)
+		replyFollowed := make(map[string]bool, len(followed))
+		for k, v := range followed {
+			replyFollowed[k] = v
+		}
+		var newestPostAt *time.Time
+		for _, col := range collected {
+			if col.key != "" && latestDisabledSet[col.key] {
+				continue
+			}
+			for _, p := range col.posts {
+				if !p.PostedAt.IsZero() && (newestPostAt == nil || p.PostedAt.After(*newestPostAt)) {
+					t := p.PostedAt
+					newestPostAt = &t
+				}
+				plat := postPlatform(p, "feedback")
+				batchAuthors[plat+"\x00"+p.RemoteID] = p.Author.RemoteID
+				if col.kind == "following" && len(p.RepostedBy) == 0 && !muted[plat+"\x00"+p.Author.RemoteID] {
+					replyFollowed[plat+"\x00"+p.Author.RemoteID] = true
+				}
+			}
+		}
+
+		var freshItems, initialReadItems []socialIngestItem
+		for _, col := range collected {
+			if col.key != "" && latestDisabledSet[col.key] {
+				continue
+			}
+			for _, p := range col.posts {
+				plat := postPlatform(p, "feedback")
+				if !latestCfg.IncludeReposts && len(p.RepostedBy) > 0 && !followed[plat+"\x00"+p.Author.RemoteID] {
+					continue
+				}
+				if !latestCfg.IncludeReplies && p.IsReply && col.kind != "mentions" && col.kind != "replies" &&
+					!isFollowedReply(ctx, tx, plat, p, batchAuthors, replyFollowed) {
+					continue
+				}
+				followKey := ""
+				if col.kind == "following" && len(p.RepostedBy) == 0 {
+					followKey = col.key
+				}
+				initRead := col.kind == "bookmarks" && col.initialSub && !p.PostedAt.IsZero() && p.PostedAt.Before(cutoff7d)
+				item := socialIngestItem{
+					post:            p,
+					followSourceKey: followKey,
+					promoteLinks:    true,
+					initialRead:     initRead,
+				}
+				if initRead {
+					initialReadItems = append(initialReadItems, item)
+				} else {
+					freshItems = append(freshItems, item)
+				}
+			}
+		}
+		items := append(freshItems, initialReadItems...)
+		if len(items) > 0 {
+			if _, pending, err = s.ingestItemsTx(ctx, tx, srcCfg.SourceID, "timeline", items, nil); err != nil {
+				return err
+			}
+		}
+
+		nowStr := db.FormatTime(s.now())
+		_, err = tx.Exec(ctx, `UPDATE social_sources SET config_json = ?, credentials_enc = ?, last_post_at = COALESCE(?, last_post_at), last_synced_at = ?, last_error = '', error_count = 0, updated_at = ? WHERE id = ?`,
+			string(latestCfgRaw), newEnc, db.FormatNullTime(newestPostAt), nowStr, nowStr, srcCfg.SourceID)
 		return err
-	}
-	followed := make(map[string]bool, len(acctFlags))
-	muted := make(map[string]bool)
-	for _, f := range acctFlags {
-		if f.muted {
-			muted[f.key] = true
-		} else if f.isFollowed {
-			followed[f.key] = true
-		}
+	}); err != nil {
+		return errors.New(redactFeedbackText(err.Error(), creds.FeedToken))
 	}
 
-	batchAuthors := make(map[string]string)
-	replyFollowed := make(map[string]bool, len(followed))
-	for k, v := range followed {
-		replyFollowed[k] = v
-	}
-	for _, col := range collected {
-		for _, p := range col.posts {
-			plat := postPlatform(p, "feedback")
-			batchAuthors[plat+"\x00"+p.RemoteID] = p.Author.RemoteID
-			if col.kind == "following" && len(p.RepostedBy) == 0 && !muted[plat+"\x00"+p.Author.RemoteID] {
-				replyFollowed[plat+"\x00"+p.Author.RemoteID] = true
-			}
+	// Enqueue after commit so SQLite's single write connection never deadlocks against the queue.
+	if s.queue != nil {
+		for _, j := range pending {
+			_ = s.queue.Enqueue(ctx, j.kind, j.dedupeKey, j.payload)
 		}
 	}
-
-	var freshItems, initialReadItems []socialIngestItem
-	for _, col := range collected {
-		for _, p := range col.posts {
-			plat := postPlatform(p, "feedback")
-			if !sc.IncludeReposts && len(p.RepostedBy) > 0 && !followed[plat+"\x00"+p.Author.RemoteID] {
-				continue
-			}
-			if !sc.IncludeReplies && p.IsReply && col.kind != "mentions" && col.kind != "replies" &&
-				!isFollowedReply(ctx, s.db, plat, p, batchAuthors, replyFollowed) {
-				continue
-			}
-			followKey := ""
-			if col.kind == "following" && len(p.RepostedBy) == 0 {
-				followKey = col.key
-			}
-			initRead := col.kind == "bookmarks" && col.initialSub && !p.PostedAt.IsZero() && p.PostedAt.Before(cutoff7d)
-			item := socialIngestItem{
-				post:            p,
-				followSourceKey: followKey,
-				promoteLinks:    true,
-				initialRead:     initRead,
-			}
-			if initRead {
-				initialReadItems = append(initialReadItems, item)
-			} else {
-				freshItems = append(freshItems, item)
-			}
-		}
-	}
-	items := append(freshItems, initialReadItems...)
-
-	if len(items) > 0 {
-		if _, err := s.ingestItems(ctx, srcCfg.SourceID, "timeline", items, nil); err != nil {
-			return errors.New(redactFeedbackText(err.Error(), creds.FeedToken))
-		}
-	}
-
-	if credsChanged && srcCfg.OnCredentialsUpdated != nil {
-		creds.SourceETags = etags
-		encoded, err := json.Marshal(creds)
-		if err != nil {
-			return errors.New("encode updated feedback credentials")
-		}
-		if err := srcCfg.OnCredentialsUpdated(ctx, encoded); err != nil {
-			return errors.New(redactFeedbackText(err.Error(), creds.FeedToken))
-		}
-	}
-
-	nowStr := db.FormatTime(s.now())
-	_, err = s.db.Exec(ctx, `UPDATE social_sources SET config_json = ?, last_post_at = COALESCE(?, last_post_at), last_synced_at = ?, last_error = '', error_count = 0, updated_at = ? WHERE id = ?`,
-		string(cfgRaw), db.FormatNullTime(newestPostAt), nowStr, nowStr, srcCfg.SourceID)
-	return err
+	return nil
 }

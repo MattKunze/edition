@@ -1562,3 +1562,366 @@ func TestConnectFeedbackAndPoll(t *testing.T) {
 		t.Errorf("curated Feedback inline voices = %d, want 3 even when Bluesky is follows_only", len(voicesOnly.InlineVoices))
 	}
 }
+
+func TestFeedbackPollConcurrentUpdateSourcePreservesTogglesAndFollows(t *testing.T) {
+	const fbTok = "concurrent-fb-tok-77"
+
+	t.Run("concurrent UpdateSource disables sub-source and toggles flags mid-poll", func(t *testing.T) {
+		d := db.NewTestDB(t)
+		ctx := context.Background()
+		clockNow := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
+
+		var hookOnce sync.Once
+		inPollHook := make(chan struct{})
+		releasePoll := make(chan struct{})
+		var hookEnabled atomic.Bool
+		var threadsETagHits atomic.Int32
+		var xFollowingPolls atomic.Int32
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/feeds/" + fbTok + "/sources.json":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"version":   1,
+					"generator": "Feedback",
+					"sources": []map[string]any{
+						{"id": 1, "platform": "x", "kind": "following", "title": "X Following", "slug": "following", "stored_item_count": 2},
+						{"id": 2, "platform": "threads", "kind": "following", "title": "Threads Following", "slug": "following", "stored_item_count": 2},
+					},
+				})
+			case "/feeds/" + fbTok + "/x/following.json":
+				xFollowingPolls.Add(1)
+				w.Header().Set("ETag", `"xf-concurrent-1"`)
+				w.Header().Set("Content-Type", "application/feed+json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"version": "https://jsonfeed.org/version/1.1",
+					"title":   "X Following",
+					"items": []map[string]any{{
+						"id":             "xf-c1",
+						"url":            "https://x.com/xf1/status/1",
+						"content_text":   "X following post that must be skipped if x/following is disabled mid-poll.",
+						"date_published": clockNow.Add(-5 * time.Minute).Format(time.RFC3339),
+						"_feedback": map[string]any{
+							"platform":      "x",
+							"remote_id":     "xf-c1",
+							"author_handle": "xf1",
+							"author_name":   "XF One",
+							"outbound_urls": []map[string]any{{"resolved_url": "https://story.example/concurrent-xf", "title": "Concurrent XF"}},
+						},
+					}},
+				})
+			case "/feeds/" + fbTok + "/threads/following.json":
+				if hookEnabled.Load() {
+					hookOnce.Do(func() { close(inPollHook) })
+					<-releasePoll
+				}
+				if r.Header.Get("If-None-Match") == `"th-concurrent-1"` {
+					threadsETagHits.Add(1)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", `"th-concurrent-1"`)
+				w.Header().Set("Content-Type", "application/feed+json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"version": "https://jsonfeed.org/version/1.1",
+					"title":   "Threads Following",
+					"items": []map[string]any{
+						{
+							"id":             "th-c1",
+							"url":            "https://threads.net/@th1/post/1",
+							"content_text":   "Threads regular post that should ingest cleanly.",
+							"date_published": clockNow.Add(-4 * time.Minute).Format(time.RFC3339),
+							"_feedback": map[string]any{
+								"platform":      "threads",
+								"remote_id":     "th-c1",
+								"author_handle": "th1",
+								"author_name":   "TH One",
+								"outbound_urls": []map[string]any{{"resolved_url": "https://story.example/concurrent-th", "title": "Concurrent TH"}},
+							},
+						},
+						{
+							"id":             "th-c2",
+							"url":            "https://threads.net/@stranger/post/2",
+							"content_text":   "Threads repost that must be dropped when include_reposts becomes false mid-poll.",
+							"date_published": clockNow.Add(-3 * time.Minute).Format(time.RFC3339),
+							"_feedback": map[string]any{
+								"platform":           "threads",
+								"remote_id":          "th-c2",
+								"author_handle":      "thstranger",
+								"author_name":        "TH Stranger",
+								"reposted_by_handle": "th1",
+								"outbound_urls":      []map[string]any{{"resolved_url": "https://story.example/concurrent-th-repost", "title": "Concurrent Repost"}},
+							},
+						},
+					},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		fbConn := social.NewFeedbackConnector(social.JSONFeedOptions{HTTPClient: srv.Client()})
+		svc := service.NewSocialService(d, map[string]social.SocialConnector{"feedback": fbConn}, nil, false).
+			WithClock(func() time.Time { return clockNow })
+
+		src, err := svc.ConnectFeedback(ctx, service.ConnectFeedbackInput{
+			URL: srv.URL + "/feeds/" + fbTok + "/all.opml",
+		})
+		if err != nil {
+			t.Fatalf("ConnectFeedback: %v", err)
+		}
+
+		hookEnabled.Store(true)
+		pollErrCh := make(chan error, 1)
+		go func() {
+			pollErrCh <- svc.RunPollTimeline(ctx, src.ID)
+		}()
+
+		<-inPollHook
+		falseVal := false
+		trueVal := true
+		disabled := []string{"x/following"}
+		if _, err := svc.UpdateSource(ctx, src.ID, service.SocialSourcePatch{
+			DisabledSources: &disabled,
+			IncludeReposts:  &falseVal,
+			IncludeReplies:  &trueVal,
+		}); err != nil {
+			close(releasePoll)
+			t.Fatalf("concurrent UpdateSource: %v", err)
+		}
+		close(releasePoll)
+
+		if err := <-pollErrCh; err != nil {
+			t.Fatalf("RunPollTimeline failed: %v", err)
+		}
+
+		sources, _, err := svc.ListSources(ctx)
+		if err != nil || len(sources) != 1 {
+			t.Fatalf("ListSources = (%+v, %v)", sources, err)
+		}
+		gotCfg := sources[0].Config
+		if len(gotCfg.DisabledSources) != 1 || gotCfg.DisabledSources[0] != "x/following" {
+			t.Errorf("DisabledSources = %v, want [x/following] preserved", gotCfg.DisabledSources)
+		}
+		if gotCfg.IncludeReposts {
+			t.Error("IncludeReposts reverted to true; want false preserved")
+		}
+		if !gotCfg.IncludeReplies {
+			t.Error("IncludeReplies reverted to false; want true preserved")
+		}
+		if len(gotCfg.DiscoveredSources) != 2 {
+			t.Errorf("DiscoveredSources = %d, want 2", len(gotCfg.DiscoveredSources))
+		}
+
+		// x/following must NOT have been ingested or added to social_follows.
+		var xfCount int
+		_ = d.QueryRow(ctx, `SELECT count(*) FROM social_follows WHERE source_id = ? AND source_key = 'x/following'`, src.ID).Scan(&xfCount)
+		if xfCount != 0 {
+			t.Errorf("x/following social_follows = %d, want 0", xfCount)
+		}
+		var xfArtCount int
+		_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE canonical_url = 'https://story.example/concurrent-xf'`).Scan(&xfArtCount)
+		if xfArtCount != 0 {
+			t.Errorf("concurrent-xf article count = %d, want 0", xfArtCount)
+		}
+
+		// threads/following regular post ingested, repost dropped.
+		var thFollowed bool
+		if err := d.QueryRow(ctx, `SELECT is_followed FROM social_accounts WHERE platform = 'threads' AND remote_id = 'th1'`).Scan(&thFollowed); err != nil || !thFollowed {
+			t.Errorf("threads th1 is_followed = (%v, %v), want true", thFollowed, err)
+		}
+		var thArtCount, thRepostCount int
+		_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE canonical_url = 'https://story.example/concurrent-th'`).Scan(&thArtCount)
+		_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE canonical_url = 'https://story.example/concurrent-th-repost'`).Scan(&thRepostCount)
+		if thArtCount != 1 || thRepostCount != 0 {
+			t.Errorf("threads articles = (regular=%d, repost=%d), want (1, 0)", thArtCount, thRepostCount)
+		}
+
+		// Subsequent poll uses saved ETag for threads/following and skips disabled x/following.
+		hookEnabled.Store(false)
+		xBefore := xFollowingPolls.Load()
+		if err := svc.RunPollTimeline(ctx, src.ID); err != nil {
+			t.Fatalf("second RunPollTimeline: %v", err)
+		}
+		if threadsETagHits.Load() != 1 {
+			t.Errorf("threads conditional 304 count = %d, want 1", threadsETagHits.Load())
+		}
+		if xFollowingPolls.Load() != xBefore {
+			t.Errorf("disabled x/following polled again (%d -> %d)", xBefore, xFollowingPolls.Load())
+		}
+	})
+
+	t.Run("concurrent DisconnectSource exits cleanly without re-inserting posts or follows", func(t *testing.T) {
+		d := db.NewTestDB(t)
+		ctx := context.Background()
+		clockNow := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
+
+		var hookOnce sync.Once
+		inPollHook := make(chan struct{})
+		releasePoll := make(chan struct{})
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/feeds/" + fbTok + "/sources.json":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"version":   1,
+					"generator": "Feedback",
+					"sources": []map[string]any{
+						{"id": 1, "platform": "x", "kind": "following", "title": "X Following", "slug": "following", "stored_item_count": 1},
+					},
+				})
+			case "/feeds/" + fbTok + "/x/following.json":
+				hookOnce.Do(func() { close(inPollHook) })
+				<-releasePoll
+				w.Header().Set("Content-Type", "application/feed+json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"version": "https://jsonfeed.org/version/1.1",
+					"title":   "X Following",
+					"items": []map[string]any{{
+						"id":             "xf-d1",
+						"url":            "https://x.com/xf1/status/1",
+						"content_text":   "Post fetched before disconnect.",
+						"date_published": clockNow.Add(-5 * time.Minute).Format(time.RFC3339),
+						"_feedback": map[string]any{
+							"platform":      "x",
+							"remote_id":     "xf-d1",
+							"author_handle": "xf1",
+							"author_name":   "XF One",
+							"outbound_urls": []map[string]any{{"resolved_url": "https://story.example/after-disconnect", "title": "After Disconnect"}},
+						},
+					}},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		fbConn := social.NewFeedbackConnector(social.JSONFeedOptions{HTTPClient: srv.Client()})
+		svc := service.NewSocialService(d, map[string]social.SocialConnector{"feedback": fbConn}, nil, false).
+			WithClock(func() time.Time { return clockNow })
+
+		src, err := svc.ConnectFeedback(ctx, service.ConnectFeedbackInput{
+			URL: srv.URL + "/feeds/" + fbTok + "/all.opml",
+		})
+		if err != nil {
+			t.Fatalf("ConnectFeedback: %v", err)
+		}
+
+		pollErrCh := make(chan error, 1)
+		go func() {
+			pollErrCh <- svc.RunPollTimeline(ctx, src.ID)
+		}()
+
+		<-inPollHook
+		if err := svc.DisconnectSource(ctx, src.ID); err != nil {
+			close(releasePoll)
+			t.Fatalf("concurrent DisconnectSource: %v", err)
+		}
+		close(releasePoll)
+
+		if err := <-pollErrCh; err != nil {
+			t.Fatalf("RunPollTimeline after concurrent disconnect returned error: %v", err)
+		}
+
+		var srcCount, postCount, followCount, artCount int
+		_ = d.QueryRow(ctx, `SELECT count(*) FROM social_sources`).Scan(&srcCount)
+		_ = d.QueryRow(ctx, `SELECT count(*) FROM social_posts`).Scan(&postCount)
+		_ = d.QueryRow(ctx, `SELECT count(*) FROM social_follows`).Scan(&followCount)
+		_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE canonical_url = 'https://story.example/after-disconnect'`).Scan(&artCount)
+		if srcCount != 0 || postCount != 0 || followCount != 0 || artCount != 0 {
+			t.Errorf("post-disconnect state = (sources=%d, posts=%d, follows=%d, articles=%d), want all 0", srcCount, postCount, followCount, artCount)
+		}
+	})
+
+	t.Run("concurrent ConnectFeedback token rotation mid-poll preserves new token", func(t *testing.T) {
+		d := db.NewTestDB(t)
+		ctx := context.Background()
+		clockNow := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
+
+		const tok1 = "concurrent-tok-old-11"
+		const tok2 = "concurrent-tok-new-22"
+		var activeTok atomic.Value
+		activeTok.Store(tok1)
+
+		var hookOnce sync.Once
+		inPollHook := make(chan struct{})
+		releasePoll := make(chan struct{})
+		var hookEnabled atomic.Bool
+		var threadsETagHits atomic.Int32
+		var poll2SawNewTok atomic.Bool
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			curTok := activeTok.Load().(string)
+			switch r.URL.Path {
+			case "/feeds/" + curTok + "/sources.json":
+				if curTok == tok2 && !hookEnabled.Load() {
+					poll2SawNewTok.Store(true)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"version":   1,
+					"generator": "Feedback",
+					"sources": []map[string]any{
+						{"id": 1, "platform": "threads", "kind": "following", "title": "Threads Following", "slug": "following", "stored_item_count": 1},
+					},
+				})
+			case "/feeds/" + tok1 + "/threads/following.json", "/feeds/" + tok2 + "/threads/following.json":
+				if hookEnabled.Load() {
+					hookOnce.Do(func() { close(inPollHook) })
+					<-releasePoll
+				}
+				if r.Header.Get("If-None-Match") == `"th-rot-1"` {
+					threadsETagHits.Add(1)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", `"th-rot-1"`)
+				w.Header().Set("Content-Type", "application/feed+json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"version": "https://jsonfeed.org/version/1.1",
+					"title":   "Threads Following",
+					"items":   []any{},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		fbConn := social.NewFeedbackConnector(social.JSONFeedOptions{HTTPClient: srv.Client()})
+		svc := service.NewSocialService(d, map[string]social.SocialConnector{"feedback": fbConn}, nil, false).
+			WithClock(func() time.Time { return clockNow })
+
+		src, err := svc.ConnectFeedback(ctx, service.ConnectFeedbackInput{URL: srv.URL, Token: tok1})
+		if err != nil {
+			t.Fatalf("ConnectFeedback tok1: %v", err)
+		}
+
+		hookEnabled.Store(true)
+		pollErrCh := make(chan error, 1)
+		go func() {
+			pollErrCh <- svc.RunPollTimeline(ctx, src.ID)
+		}()
+
+		<-inPollHook
+		activeTok.Store(tok2)
+		if _, err := svc.ConnectFeedback(ctx, service.ConnectFeedbackInput{URL: srv.URL, Token: tok2}); err != nil {
+			close(releasePoll)
+			t.Fatalf("concurrent ConnectFeedback tok2: %v", err)
+		}
+		close(releasePoll)
+
+		if err := <-pollErrCh; err != nil {
+			t.Fatalf("RunPollTimeline 1: %v", err)
+		}
+
+		hookEnabled.Store(false)
+		if err := svc.RunPollTimeline(ctx, src.ID); err != nil {
+			t.Fatalf("RunPollTimeline 2 after token rotation: %v", err)
+		}
+		if !poll2SawNewTok.Load() || threadsETagHits.Load() != 1 {
+			t.Errorf("poll2SawNewTok=%v threadsETagHits=%d, want true and 1", poll2SawNewTok.Load(), threadsETagHits.Load())
+		}
+	})
+}

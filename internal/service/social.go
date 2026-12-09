@@ -523,112 +523,120 @@ func (s *SocialService) ingestItems(ctx context.Context, sourceID int64, origin 
 	if len(items) == 0 {
 		return res, nil
 	}
-	// Enqueue after commit so SQLite's single write connection never deadlocks against the queue.
 	var pending []queuedSocialJob
 	err := s.withTx(ctx, func(tx *db.Tx) error {
-		now := s.now()
-		nowStr := db.FormatTime(now)
-		feedIDs := make(map[string]int64)
-
-		for _, item := range items {
-			post := item.post
-			plat := strings.ToLower(cmp.Or(strings.TrimSpace(post.Platform), strings.TrimSpace(post.Author.Platform)))
-			handle := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(post.Author.Handle), "@"))
-			followHint := hints[plat+"\x00"+post.Author.RemoteID] || item.followSourceKey != ""
-			var authorID int64
-			var authorFollowed, authorMuted bool
-			if err := tx.WriteQueryRow(ctx, `INSERT INTO social_accounts (platform, remote_id, handle, display_name, avatar_url, profile_url, is_followed, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (platform, remote_id) DO UPDATE SET handle = CASE WHEN excluded.handle != '' THEN excluded.handle ELSE social_accounts.handle END, display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE social_accounts.display_name END, avatar_url = CASE WHEN excluded.avatar_url != '' THEN excluded.avatar_url ELSE social_accounts.avatar_url END, profile_url = CASE WHEN excluded.profile_url != '' THEN excluded.profile_url ELSE social_accounts.profile_url END, is_followed = CASE WHEN excluded.is_followed = 1 THEN 1 ELSE social_accounts.is_followed END, updated_at = excluded.updated_at RETURNING id, is_followed, muted`,
-				plat, post.Author.RemoteID, handle, strings.TrimSpace(post.Author.DisplayName),
-				feeds.SafeHTTPURL(post.Author.AvatarURL), feeds.SafeHTTPURL(post.Author.ProfileURL), b2i(followHint), nowStr,
-			).Scan(&authorID, &authorFollowed, &authorMuted); err != nil {
-				return fmt.Errorf("upsert social account: %w", err)
-			}
-			if item.followSourceKey != "" && sourceID > 0 {
-				if _, err := tx.Exec(ctx, `INSERT OR REPLACE INTO social_follows (source_id, source_key, account_id, synced_at) VALUES (?, ?, ?, ?)`,
-					sourceID, item.followSourceKey, authorID, nowStr); err != nil {
-					return fmt.Errorf("upsert social follow: %w", err)
-				}
-			}
-
-			postID, mergedReposts, err := upsertSocialPostTx(ctx, tx, plat, authorID, post, origin, now, nowStr)
-			if err != nil {
-				return err
-			}
-			res.Ingested++
-			if authorMuted {
-				continue
-			}
-
-			for _, link := range post.OutboundURLs {
-				safe := safePublicHTTPURL(link.URL)
-				canonical := feeds.CanonicalizeURL(safe)
-				if safe == "" || canonical == "" {
-					continue
-				}
-				var artID int64
-				var artTitle, artSnippet string
-				err := tx.QueryRow(ctx, `SELECT a.id, a.title, substr(COALESCE(NULLIF(trim(a.content_text), ''), trim(a.extracted_text), ''), 1, 360) FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE a.canonical_url = ? OR a.url IN (?, ?) ORDER BY CASE f.kind WHEN 'manual' THEN 2 WHEN 'social' THEN 1 ELSE 0 END, a.id ASC LIMIT 1`,
-					canonical, canonical, safe).Scan(&artID, &artTitle, &artSnippet)
-
-				if errors.Is(err, db.ErrNoRows) {
-					eligible := authorFollowed || origin == "push" || item.promoteLinks
-					if !eligible && origin == "timeline" && len(mergedReposts) > 0 {
-						_ = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM social_accounts WHERE platform = ? AND is_followed = 1 AND muted = 0 AND handle IN (SELECT value FROM json_each(?)))`, plat, db.JSONStrings(mergedReposts)).Scan(&eligible)
-					}
-					if !eligible {
-						continue
-					}
-					targetFeedID, ok := feedIDs[plat]
-					if !ok {
-						targetFeedID, err = s.EnsurePlatformLinkFeedTx(ctx, tx, plat)
-						if err != nil {
-							return err
-						}
-						feedIDs[plat] = targetFeedID
-					}
-					var created bool
-					artID, artTitle, artSnippet, created, err = promoteSocialArticleTx(ctx, tx, targetFeedID, safe, canonical, link, post.PostedAt, now, nowStr, item.initialRead)
-					if err != nil {
-						return err
-					}
-					if created {
-						res.ArticlesCreated++
-						pending = append(pending, queuedSocialJob{jobs.KindHydrate, fmt.Sprintf("hydrate:%d", artID), map[string]int64{"article_id": artID}})
-					}
-				} else if err != nil {
-					return err
-				}
-
-				matchKind := "link"
-				if link.IsQuoteLink {
-					matchKind = "quote_link"
-				}
-				attRes, err := tx.Exec(ctx, `INSERT INTO social_post_attachments (social_post_id, article_id, cluster_id, canonical_url, match_kind, confidence, is_substantive, created_at) VALUES (?, ?, NULL, ?, ?, 1.0, ?, ?) ON CONFLICT (social_post_id, article_id) WHERE article_id IS NOT NULL DO NOTHING`,
-					postID, artID, canonical, matchKind, ClassifyVoice(post.Text, artTitle, artSnippet), nowStr)
-				if err != nil {
-					return fmt.Errorf("insert social attachment: %w", err)
-				}
-				if n, _ := attRes.RowsAffected(); n > 0 {
-					res.AttachmentsCreated += int(n)
-				}
-			}
-
-			eligibleEmbed := post.SourceKind != "search" && (authorFollowed || isCuratedFeedbackKind(post.SourceKind))
-			if len(post.OutboundURLs) == 0 && eligibleEmbed && s.aiReady && shouldEmbedLinklessPostTx(ctx, tx, plat, authorID, post) {
-				pending = append(pending, queuedSocialJob{JobKindSocialEmbedPost, fmt.Sprintf("social_embed_post:%d", postID), map[string]int64{"social_post_id": postID}})
-			}
-		}
-		return nil
+		var err error
+		res, pending, err = s.ingestItemsTx(ctx, tx, sourceID, origin, items, hints)
+		return err
 	})
 	if err != nil {
 		return res, err
 	}
+	// Enqueue after commit so SQLite's single write connection never deadlocks against the queue.
 	if s.queue != nil {
 		for _, j := range pending {
 			_ = s.queue.Enqueue(ctx, j.kind, j.dedupeKey, j.payload)
 		}
 	}
 	return res, nil
+}
+
+func (s *SocialService) ingestItemsTx(ctx context.Context, tx *db.Tx, sourceID int64, origin string, items []socialIngestItem, hints map[string]bool) (SocialIngestResult, []queuedSocialJob, error) {
+	var res SocialIngestResult
+	var pending []queuedSocialJob
+	now := s.now()
+	nowStr := db.FormatTime(now)
+	feedIDs := make(map[string]int64)
+
+	for _, item := range items {
+		post := item.post
+		plat := strings.ToLower(cmp.Or(strings.TrimSpace(post.Platform), strings.TrimSpace(post.Author.Platform)))
+		handle := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(post.Author.Handle), "@"))
+		followHint := hints[plat+"\x00"+post.Author.RemoteID] || item.followSourceKey != ""
+		var authorID int64
+		var authorFollowed, authorMuted bool
+		if err := tx.WriteQueryRow(ctx, `INSERT INTO social_accounts (platform, remote_id, handle, display_name, avatar_url, profile_url, is_followed, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (platform, remote_id) DO UPDATE SET handle = CASE WHEN excluded.handle != '' THEN excluded.handle ELSE social_accounts.handle END, display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE social_accounts.display_name END, avatar_url = CASE WHEN excluded.avatar_url != '' THEN excluded.avatar_url ELSE social_accounts.avatar_url END, profile_url = CASE WHEN excluded.profile_url != '' THEN excluded.profile_url ELSE social_accounts.profile_url END, is_followed = CASE WHEN excluded.is_followed = 1 THEN 1 ELSE social_accounts.is_followed END, updated_at = excluded.updated_at RETURNING id, is_followed, muted`,
+			plat, post.Author.RemoteID, handle, strings.TrimSpace(post.Author.DisplayName),
+			feeds.SafeHTTPURL(post.Author.AvatarURL), feeds.SafeHTTPURL(post.Author.ProfileURL), b2i(followHint), nowStr,
+		).Scan(&authorID, &authorFollowed, &authorMuted); err != nil {
+			return res, nil, fmt.Errorf("upsert social account: %w", err)
+		}
+		if item.followSourceKey != "" && sourceID > 0 {
+			if _, err := tx.Exec(ctx, `INSERT OR REPLACE INTO social_follows (source_id, source_key, account_id, synced_at) VALUES (?, ?, ?, ?)`,
+				sourceID, item.followSourceKey, authorID, nowStr); err != nil {
+				return res, nil, fmt.Errorf("upsert social follow: %w", err)
+			}
+		}
+
+		postID, mergedReposts, err := upsertSocialPostTx(ctx, tx, plat, authorID, post, origin, now, nowStr)
+		if err != nil {
+			return res, nil, err
+		}
+		res.Ingested++
+		if authorMuted {
+			continue
+		}
+
+		for _, link := range post.OutboundURLs {
+			safe := safePublicHTTPURL(link.URL)
+			canonical := feeds.CanonicalizeURL(safe)
+			if safe == "" || canonical == "" {
+				continue
+			}
+			var artID int64
+			var artTitle, artSnippet string
+			err := tx.QueryRow(ctx, `SELECT a.id, a.title, substr(COALESCE(NULLIF(trim(a.content_text), ''), trim(a.extracted_text), ''), 1, 360) FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE a.canonical_url = ? OR a.url IN (?, ?) ORDER BY CASE f.kind WHEN 'manual' THEN 2 WHEN 'social' THEN 1 ELSE 0 END, a.id ASC LIMIT 1`,
+				canonical, canonical, safe).Scan(&artID, &artTitle, &artSnippet)
+
+			if errors.Is(err, db.ErrNoRows) {
+				eligible := authorFollowed || origin == "push" || item.promoteLinks
+				if !eligible && origin == "timeline" && len(mergedReposts) > 0 {
+					_ = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM social_accounts WHERE platform = ? AND is_followed = 1 AND muted = 0 AND handle IN (SELECT value FROM json_each(?)))`, plat, db.JSONStrings(mergedReposts)).Scan(&eligible)
+				}
+				if !eligible {
+					continue
+				}
+				targetFeedID, ok := feedIDs[plat]
+				if !ok {
+					targetFeedID, err = s.EnsurePlatformLinkFeedTx(ctx, tx, plat)
+					if err != nil {
+						return res, nil, err
+					}
+					feedIDs[plat] = targetFeedID
+				}
+				var created bool
+				artID, artTitle, artSnippet, created, err = promoteSocialArticleTx(ctx, tx, targetFeedID, safe, canonical, link, post.PostedAt, now, nowStr, item.initialRead)
+				if err != nil {
+					return res, nil, err
+				}
+				if created {
+					res.ArticlesCreated++
+					pending = append(pending, queuedSocialJob{jobs.KindHydrate, fmt.Sprintf("hydrate:%d", artID), map[string]int64{"article_id": artID}})
+				}
+			} else if err != nil {
+				return res, nil, err
+			}
+
+			matchKind := "link"
+			if link.IsQuoteLink {
+				matchKind = "quote_link"
+			}
+			attRes, err := tx.Exec(ctx, `INSERT INTO social_post_attachments (social_post_id, article_id, cluster_id, canonical_url, match_kind, confidence, is_substantive, created_at) VALUES (?, ?, NULL, ?, ?, 1.0, ?, ?) ON CONFLICT (social_post_id, article_id) WHERE article_id IS NOT NULL DO NOTHING`,
+				postID, artID, canonical, matchKind, ClassifyVoice(post.Text, artTitle, artSnippet), nowStr)
+			if err != nil {
+				return res, nil, fmt.Errorf("insert social attachment: %w", err)
+			}
+			if n, _ := attRes.RowsAffected(); n > 0 {
+				res.AttachmentsCreated += int(n)
+			}
+		}
+
+		eligibleEmbed := post.SourceKind != "search" && (authorFollowed || isCuratedFeedbackKind(post.SourceKind))
+		if len(post.OutboundURLs) == 0 && eligibleEmbed && s.aiReady && shouldEmbedLinklessPostTx(ctx, tx, plat, authorID, post) {
+			pending = append(pending, queuedSocialJob{JobKindSocialEmbedPost, fmt.Sprintf("social_embed_post:%d", postID), map[string]int64{"social_post_id": postID}})
+		}
+	}
+	return res, pending, nil
 }
 
 func sourceKindRank(k string) int {
@@ -1013,7 +1021,7 @@ func (s *SocialService) linkSourceFollows(ctx context.Context, sourceID int64, f
 	})
 }
 
-func isFollowedReply(ctx context.Context, d *db.DB, plat string, p social.NormalizedPost, batchAuthors map[string]string, followed map[string]bool) bool {
+func isFollowedReply(ctx context.Context, q db.Querier, plat string, p social.NormalizedPost, batchAuthors map[string]string, followed map[string]bool) bool {
 	if p.ReplyRootRemoteID == "" {
 		return false
 	}
@@ -1023,7 +1031,7 @@ func isFollowedReply(ctx context.Context, d *db.DB, plat string, p social.Normal
 		return true
 	}
 	var ok bool
-	_ = d.QueryRow(ctx, `
+	_ = q.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM social_posts sp JOIN social_accounts sa ON sa.id = sp.author_id
 			WHERE sp.platform = ? AND sp.remote_id = ? AND (sa.remote_id = ? OR (sa.is_followed = 1 AND sa.muted = 0))
