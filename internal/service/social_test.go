@@ -1924,4 +1924,113 @@ func TestFeedbackPollConcurrentUpdateSourcePreservesTogglesAndFollows(t *testing
 			t.Errorf("poll2SawNewTok=%v threadsETagHits=%d, want true and 1", poll2SawNewTok.Load(), threadsETagHits.Load())
 		}
 	})
+
+	t.Run("concurrent UpdateSource enabled=false mid-poll does not advance SourceETags", func(t *testing.T) {
+		d := db.NewTestDB(t)
+		ctx := context.Background()
+		clockNow := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
+
+		var hookOnce sync.Once
+		inPollHook := make(chan struct{})
+		releasePoll := make(chan struct{})
+		var hookEnabled atomic.Bool
+		var sawConditionalETag atomic.Bool
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/feeds/" + fbTok + "/sources.json":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"version":   1,
+					"generator": "Feedback",
+					"sources": []map[string]any{
+						{"id": 1, "platform": "x", "kind": "following", "title": "X Following", "slug": "following", "stored_item_count": 1},
+					},
+				})
+			case "/feeds/" + fbTok + "/x/following.json":
+				if hookEnabled.Load() {
+					hookOnce.Do(func() { close(inPollHook) })
+					<-releasePoll
+				}
+				if r.Header.Get("If-None-Match") == `"xf-disable-1"` {
+					sawConditionalETag.Store(true)
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", `"xf-disable-1"`)
+				w.Header().Set("Content-Type", "application/feed+json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"version": "https://jsonfeed.org/version/1.1",
+					"title":   "X Following",
+					"items": []map[string]any{{
+						"id":             "xf-dis-1",
+						"url":            "https://x.com/xf1/status/1",
+						"content_text":   "Post fetched right before source was disabled.",
+						"date_published": clockNow.Add(-5 * time.Minute).Format(time.RFC3339),
+						"_feedback": map[string]any{
+							"platform":      "x",
+							"remote_id":     "xf-dis-1",
+							"author_handle": "xf1",
+							"author_name":   "XF One",
+							"outbound_urls": []map[string]any{{"resolved_url": "https://story.example/after-reenable", "title": "After Reenable"}},
+						},
+					}},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		fbConn := social.NewFeedbackConnector(social.JSONFeedOptions{HTTPClient: srv.Client()})
+		svc := service.NewSocialService(d, map[string]social.SocialConnector{"feedback": fbConn}, nil, false).
+			WithClock(func() time.Time { return clockNow })
+
+		src, err := svc.ConnectFeedback(ctx, service.ConnectFeedbackInput{
+			URL: srv.URL + "/feeds/" + fbTok + "/all.opml",
+		})
+		if err != nil {
+			t.Fatalf("ConnectFeedback: %v", err)
+		}
+
+		hookEnabled.Store(true)
+		pollErrCh := make(chan error, 1)
+		go func() {
+			pollErrCh <- svc.RunPollTimeline(ctx, src.ID)
+		}()
+
+		<-inPollHook
+		falseVal := false
+		if _, err := svc.UpdateSource(ctx, src.ID, service.SocialSourcePatch{Enabled: &falseVal}); err != nil {
+			close(releasePoll)
+			t.Fatalf("concurrent UpdateSource enabled=false: %v", err)
+		}
+		close(releasePoll)
+
+		if err := <-pollErrCh; err != nil {
+			t.Fatalf("RunPollTimeline 1: %v", err)
+		}
+
+		var artCount int
+		_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE canonical_url = 'https://story.example/after-reenable'`).Scan(&artCount)
+		if artCount != 0 {
+			t.Fatalf("disabled source ingested %d articles, want 0", artCount)
+		}
+
+		// Re-enable and poll: must NOT get 304-skipped by a premature ETag, so the un-ingested post arrives cleanly.
+		hookEnabled.Store(false)
+		trueVal := true
+		if _, err := svc.UpdateSource(ctx, src.ID, service.SocialSourcePatch{Enabled: &trueVal}); err != nil {
+			t.Fatalf("UpdateSource enabled=true: %v", err)
+		}
+		if err := svc.RunPollTimeline(ctx, src.ID); err != nil {
+			t.Fatalf("RunPollTimeline 2 after re-enable: %v", err)
+		}
+		if sawConditionalETag.Load() {
+			t.Error("saw If-None-Match from disabled poll that did not ingest")
+		}
+		_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE canonical_url = 'https://story.example/after-reenable'`).Scan(&artCount)
+		if artCount != 1 {
+			t.Errorf("article count after re-enable + poll = %d, want 1", artCount)
+		}
+	})
 }

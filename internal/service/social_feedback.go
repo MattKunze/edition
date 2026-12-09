@@ -411,6 +411,12 @@ func (s *SocialService) runFeedbackPollTimeline(ctx context.Context, conn social
 			}
 		}
 		latestCfg.DiscoveredSources = discovered
+		latestCfgRaw, _ := json.Marshal(latestCfg)
+		if !latestEnabled {
+			_, err = tx.Exec(ctx, `UPDATE social_sources SET config_json = ?, updated_at = ? WHERE id = ?`,
+				string(latestCfgRaw), db.FormatTime(s.now()), srcCfg.SourceID)
+			return err
+		}
 
 		newEnc := latestEnc
 		if len(updatedETags) > 0 && len(latestEnc) > 0 && len(credKey) > 0 {
@@ -444,13 +450,6 @@ func (s *SocialService) runFeedbackPollTimeline(ctx context.Context, conn social
 					newEnc = reEnc
 				}
 			}
-		}
-
-		latestCfgRaw, _ := json.Marshal(latestCfg)
-		if !latestEnabled {
-			_, err = tx.Exec(ctx, `UPDATE social_sources SET config_json = ?, credentials_enc = ?, updated_at = ? WHERE id = ?`,
-				string(latestCfgRaw), newEnc, db.FormatTime(s.now()), srcCfg.SourceID)
-			return err
 		}
 
 		// Lazily provision per-platform link feeds for active Feedback platforms.
