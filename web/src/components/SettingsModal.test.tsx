@@ -2263,4 +2263,45 @@ describe('SettingsModal unified 7-tab workspace', () => {
     fireEvent.drop(uncatRailButton, { dataTransfer })
     expect(feedProps.onUpdateFeed).toHaveBeenCalledWith(10, { clear_category: true })
   })
+
+  it('traps Tab and Shift+Tab on the Social tab when JSON Feed details is collapsed and Muted accounts is empty', async () => {
+    const user = userEvent.setup()
+    render(
+      <>
+        <button type="button">Outside before</button>
+        <SettingsModal
+          open
+          settings={{ ...DEFAULT_UX_SETTINGS }}
+          onChange={vi.fn()}
+          onReset={vi.fn()}
+          onClose={vi.fn()}
+          initialTab="social"
+          {...socialCallbacks()}
+          onLoadSocialSources={vi.fn(async () => ({
+            sources: [],
+            muted_accounts: [],
+          }))}
+        />
+        <button type="button">Outside after</button>
+      </>,
+    )
+
+    const dialog = screen.getByRole('dialog', { name: 'Settings' })
+    const closeButton = within(dialog).getByRole('button', { name: 'Close settings' })
+    const summaryText = await within(dialog).findByText('Connect another JSON Feed 1.1 URL')
+    const summary = summaryText.closest('summary')
+    expect(summary).not.toBeNull()
+    expect(summary!.closest('details')).not.toHaveAttribute('open')
+
+    // Shift+Tab from the first focusable control wraps to the visible <summary>, not hidden inputs inside closed <details>.
+    closeButton.focus()
+    expect(closeButton).toHaveFocus()
+    await user.tab({ shift: true })
+    expect(summary).toHaveFocus()
+
+    // Tab from the collapsed <summary> wraps back to the first focusable control without escaping the dialog.
+    await user.tab()
+    expect(closeButton).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Outside after' })).not.toHaveFocus()
+  })
 })

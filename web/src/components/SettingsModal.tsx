@@ -210,7 +210,24 @@ function resolveInitialTab(
 }
 
 const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary:not([tabindex="-1"]), [tabindex]:not([tabindex="-1"])'
+
+function isHiddenInClosedDetails(el: HTMLElement): boolean {
+  let current: HTMLElement | null = el
+  while (current) {
+    const closedDetails: HTMLDetailsElement | null = current.closest('details:not([open])')
+    if (!closedDetails) return false
+    if (
+      current.tagName === 'SUMMARY' &&
+      current.parentElement === closedDetails
+    ) {
+      current = closedDetails.parentElement
+      continue
+    }
+    return true
+  }
+  return false
+}
 
 function SwitchRow({
   id,
@@ -497,7 +514,7 @@ export function SettingsModal({
       if (!dialog) return
       const focusable = Array.from(
         dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
-      )
+      ).filter((el) => !isHiddenInClosedDetails(el))
       if (focusable.length === 0) {
         event.preventDefault()
         dialog.focus()
