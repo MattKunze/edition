@@ -404,6 +404,7 @@ func (s *StreamService) loadFullSyncArticleIDs(ctx context.Context, limit int, c
 }
 
 func (s *StreamService) loadDeltaSyncArticleIDs(ctx context.Context, since time.Time, limit int, changedClusterMemberIDs []int64) ([]int64, error) {
+	sinceText := db.FormatTime(since)
 	rows, err := s.db.Query(ctx, `
 		WITH changed_ids AS (
 			SELECT a.id
@@ -418,6 +419,16 @@ func (s *StreamService) loadDeltaSyncArticleIDs(ctx context.Context, since time.
 					SELECT 1 FROM article_topics at
 					WHERE at.article_id = a.id AND at.assigned_at >= ?
 			   )
+			   OR EXISTS (
+					SELECT 1
+					FROM social_post_attachments spa
+					JOIN social_posts sp ON sp.id = spa.social_post_id
+					JOIN social_accounts sa ON sa.id = sp.author_id
+					WHERE spa.article_id = a.id
+					  AND spa.match_kind IN ('link', 'quote_link')
+					  AND sp.ingest_origin != 'backlink'
+					  AND (spa.created_at >= ? OR sa.updated_at >= ?)
+			   )
 			ORDER BY a.published_at DESC, a.id DESC
 			LIMIT ?
 		)
@@ -426,8 +437,8 @@ func (s *StreamService) loadDeltaSyncArticleIDs(ctx context.Context, since time.
 			UNION ALL
 			SELECT value AS id FROM json_each(?)
 		) combined`,
-		db.FormatTime(since), db.FormatTime(since), db.FormatTime(since), db.FormatTime(since),
-		db.FormatTime(since), limit, db.JSONInt64s(changedClusterMemberIDs))
+		sinceText, sinceText, sinceText, sinceText, sinceText, sinceText, sinceText,
+		limit, db.JSONInt64s(changedClusterMemberIDs))
 	if err != nil {
 		return nil, fmt.Errorf("sync delta article ids: %w", err)
 	}
@@ -477,8 +488,15 @@ func (s *StreamService) loadFullArticlesByIDs(ctx context.Context, ids []int64) 
 	if err != nil {
 		return nil, err
 	}
+	platformsByArticle, err := s.loadArticleSocialLinkPlatforms(ctx, loadedIDs)
+	if err != nil {
+		return nil, err
+	}
 	for i := range articles {
 		articles[i].Topics = topicsByArticle[articles[i].ID]
+		if articles[i].FeedKind != "manual" {
+			articles[i].SocialLinkPlatforms = platformsByArticle[articles[i].ID]
+		}
 	}
 
 	sort.Slice(articles, func(i, j int) bool {
@@ -488,6 +506,42 @@ func (s *StreamService) loadFullArticlesByIDs(ctx context.Context, ids []int64) 
 		return articles[i].ID > articles[j].ID
 	})
 	return articles, nil
+}
+
+func (s *StreamService) loadArticleSocialLinkPlatforms(ctx context.Context, articleIDs []int64) (map[int64][]string, error) {
+	platforms := make(map[int64][]string, len(articleIDs))
+	if len(articleIDs) == 0 {
+		return platforms, nil
+	}
+
+	rows, err := s.db.Query(ctx, `
+		SELECT DISTINCT spa.article_id, lower(trim(sp.platform)) AS plat
+		FROM social_post_attachments spa
+		JOIN social_posts sp ON sp.id = spa.social_post_id
+		JOIN social_accounts sa ON sa.id = sp.author_id
+		WHERE spa.article_id IN (SELECT value FROM json_each(?))
+		  AND spa.match_kind IN ('link', 'quote_link')
+		  AND sp.ingest_origin != 'backlink'
+		  AND sa.muted = 0
+		  AND trim(sp.platform) != ''
+		ORDER BY spa.article_id, plat ASC`, db.JSONInt64s(articleIDs))
+	if err != nil {
+		return nil, fmt.Errorf("query article social link platforms: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var articleID int64
+		var plat string
+		if err := rows.Scan(&articleID, &plat); err != nil {
+			return nil, fmt.Errorf("scan article social link platform: %w", err)
+		}
+		platforms[articleID] = append(platforms[articleID], plat)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate article social link platforms: %w", err)
+	}
+	return platforms, nil
 }
 
 // populateSyncArticleDisplay mirrors streamArticleColumns so local offline

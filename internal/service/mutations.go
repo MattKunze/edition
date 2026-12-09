@@ -176,8 +176,17 @@ func (s *MutationService) markStreamRead(ctx context.Context, scope string, scop
 		if scopeID <= 0 {
 			return nil, ErrInvalidInput
 		}
-		predicate = "articles.feed_id = ?"
-		args = append(args, scopeID)
+		var kind, feedURL string
+		if err := s.db.QueryRow(ctx, `SELECT kind, url FROM feeds WHERE id = ?`, scopeID).Scan(&kind, &feedURL); err != nil && !errors.Is(err, db.ErrNoRows) {
+			return nil, fmt.Errorf("load feed %d: %w", scopeID, err)
+		}
+		if plat, ok := SocialLinkPlatform(feedURL); ok && kind == "social" {
+			predicate = platformLinkFeedPredicateSQL("articles")
+			args = append(args, scopeID, plat)
+		} else {
+			predicate = "articles.feed_id = ?"
+			args = append(args, scopeID)
+		}
 	default:
 		return nil, ErrInvalidInput
 	}

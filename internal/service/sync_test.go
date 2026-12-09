@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -365,5 +366,177 @@ func TestStreamServiceSyncSocialFeedAndSidebarCounts(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("full sync missing edition://social-links article %d", socialArt)
+	}
+}
+
+func TestSyncSnapshotPerPlatformSocialLinkFeeds(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	socialSvc := service.NewSocialService(d, nil, nil, false)
+	streamSvc := service.NewStreamService(d).WithSocial(socialSvc)
+
+	var legacyFeedID, manualFeedID, xFeedID, threadsFeedID, linkedinFeedID int64
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE url = 'edition://social-links'`).Scan(&legacyFeedID); err != nil {
+		t.Fatalf("load legacy social feed: %v", err)
+	}
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'manual'`).Scan(&manualFeedID); err != nil {
+		t.Fatalf("load manual feed: %v", err)
+	}
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	if xFeedID, err = socialSvc.EnsurePlatformLinkFeedTx(ctx, tx, "x"); err != nil {
+		t.Fatalf("ensure x feed: %v", err)
+	}
+	if threadsFeedID, err = socialSvc.EnsurePlatformLinkFeedTx(ctx, tx, "threads"); err != nil {
+		t.Fatalf("ensure threads feed: %v", err)
+	}
+	if linkedinFeedID, err = socialSvc.EnsurePlatformLinkFeedTx(ctx, tx, "linkedin"); err != nil {
+		t.Fatalf("ensure linkedin feed: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit tx: %v", err)
+	}
+
+	if _, err := d.Exec(ctx, `INSERT INTO social_sources (platform, account_id, handle, config_json, enabled) VALUES
+		('feedback', 'https://fb.example', 'Feedback', '{"disabled_sources":["linkedin/comments"],"discovered_sources":[{"platform":"x","kind":"following","title":"X Following","slug":"following"},{"platform":"threads","kind":"bookmarks","title":"Threads Bookmarks","slug":"bookmarks"},{"platform":"linkedin","kind":"mentions","title":"LinkedIn Comments","slug":"comments"}]}', 1)`); err != nil {
+		t.Fatalf("seed feedback source: %v", err)
+	}
+
+	rssFeed := queryID(t, ctx, d, `INSERT INTO feeds (url, title) VALUES ('https://techmeme.example/rss', 'Techmeme') RETURNING id`)
+	now := time.Now().UTC()
+	oldTime := now.Add(-24 * time.Hour)
+
+	xPromoted := queryID(t, ctx, d, `
+		INSERT INTO articles (feed_id, guid, url, canonical_url, title, content_text, source_meta, published_at, fetched_at, state_updated_at)
+		VALUES (?, 'xp', 'https://story.example/xp', 'https://story.example/xp', 'X Promoted', 'Body', '{"site_name":"Ars"}', ?, ?, ?) RETURNING id`,
+		xFeedID, db.FormatTime(now.Add(-time.Hour)), db.FormatTime(now.Add(-time.Hour)), db.FormatTime(now.Add(-time.Hour)))
+	rssShared := queryID(t, ctx, d, `
+		INSERT INTO articles (feed_id, guid, url, canonical_url, title, content_text, published_at, fetched_at, state_updated_at)
+		VALUES (?, 'rss-shared', 'https://story.example/shared', 'https://story.example/shared', 'Shared RSS', 'Body', ?, ?, ?) RETURNING id`,
+		rssFeed, db.FormatTime(now.Add(-2*time.Hour)), db.FormatTime(now.Add(-2*time.Hour)), db.FormatTime(now.Add(-2*time.Hour)))
+	rssBacklink := queryID(t, ctx, d, `
+		INSERT INTO articles (feed_id, guid, url, canonical_url, title, content_text, published_at, fetched_at, state_updated_at)
+		VALUES (?, 'rss-backlink', 'https://story.example/backlink', 'https://story.example/backlink', 'Backlink RSS', 'Body', ?, ?, ?) RETURNING id`,
+		rssFeed, db.FormatTime(now.Add(-3*time.Hour)), db.FormatTime(now.Add(-3*time.Hour)), db.FormatTime(now.Add(-3*time.Hour)))
+	rssOlder := queryID(t, ctx, d, `
+		INSERT INTO articles (feed_id, guid, url, canonical_url, title, content_text, published_at, fetched_at, state_updated_at)
+		VALUES (?, 'rss-older', 'https://story.example/older', 'https://story.example/older', 'Older RSS', 'Body', ?, ?, ?) RETURNING id`,
+		rssFeed, db.FormatTime(oldTime), db.FormatTime(oldTime), db.FormatTime(oldTime))
+	manualSaved := queryID(t, ctx, d, `
+		INSERT INTO articles (feed_id, guid, url, canonical_url, title, is_saved, saved_at, published_at, fetched_at, state_updated_at)
+		VALUES (?, 'manual-1', 'https://story.example/manual', 'https://story.example/manual', 'Manual Saved', 1, ?, ?, ?, ?) RETURNING id`,
+		manualFeedID, db.FormatTime(now), db.FormatTime(now), db.FormatTime(now), db.FormatTime(now))
+
+	acctX := queryID(t, ctx, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('x', 'x1', 'xuser', 1, 0) RETURNING id`)
+	acctThreads := queryID(t, ctx, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('threads', 't1', 'tuser', 0, 0) RETURNING id`)
+	acctLinkedIn := queryID(t, ctx, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('linkedin', 'li1', 'liuser', 0, 0) RETURNING id`)
+	acctMuted := queryID(t, ctx, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('linkedin', 'l1', 'lmuted', 0, 1) RETURNING id`)
+	acctBsky := queryID(t, ctx, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('bluesky', 'b1', 'buser', 0, 0) RETURNING id`)
+
+	pX1 := queryID(t, ctx, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, ingest_origin, posted_at) VALUES ('x', 'px1', ?, 'https://x.com/xuser/status/1', 'timeline', ?) RETURNING id`, acctX, db.FormatTime(now))
+	pX2 := queryID(t, ctx, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, ingest_origin, posted_at) VALUES ('x', 'px2', ?, 'https://x.com/xuser/status/2', 'timeline', ?) RETURNING id`, acctX, db.FormatTime(now))
+	pThreads := queryID(t, ctx, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, ingest_origin, posted_at) VALUES ('threads', 'pt1', ?, 'https://threads.net/@tuser/post/1', 'timeline', ?) RETURNING id`, acctThreads, db.FormatTime(now))
+	pLinkedInSem := queryID(t, ctx, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, ingest_origin, posted_at) VALUES ('linkedin', 'pl1', ?, 'https://linkedin.com/feed/sem', 'timeline', ?) RETURNING id`, acctLinkedIn, db.FormatTime(now))
+	pMuted := queryID(t, ctx, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, ingest_origin, posted_at) VALUES ('linkedin', 'plm', ?, 'https://linkedin.com/feed/1', 'timeline', ?) RETURNING id`, acctMuted, db.FormatTime(now))
+	pBsky := queryID(t, ctx, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, ingest_origin, posted_at) VALUES ('bluesky', 'pb1', ?, 'https://bsky.app/profile/buser/post/1', 'backlink', ?) RETURNING id`, acctBsky, db.FormatTime(now))
+
+	if _, err := d.Exec(ctx, `INSERT INTO social_post_attachments (social_post_id, article_id, canonical_url, match_kind) VALUES
+		(?, ?, 'https://story.example/xp', 'link'),
+		(?, ?, 'https://story.example/shared', 'link'),
+		(?, ?, 'https://story.example/shared', 'quote_link'),
+		(?, ?, 'https://story.example/shared', 'quote_link'),
+		(?, ?, 'https://story.example/shared', 'semantic'),
+		(?, ?, 'https://story.example/shared', 'link'),
+		(?, ?, 'https://story.example/shared', 'link'),
+		(?, ?, 'https://story.example/backlink', 'link'),
+		(?, ?, 'https://story.example/manual', 'link')`,
+		pX1, xPromoted,
+		pX1, rssShared, pX2, rssShared, pThreads, rssShared, pLinkedInSem, rssShared, pMuted, rssShared, pBsky, rssShared,
+		pBsky, rssBacklink,
+		pX1, manualSaved); err != nil {
+		t.Fatalf("seed social attachments: %v", err)
+	}
+
+	full, err := streamSvc.GetSync(ctx, nil, 100)
+	if err != nil {
+		t.Fatalf("GetSync full: %v", err)
+	}
+	feedUnreads := make(map[int64]int)
+	for _, f := range full.Sidebar.Feeds {
+		if f.ID == legacyFeedID || f.URL == "edition://social-links" {
+			t.Errorf("Sync Sidebar.Feeds leaked legacy social feed: %+v", f)
+		}
+		if f.ID == linkedinFeedID {
+			t.Errorf("Sync Sidebar.Feeds included disabled empty linkedin feed: %+v", f)
+		}
+		feedUnreads[f.ID] = f.UnreadCount
+	}
+	if got, ok := feedUnreads[xFeedID]; !ok || got != 2 {
+		t.Errorf("Sync X Links = (%d, %v), want (2, true)", got, ok)
+	}
+	if got, ok := feedUnreads[threadsFeedID]; !ok || got != 1 {
+		t.Errorf("Sync Threads Links = (%d, %v), want (1, true)", got, ok)
+	}
+
+	byID := make(map[int64][]string, len(full.Articles))
+	for _, a := range full.Articles {
+		byID[a.ID] = a.SocialLinkPlatforms
+	}
+	if got := byID[rssShared]; !slices.Equal(got, []string{"threads", "x"}) {
+		t.Errorf("rssShared SocialLinkPlatforms = %v, want [threads x]", got)
+	}
+	if got := byID[rssBacklink]; len(got) != 0 {
+		t.Errorf("rssBacklink SocialLinkPlatforms = %v, want empty", got)
+	}
+	if got := byID[manualSaved]; len(got) != 0 {
+		t.Errorf("manualSaved SocialLinkPlatforms = %v, want empty", got)
+	}
+
+	// Attaching a Threads link post after full.ServerTime surfaces rssOlder in delta sync with SocialLinkPlatforms=["threads"].
+	afterSync := full.ServerTime.Add(time.Second)
+	if _, err := d.Exec(ctx, `INSERT INTO social_post_attachments (social_post_id, article_id, canonical_url, match_kind, created_at) VALUES (?, ?, 'https://story.example/older', 'link', ?)`,
+		pThreads, rssOlder, db.FormatTime(afterSync)); err != nil {
+		t.Fatalf("seed delta attachment: %v", err)
+	}
+	delta, err := streamSvc.GetSync(ctx, &full.ServerTime, 100)
+	if err != nil {
+		t.Fatalf("GetSync delta: %v", err)
+	}
+	var foundOlder bool
+	for _, a := range delta.Articles {
+		if a.ID == rssOlder {
+			foundOlder = true
+			if !slices.Equal(a.SocialLinkPlatforms, []string{"threads"}) {
+				t.Errorf("delta rssOlder SocialLinkPlatforms = %v, want [threads]", a.SocialLinkPlatforms)
+			}
+		}
+	}
+	if !foundOlder {
+		t.Fatalf("delta sync missed rssOlder (%d) after new social attachment", rssOlder)
+	}
+
+	// Muting acctThreads surfaces rssOlder in the next delta sync with SocialLinkPlatforms cleared.
+	if _, err := socialSvc.SetAccountMuted(ctx, acctThreads, true); err != nil {
+		t.Fatalf("SetAccountMuted(threads): %v", err)
+	}
+	deltaMute, err := streamSvc.GetSync(ctx, &delta.ServerTime, 100)
+	if err != nil {
+		t.Fatalf("GetSync delta after mute: %v", err)
+	}
+	var foundMutedOlder bool
+	for _, a := range deltaMute.Articles {
+		if a.ID == rssOlder {
+			foundMutedOlder = true
+			if len(a.SocialLinkPlatforms) != 0 {
+				t.Errorf("delta after mute rssOlder SocialLinkPlatforms = %v, want empty", a.SocialLinkPlatforms)
+			}
+		}
+	}
+	if !foundMutedOlder {
+		t.Fatalf("delta sync after mute missed rssOlder (%d)", rssOlder)
 	}
 }

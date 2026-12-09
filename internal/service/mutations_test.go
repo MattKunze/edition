@@ -1043,3 +1043,96 @@ func TestSetArticleSavedDeletesManualRows(t *testing.T) {
 		t.Errorf("SetArticleSaved(missing) error = %v, want ErrNotFound", err)
 	}
 }
+
+func TestMarkStreamReadPerPlatformSocialLinkFeed(t *testing.T) {
+	ctx, cancel := testContext(t)
+	defer cancel()
+	d := db.NewTestDB(t)
+	socialSvc := service.NewSocialService(d, nil, nil, false)
+	mutSvc := service.NewMutationService(d, nil)
+
+	var xFeedID, manualFeedID int64
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	if xFeedID, err = socialSvc.EnsurePlatformLinkFeedTx(ctx, tx, "x"); err != nil {
+		t.Fatalf("ensure x feed: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit tx: %v", err)
+	}
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'manual'`).Scan(&manualFeedID); err != nil {
+		t.Fatalf("load manual feed: %v", err)
+	}
+	rssFeed := insertFeed(t, ctx, d, "https://techmeme.example/rss")
+
+	before := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	past := before.Add(-time.Hour)
+	future := before.Add(time.Hour)
+
+	xPromoted := insertArticle(t, ctx, d, xFeedID, articleSeed{guid: "x-promoted", publishedAt: past, isRead: false})
+	xPromotedFuture := insertArticle(t, ctx, d, xFeedID, articleSeed{guid: "x-future", publishedAt: future, isRead: false})
+	xPromotedRead := insertArticle(t, ctx, d, xFeedID, articleSeed{guid: "x-read", publishedAt: past, isRead: true})
+	rssXLinked := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "rss-x-linked", publishedAt: past, isRead: false})
+	rssXQuoteLinked := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "rss-x-quote", publishedAt: past, isRead: false})
+	rssXMuted := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "rss-x-muted", publishedAt: past, isRead: false})
+	rssXBacklink := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "rss-x-backlink", publishedAt: past, isRead: false})
+	rssXSemantic := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "rss-x-semantic", publishedAt: past, isRead: false})
+	rssPlain := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "rss-plain", publishedAt: past, isRead: false})
+	manualXLinked := insertArticle(t, ctx, d, manualFeedID, articleSeed{guid: "manual-x-linked", publishedAt: past, isRead: false})
+
+	var acctActive, acctMuted int64
+	_ = d.WriteQueryRow(ctx, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('x', 'x1', 'alice', 0, 0) RETURNING id`).Scan(&acctActive)
+	_ = d.WriteQueryRow(ctx, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('x', 'xm', 'mutedx', 1, 1) RETURNING id`).Scan(&acctMuted)
+
+	var pActive, pMuted, pBacklink int64
+	_ = d.WriteQueryRow(ctx, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, posted_at) VALUES ('x', 'p1', ?, 'https://x.com/alice/status/1', 'Check this out', 'timeline', ?) RETURNING id`, acctActive, db.FormatTime(past)).Scan(&pActive)
+	_ = d.WriteQueryRow(ctx, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, posted_at) VALUES ('x', 'pm', ?, 'https://x.com/mutedx/status/2', 'Muted share', 'timeline', ?) RETURNING id`, acctMuted, db.FormatTime(past)).Scan(&pMuted)
+	_ = d.WriteQueryRow(ctx, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, posted_at) VALUES ('x', 'pb', ?, 'https://x.com/alice/status/3', 'Backlink share', 'backlink', ?) RETURNING id`, acctActive, db.FormatTime(past)).Scan(&pBacklink)
+
+	if _, err := d.Exec(ctx, `INSERT INTO social_post_attachments (social_post_id, article_id, canonical_url, match_kind) VALUES
+		(?, ?, 'https://example.com/rss-x-linked', 'link'),
+		(?, ?, 'https://example.com/rss-x-quote', 'quote_link'),
+		(?, ?, 'https://example.com/manual-x-linked', 'link'),
+		(?, ?, 'https://example.com/rss-x-muted', 'link'),
+		(?, ?, 'https://example.com/rss-x-backlink', 'link'),
+		(?, ?, 'https://example.com/rss-x-semantic', 'semantic')`,
+		pActive, rssXLinked, pActive, rssXQuoteLinked, pActive, manualXLinked, pMuted, rssXMuted, pBacklink, rssXBacklink, pActive, rssXSemantic); err != nil {
+		t.Fatalf("seed social attachments: %v", err)
+	}
+
+	got, err := mutSvc.MarkStreamRead(ctx, "feed", xFeedID, before)
+	if err != nil {
+		t.Fatalf("MarkStreamRead(xFeedID): %v", err)
+	}
+	want := []int64{xPromoted, rssXLinked, rssXQuoteLinked}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("MarkStreamRead(xFeedID) ids = %v, want %v", got, want)
+	}
+	for _, id := range want {
+		if st := loadArticleState(t, ctx, d, id); !st.isRead || st.readAt == nil {
+			t.Errorf("article %d state = (is_read=%v, read_at=%v), want read globally", id, st.isRead, st.readAt)
+		}
+	}
+	for _, id := range []int64{xPromotedFuture, rssXMuted, rssXBacklink, rssXSemantic, rssPlain, manualXLinked} {
+		if st := loadArticleState(t, ctx, d, id); st.isRead {
+			t.Errorf("article %d was unexpectedly marked read", id)
+		}
+	}
+	if st := loadArticleState(t, ctx, d, xPromotedRead); !st.isRead {
+		t.Error("already-read promoted article became unread")
+	}
+
+	allGot, err := mutSvc.MarkStreamReadAll(ctx, "feed", xFeedID)
+	if err != nil {
+		t.Fatalf("MarkStreamReadAll(xFeedID): %v", err)
+	}
+	if !slices.Equal(allGot, []int64{xPromotedFuture}) {
+		t.Fatalf("MarkStreamReadAll(xFeedID) ids = %v, want [%d]", allGot, xPromotedFuture)
+	}
+	if st := loadArticleState(t, ctx, d, xPromotedFuture); !st.isRead {
+		t.Error("future promoted article still unread after MarkStreamReadAll")
+	}
+}

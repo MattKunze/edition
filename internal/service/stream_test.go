@@ -1630,7 +1630,7 @@ func TestStreamSocialScopeSidebarCountsRankBoostAndVoices(t *testing.T) {
 	p1 := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, posted_at) VALUES ('bluesky', 'sp1', ?, 'https://bsky.app/profile/f1/post/1', 'Great engineering deep dive worth reading today.', ?) RETURNING id`, f1, db.FormatTime(now))
 	p2 := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, posted_at) VALUES ('bluesky', 'sp2', ?, 'https://bsky.app/profile/f2/post/2', 'Second followed commentary with lots of context.', ?) RETURNING id`, f2, db.FormatTime(now))
 	pm := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, posted_at) VALUES ('bluesky', 'spm', ?, 'https://bsky.app/profile/fm/post/m', 'Muted author commentary.', ?) RETURNING id`, fm, db.FormatTime(now))
-	pn := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, like_count, posted_at) VALUES ('bluesky', 'spn', ?, 'https://bsky.app/profile/net/post/n', 'Network commentary.', 10, ?) RETURNING id`, net, db.FormatTime(now))
+	pn := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, like_count, ingest_origin, posted_at) VALUES ('bluesky', 'spn', ?, 'https://bsky.app/profile/net/post/n', 'Network commentary.', 10, 'backlink', ?) RETURNING id`, net, db.FormatTime(now))
 	execSeed(t, d, `INSERT INTO social_post_attachments (social_post_id, article_id, canonical_url, match_kind, is_substantive) VALUES
 		(?, ?, 'https://ex/rss', 'link', 1),
 		(?, ?, 'https://ex/rss', 'link', 1),
@@ -1695,4 +1695,214 @@ func TestStreamSocialScopeSidebarCountsRankBoostAndVoices(t *testing.T) {
 	if chronoItem.Voices == nil || len(chronoItem.Voices.InlineVoices) != 2 {
 		t.Errorf("chrono feed Voices = %+v, want 2 inline voices", chronoItem.Voices)
 	}
+}
+
+func TestStreamPerPlatformSocialLinkFeeds(t *testing.T) {
+	for _, tc := range []struct {
+		url      string
+		wantPlat string
+		wantOK   bool
+	}{
+		{url: "edition://social-links/x", wantPlat: "x", wantOK: true},
+		{url: "edition://social-links/threads", wantPlat: "threads", wantOK: true},
+		{url: "edition://social-links/X", wantPlat: "x", wantOK: true},
+		{url: "edition://social-links", wantPlat: "", wantOK: false},
+		{url: "edition://social-links/", wantPlat: "", wantOK: false},
+		{url: "https://techmeme.com/feed.xml", wantPlat: "", wantOK: false},
+	} {
+		gotPlat, gotOK := service.SocialLinkPlatform(tc.url)
+		if gotPlat != tc.wantPlat || gotOK != tc.wantOK {
+			t.Errorf("SocialLinkPlatform(%q) = (%q, %v), want (%q, %v)", tc.url, gotPlat, gotOK, tc.wantPlat, tc.wantOK)
+		}
+	}
+
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	socialSvc := service.NewSocialService(d, nil, nil, false)
+	svc := service.NewStreamService(d).WithSocial(socialSvc)
+	now := time.Now().UTC()
+
+	var legacySocialFeedID, manualFeedID int64
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE url = 'edition://social-links' AND kind = 'social'`).Scan(&legacySocialFeedID); err != nil {
+		t.Fatalf("load legacy social feed: %v", err)
+	}
+	manualFeedID = loadManualFeedID(t, d)
+	rssFeed := seedFeed(t, d, "Techmeme")
+
+	var xFeedID, linkedinFeedID, blueskyFeedID int64
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	if xFeedID, err = socialSvc.EnsurePlatformLinkFeedTx(ctx, tx, "x"); err != nil {
+		t.Fatalf("ensure x feed: %v", err)
+	}
+	if linkedinFeedID, err = socialSvc.EnsurePlatformLinkFeedTx(ctx, tx, "linkedin"); err != nil {
+		t.Fatalf("ensure linkedin feed: %v", err)
+	}
+	if blueskyFeedID, err = socialSvc.EnsurePlatformLinkFeedTx(ctx, tx, "bluesky"); err != nil {
+		t.Fatalf("ensure bluesky feed: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit tx: %v", err)
+	}
+
+	// Enabled Feedback source has X (bookmarks + search) enabled and LinkedIn disabled; Bluesky source is enabled.
+	execSeed(t, d, `INSERT INTO social_sources (platform, account_id, handle, config_json, enabled) VALUES
+		('feedback', 'https://fb.example', 'Feedback', '{"disabled_sources":["linkedin/comments"],"discovered_sources":[{"platform":"x","kind":"bookmarks","title":"X Bookmarks","slug":"bookmarks"},{"platform":"x","kind":"search","title":"X Search","slug":"search"},{"platform":"linkedin","kind":"mentions","title":"LinkedIn Comments","slug":"comments"}]}', 1),
+		('bluesky', 'did:me', 'me.bsky.social', '{}', 1)`)
+
+	// Seed authors: unfollowed X bookmark/search authors, muted X author, unfollowed Bluesky backlink author.
+	xBookmarker := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('x', 'x-bm', 'bookmarker', 0, 0) RETURNING id`)
+	xSearcher := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('x', 'x-srch', 'searcher', 0, 0) RETURNING id`)
+	xMuted := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('x', 'x-muted', 'mutedx', 1, 1) RETURNING id`)
+	bskyBacklink := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('bluesky', 'did:backlink', 'stranger.bsky.social', 0, 0) RETURNING id`)
+
+	// Articles across RSS, X Links, and Manual.
+	rssLinkedByX := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "Techmeme X Link", ContentText: "RSS story linked on X bookmarks.", PublishedAt: now.Add(-1 * time.Hour),
+	})
+	xPromotedUnread := seedSavedArticle(t, d, xFeedID, "Promoted X Story", now.Add(-2*time.Hour),
+		false, false, nil, `{"site_name":"Ars Technica","domain":"arstechnica.com"}`, "ok", "<p>promoted</p>")
+	xPromotedRead := seedSavedArticle(t, d, xFeedID, "Read X Story", now.Add(-3*time.Hour),
+		true, false, nil, `{"site_name":"Techdirt","domain":"techdirt.com"}`, "ok", "<p>read</p>")
+	rssBacklink := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "Bluesky Backlink Story", ContentText: "Matched only via backlink.", PublishedAt: now.Add(-4 * time.Hour),
+	})
+	rssMuted := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "Muted X Story", ContentText: "Linked only by muted X author.", PublishedAt: now.Add(-5 * time.Hour),
+	})
+	rssSemanticOnly := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "Semantic X Story", ContentText: "Matched semantically by unfollowed X post.", PublishedAt: now.Add(-6 * time.Hour),
+	})
+	rssClusteredByX := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "Clustered X Link", ContentText: "Cluster member linked on X bookmarks.", PublishedAt: now.Add(-45 * time.Minute),
+	})
+	xClusterID := seedCluster(t, d, "X Feedback Cluster", now.Add(-45*time.Minute), rssClusteredByX)
+	rssBacklinkClusterMember := seedArticle(t, d, rssFeed, articleSpec{
+		Title: "Clustered Backlink Story", ContentText: "Cluster member matched only by backlink.", PublishedAt: now.Add(-5 * time.Hour),
+	})
+	backlinkClusterID := seedCluster(t, d, "Backlink Cluster", now.Add(-5*time.Hour), rssBacklinkClusterMember)
+	manualLinkedByX := seedSavedArticle(t, d, manualFeedID, "Manual Linked Story", now.Add(-90*time.Minute),
+		false, true, &now, `{"site_name":"Manual Site"}`, "ok", "<p>manual</p>")
+
+	pXLink := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, source_kind, posted_at) VALUES ('x', 'xp1', ?, 'https://x.com/bookmarker/status/1', 'Great deep dive on this Techmeme piece.', 'timeline', 'bookmarks', ?) RETURNING id`, xBookmarker, db.FormatTime(now))
+	pXSearch := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, source_kind, posted_at) VALUES ('x', 'xp2', ?, 'https://x.com/searcher/status/2', 'Sharing the new Ars Technica piece.', 'timeline', 'search', ?) RETURNING id`, xSearcher, db.FormatTime(now))
+	pXMuted := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, source_kind, posted_at) VALUES ('x', 'xpm', ?, 'https://x.com/mutedx/status/3', 'Muted X link commentary.', 'timeline', 'following', ?) RETURNING id`, xMuted, db.FormatTime(now))
+	pXSem := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, source_kind, posted_at) VALUES ('x', 'xps', ?, 'https://x.com/bookmarker/status/4', 'Linkless bookmark note.', 'timeline', 'bookmarks', ?) RETURNING id`, xBookmarker, db.FormatTime(now))
+	pBacklink := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, posted_at) VALUES ('bluesky', 'bp1', ?, 'https://bsky.app/profile/stranger/post/1', 'Backlink hit on story.', 'backlink', ?) RETURNING id`, bskyBacklink, db.FormatTime(now))
+
+	execSeed(t, d, `INSERT INTO social_post_attachments (social_post_id, article_id, canonical_url, match_kind, is_substantive) VALUES
+		(?, ?, 'https://example.com/articles/techmeme-x-link', 'link', 1),
+		(?, ?, 'https://example.com/articles/techmeme-x-link', 'quote_link', 1),
+		(?, ?, 'https://example.com/saved/promoted-x-story', 'link', 1),
+		(?, ?, 'https://example.com/articles/manual-linked-story', 'link', 1),
+		(?, ?, 'https://example.com/articles/muted-x-story', 'link', 1),
+		(?, ?, 'https://example.com/articles/semantic-x-story', 'semantic', 1),
+		(?, ?, 'https://example.com/articles/bluesky-backlink-story', 'link', 1),
+		(?, ?, 'https://example.com/articles/clustered-x-link', 'link', 1),
+		(?, ?, 'https://example.com/articles/clustered-backlink-story', 'link', 1)`,
+		pXLink, rssLinkedByX,
+		pXSearch, rssLinkedByX,
+		pXSearch, xPromotedUnread,
+		pXLink, manualLinkedByX,
+		pXMuted, rssMuted,
+		pXSem, rssSemanticOnly,
+		pBacklink, rssBacklink,
+		pXLink, rssClusteredByX,
+		pBacklink, rssBacklinkClusterMember)
+
+	// 1. Sidebar visibility & unread counts.
+	sidebar, err := svc.GetSidebar(ctx)
+	if err != nil {
+		t.Fatalf("GetSidebar: %v", err)
+	}
+	var seenX, seenBluesky bool
+	for _, f := range sidebar.Feeds {
+		if f.URL == "edition://social-links" || f.ID == legacySocialFeedID {
+			t.Errorf("sidebar.Feeds leaked legacy edition://social-links: %+v", f)
+		}
+		if f.ID == linkedinFeedID {
+			t.Errorf("sidebar.Feeds showed empty disabled LinkedIn Links feed: %+v", f)
+		}
+		if f.ID == xFeedID {
+			seenX = true
+			if f.UnreadCount != 3 {
+				t.Errorf("X Links UnreadCount = %d, want 3 (rssLinkedByX + xPromotedUnread + rssClusteredByX)", f.UnreadCount)
+			}
+			if f.CategoryName != "Social Links" {
+				t.Errorf("X Links CategoryName = %q, want Social Links", f.CategoryName)
+			}
+		}
+		if f.ID == blueskyFeedID {
+			seenBluesky = true
+			if f.UnreadCount != 0 {
+				t.Errorf("Bluesky Links UnreadCount = %d, want 0 (backlink excluded)", f.UnreadCount)
+			}
+		}
+	}
+	if !seenX {
+		t.Fatalf("sidebar.Feeds missing X Links (%d): %+v", xFeedID, sidebar.Feeds)
+	}
+	if !seenBluesky {
+		t.Fatalf("sidebar.Feeds missing enabled Bluesky Links (%d): %+v", blueskyFeedID, sidebar.Feeds)
+	}
+	if sidebar.SocialUnread != 3 {
+		t.Errorf("sidebar.SocialUnread = %d, want 3 (xPromotedUnread + rssLinkedByX + xClusterID)", sidebar.SocialUnread)
+	}
+
+	// 2. GetStream(scope="feed", id=xFeedID) in both ranked and chrono returns promoted + RSS-deduped articles.
+	for _, sortMode := range []string{"ranked", "chrono"} {
+		page, err := svc.GetStream(ctx, model.StreamQuery{
+			Scope:   "feed",
+			ScopeID: xFeedID,
+			Sort:    sortMode,
+			Filter:  "unread",
+		})
+		if err != nil {
+			t.Fatalf("GetStream X Links (%s unread): %v", sortMode, err)
+		}
+		got := pageItemIDs(page)
+		slices.Sort(got)
+		want := []int64{rssLinkedByX, rssClusteredByX, xPromotedUnread}
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("X Links (%s unread) IDs = %v, want %v", sortMode, got, want)
+		}
+		for _, bad := range []int64{xPromotedRead, rssBacklink, rssBacklinkClusterMember, rssMuted, rssSemanticOnly, manualLinkedByX} {
+			if slices.Contains(got, bad) {
+				t.Errorf("X Links (%s unread) leaked article %d", sortMode, bad)
+			}
+		}
+	}
+
+	// 3. GetStream(scope="social") includes non-followed Feedback links while excluding backlink, muted, semantic, manual.
+	socialPage, err := svc.GetStream(ctx, model.StreamQuery{Scope: "social", Filter: "unread"})
+	if err != nil {
+		t.Fatalf("GetStream social: %v", err)
+	}
+	if len(socialPage.Items) != 3 {
+		t.Fatalf("scope=social items = %d, want 3: %+v", len(socialPage.Items), socialPage.Items)
+	}
+	streamItem(t, socialPage, "cluster", xClusterID)
+	streamItem(t, socialPage, "article", rssLinkedByX)
+	streamItem(t, socialPage, "article", xPromotedUnread)
+	for _, it := range socialPage.Items {
+		if it.Kind == "cluster" && it.ID == backlinkClusterID {
+			t.Errorf("scope=social leaked backlink cluster %d", backlinkClusterID)
+		}
+	}
+
+	// 4. Disconnected platform feed with unread > 0 becomes visible in sidebar.Feeds.
+	liUnread := seedSavedArticle(t, d, linkedinFeedID, "LinkedIn Leftover", now.Add(-30*time.Minute),
+		false, false, nil, `{"site_name":"Example Blog"}`, "ok", "<p>li</p>")
+	sidebarAfter, err := svc.GetSidebar(ctx)
+	if err != nil {
+		t.Fatalf("GetSidebar with unread linkedin: %v", err)
+	}
+	liFeed := sidebarFeed(t, sidebarAfter, linkedinFeedID)
+	if liFeed.UnreadCount != 1 {
+		t.Errorf("LinkedIn Links UnreadCount = %d, want 1", liFeed.UnreadCount)
+	}
+	_ = liUnread
 }

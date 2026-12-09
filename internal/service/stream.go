@@ -60,8 +60,41 @@ SELECT (
 )`
 
 const (
-	socialClusterMatchSQL  = `(EXISTS (SELECT 1 FROM story_cluster_articles m JOIN articles ma ON ma.id = m.article_id JOIN feeds mf ON mf.id = ma.feed_id WHERE m.cluster_id = sc.id AND mf.kind = 'social') OR EXISTS (SELECT 1 FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id LEFT JOIN story_cluster_articles m ON m.article_id = spa.article_id WHERE sa.is_followed = 1 AND sa.muted = 0 AND (spa.cluster_id = sc.id OR m.cluster_id = sc.id)))`
-	socialArticleMatchSQL  = `(f.kind = 'social' OR EXISTS (SELECT 1 FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id WHERE spa.article_id = a.id AND sa.is_followed = 1 AND sa.muted = 0))`
+	socialLinkFeedURLPrefix = "edition://social-links/"
+)
+
+// SocialLinkPlatform returns the normalized platform slug when feedURL names a
+// per-platform social link feed (edition://social-links/<platform>). Legacy
+// edition://social-links and ordinary feed URLs return "", false.
+func SocialLinkPlatform(feedURL string) (string, bool) {
+	trimmed := strings.TrimSpace(feedURL)
+	if !strings.HasPrefix(trimmed, socialLinkFeedURLPrefix) {
+		return "", false
+	}
+	plat := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trimmed, socialLinkFeedURLPrefix)))
+	if plat == "" || strings.Contains(plat, "/") {
+		return "", false
+	}
+	return plat, true
+}
+
+func platformLinkFeedPredicateSQL(articleAlias string) string {
+	return fmt.Sprintf(`(%[1]s.feed_id = ? OR EXISTS (
+		SELECT 1
+		FROM social_post_attachments spa
+		JOIN social_posts sp ON sp.id = spa.social_post_id
+		JOIN social_accounts sa ON sa.id = sp.author_id
+		WHERE spa.article_id = %[1]s.id
+		  AND lower(sp.platform) = ?
+		  AND spa.match_kind IN ('link', 'quote_link')
+		  AND sp.ingest_origin != 'backlink'
+		  AND sa.muted = 0
+	))`, articleAlias)
+}
+
+const (
+	socialClusterMatchSQL  = `(EXISTS (SELECT 1 FROM story_cluster_articles m JOIN articles ma ON ma.id = m.article_id JOIN feeds mf ON mf.id = ma.feed_id WHERE m.cluster_id = sc.id AND mf.kind = 'social') OR EXISTS (SELECT 1 FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id LEFT JOIN story_cluster_articles m ON m.article_id = spa.article_id WHERE sa.muted = 0 AND (sa.is_followed = 1 OR (spa.match_kind IN ('link', 'quote_link') AND sp.ingest_origin != 'backlink')) AND (spa.cluster_id = sc.id OR m.cluster_id = sc.id)))`
+	socialArticleMatchSQL  = `(f.kind = 'social' OR EXISTS (SELECT 1 FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id WHERE spa.article_id = a.id AND sa.muted = 0 AND (sa.is_followed = 1 OR (spa.match_kind IN ('link', 'quote_link') AND sp.ingest_origin != 'backlink'))))`
 	sidebarSocialUnreadSQL = `SELECT ((SELECT count(*) FROM story_clusters sc WHERE EXISTS (SELECT 1 FROM story_cluster_articles sca JOIN articles a ON a.id = sca.article_id WHERE sca.cluster_id = sc.id AND NOT a.is_read) AND ` + socialClusterMatchSQL + `) + (SELECT count(*) FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE NOT a.is_read AND f.kind != 'manual' AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id) AND ` + socialArticleMatchSQL + `))`
 )
 
@@ -97,11 +130,15 @@ WHERE t.status = 'active'`
 
 const sidebarFeedsSQL = `
 SELECT f.id, f.kind, f.title, f.url, f.category_id, COALESCE(c.name, ''),
-	(SELECT count(*) FROM articles a WHERE a.feed_id = f.id AND NOT a.is_read),
+	CASE WHEN f.kind = 'social' THEN 0 ELSE (SELECT count(*) FROM articles a WHERE a.feed_id = f.id AND NOT a.is_read) END,
 	COALESCE(f.last_error, ''), f.error_count, f.paused
 FROM feeds f
 LEFT JOIN categories c ON c.id = f.category_id
-WHERE f.kind NOT IN ('manual', 'social') AND f.unsubscribed_at IS NULL
+WHERE f.unsubscribed_at IS NULL
+  AND (
+    f.kind NOT IN ('manual', 'social')
+    OR (f.kind = 'social' AND f.url LIKE 'edition://social-links/%')
+  )
 ORDER BY lower(f.title), f.id`
 
 const sidebarCategoriesSQL = `
@@ -199,7 +236,8 @@ func (s *StreamService) loadSidebarFeeds(ctx context.Context) ([]model.SidebarFe
 	}
 	defer rows.Close()
 
-	feeds := make([]model.SidebarFeed, 0)
+	candidates := make([]model.SidebarFeed, 0)
+	hasSocialFeed := false
 	for rows.Next() {
 		var feed model.SidebarFeed
 		var categoryID *int64
@@ -210,12 +248,117 @@ func (s *StreamService) loadSidebarFeeds(ctx context.Context) ([]model.SidebarFe
 			return nil, fmt.Errorf("scan sidebar feed: %w", err)
 		}
 		feed.CategoryID = categoryID
-		feeds = append(feeds, feed)
+		if feed.Kind == "social" {
+			hasSocialFeed = true
+		}
+		candidates = append(candidates, feed)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate sidebar feeds: %w", err)
 	}
+	rows.Close()
+
+	if !hasSocialFeed {
+		return candidates, nil
+	}
+
+	activePlatforms, err := s.loadActiveSocialPlatforms(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	unreadSQL := `
+		SELECT count(*)
+		FROM articles a
+		JOIN feeds af ON af.id = a.feed_id
+		WHERE NOT a.is_read
+		  AND af.kind != 'manual'
+		  AND ` + platformLinkFeedPredicateSQL("a")
+
+	feeds := make([]model.SidebarFeed, 0, len(candidates))
+	for _, feed := range candidates {
+		if feed.Kind != "social" {
+			feeds = append(feeds, feed)
+			continue
+		}
+		plat, ok := SocialLinkPlatform(feed.URL)
+		if !ok {
+			continue
+		}
+		if err := s.db.QueryRow(ctx, unreadSQL, feed.ID, plat).Scan(&feed.UnreadCount); err != nil {
+			return nil, fmt.Errorf("count unread for social link feed %d (%s): %w", feed.ID, plat, err)
+		}
+		if activePlatforms[plat] || feed.UnreadCount > 0 {
+			feeds = append(feeds, feed)
+		}
+	}
 	return feeds, nil
+}
+
+func (s *StreamService) loadActiveSocialPlatforms(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.Query(ctx, `SELECT platform, config_json FROM social_sources WHERE enabled = 1`)
+	if err != nil {
+		return nil, fmt.Errorf("query active social platforms: %w", err)
+	}
+	defer rows.Close()
+
+	active := make(map[string]bool)
+	for rows.Next() {
+		var rawPlat, cfgJSON string
+		if err := rows.Scan(&rawPlat, &cfgJSON); err != nil {
+			return nil, fmt.Errorf("scan active social platform: %w", err)
+		}
+		plat := strings.ToLower(strings.TrimSpace(rawPlat))
+		if plat == "" {
+			continue
+		}
+		if plat != "feedback" {
+			active[plat] = true
+			continue
+		}
+		cfg, err := mergeSocialConfig(cfgJSON, nil, nil, nil, nil)
+		if err != nil {
+			continue
+		}
+		disabledSet := make(map[string]bool, len(cfg.DisabledSources))
+		for _, k := range cfg.DisabledSources {
+			disabledSet[k] = true
+		}
+		for _, ds := range cfg.DiscoveredSources {
+			dsPlat := strings.ToLower(strings.TrimSpace(ds.Platform))
+			dsSlug := strings.ToLower(strings.TrimSpace(ds.Slug))
+			if dsPlat == "" {
+				continue
+			}
+			if dsSlug != "" && disabledSet[dsPlat+"/"+dsSlug] {
+				continue
+			}
+			active[dsPlat] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate active social platforms: %w", err)
+	}
+	return active, nil
+}
+
+func (s *StreamService) feedSocialLinkPlatform(ctx context.Context, feedID int64) (string, error) {
+	var kind, feedURL string
+	err := s.db.QueryRow(ctx, `SELECT kind, url FROM feeds WHERE id = ?`, feedID).Scan(&kind, &feedURL)
+	if errors.Is(err, db.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load feed %d: %w", feedID, err)
+	}
+	if kind != "social" {
+		return "", nil
+	}
+	plat, ok := SocialLinkPlatform(feedURL)
+	if !ok {
+		return "", nil
+	}
+	return plat, nil
 }
 
 func (s *StreamService) loadSidebarCategories(ctx context.Context) ([]model.Category, error) {
@@ -291,10 +434,18 @@ func (s *StreamService) GetStream(ctx context.Context, q model.StreamQuery) (*mo
 	if err != nil {
 		return nil, err
 	}
+
+	var socialLinkPlat string
+	if q.Scope == "feed" {
+		socialLinkPlat, err = s.feedSocialLinkPlatform(ctx, q.ScopeID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	// Feed and saved chrono streams are one flat ordered list, so SQL applies
 	// the cursor offset and limit instead of loading every match.
 	if q.Sort == "chrono" && (q.Scope == "feed" || q.Scope == "saved") {
-		return s.getChronoArticlePage(ctx, q, limit, offset)
+		return s.getChronoArticlePage(ctx, q, limit, offset, socialLinkPlat)
 	}
 
 	entries := make([]streamEntry, 0)
@@ -304,14 +455,14 @@ func (s *StreamService) GetStream(ctx context.Context, q model.StreamQuery) (*mo
 		if err != nil {
 			return nil, err
 		}
-		articleEntries, err := s.loadArticleEntries(ctx, q, limit, offset)
+		articleEntries, err := s.loadArticleEntries(ctx, q, limit, offset, "")
 		if err != nil {
 			return nil, err
 		}
 		entries = append(entries, clusterEntries...)
 		entries = append(entries, articleEntries...)
 	case "feed", "saved":
-		articleEntries, err := s.loadArticleEntries(ctx, q, limit, offset)
+		articleEntries, err := s.loadArticleEntries(ctx, q, limit, offset, socialLinkPlat)
 		if err != nil {
 			return nil, err
 		}
@@ -671,7 +822,7 @@ func (a *streamArticleScan) articleValue() model.Article {
 
 // articleConditions builds the WHERE conditions and arguments shared by the
 // flat-article stream queries.
-func articleConditions(builder *statementBuilder, q model.StreamQuery) []string {
+func articleConditions(builder *statementBuilder, q model.StreamQuery, socialLinkPlat string) []string {
 	conditions := make([]string, 0, 5)
 	switch q.Scope {
 	case "all", "topic":
@@ -683,7 +834,13 @@ func articleConditions(builder *statementBuilder, q model.StreamQuery) []string 
 			"f.kind != 'manual'",
 			`NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id)`, socialArticleMatchSQL)
 	case "feed":
-		conditions = append(conditions, "f.kind != 'manual'", "a.feed_id = "+builder.arg(q.ScopeID))
+		if socialLinkPlat != "" {
+			conditions = append(conditions, "f.kind != 'manual'", platformLinkFeedPredicateSQL("a"))
+			builder.arg(q.ScopeID)
+			builder.arg(socialLinkPlat)
+		} else {
+			conditions = append(conditions, "f.kind != 'manual'", "a.feed_id = "+builder.arg(q.ScopeID))
+		}
 	case "saved":
 		conditions = append(conditions, "a.is_saved = true")
 	}
@@ -709,9 +866,9 @@ func articleConditions(builder *statementBuilder, q model.StreamQuery) []string 
 // articles in the all/topic scopes, and every article in the feed/saved
 // scopes. The scan is bounded by streamCandidateLimit so a large archive never
 // streams whole tables into memory.
-func (s *StreamService) loadArticleEntries(ctx context.Context, q model.StreamQuery, limit, offset int) ([]streamEntry, error) {
+func (s *StreamService) loadArticleEntries(ctx context.Context, q model.StreamQuery, limit, offset int, socialLinkPlat string) ([]streamEntry, error) {
 	builder := &statementBuilder{}
-	conditions := articleConditions(builder, q)
+	conditions := articleConditions(builder, q, socialLinkPlat)
 	sql := `SELECT ` + streamArticleColumns + articleJoins +
 		"\nWHERE " + strings.Join(conditions, "\n  AND ") +
 		"\nORDER BY a.published_at DESC, a.id DESC" +
@@ -721,8 +878,8 @@ func (s *StreamService) loadArticleEntries(ctx context.Context, q model.StreamQu
 
 // getChronoArticlePage returns one SQL-paginated page of a flat chronological
 // feed or saved stream.
-func (s *StreamService) getChronoArticlePage(ctx context.Context, q model.StreamQuery, limit, offset int) (*model.StreamPage, error) {
-	entries, hasMore, err := s.loadChronoArticlePage(ctx, q, limit, offset)
+func (s *StreamService) getChronoArticlePage(ctx context.Context, q model.StreamQuery, limit, offset int, socialLinkPlat string) (*model.StreamPage, error) {
+	entries, hasMore, err := s.loadChronoArticlePage(ctx, q, limit, offset, socialLinkPlat)
 	if err != nil {
 		return nil, err
 	}
@@ -745,9 +902,9 @@ func (s *StreamService) getChronoArticlePage(ctx context.Context, q model.Stream
 
 // loadChronoArticlePage loads one SQL-paginated page of a flat chronological
 // feed or saved stream. The limit+1 row reveals whether another page exists.
-func (s *StreamService) loadChronoArticlePage(ctx context.Context, q model.StreamQuery, limit, offset int) ([]streamEntry, bool, error) {
+func (s *StreamService) loadChronoArticlePage(ctx context.Context, q model.StreamQuery, limit, offset int, socialLinkPlat string) ([]streamEntry, bool, error) {
 	builder := &statementBuilder{}
-	conditions := articleConditions(builder, q)
+	conditions := articleConditions(builder, q, socialLinkPlat)
 	orderBy := "a.published_at DESC, a.id ASC"
 	if q.Scope == "saved" {
 		orderBy = "a.saved_at DESC NULLS LAST, a.id DESC"
