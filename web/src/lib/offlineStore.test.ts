@@ -405,4 +405,48 @@ describe('offlineStore', () => {
     expect((await store.loadArticle(41))?.id).toBe(41)
     expect((await store.loadArticle(99))?.id).toBe(99)
   })
+
+  it('preserves social_link_platforms across saveArticles while letting applySyncSnapshot update or clear them', async () => {
+    const store = createMemoryOfflineStore()
+    await store.applySyncSnapshot({
+      server_time: '2026-12-09T10:00:00Z',
+      full: true,
+      sidebar: {
+        all_unread: 1,
+        saved_count: 0,
+        topics: [],
+        feeds: [],
+        categories: [],
+      },
+      active_cluster_ids: [],
+      clusters: [],
+      articles: [makeArticle(15, { social_link_platforms: ['x', 'threads'] })],
+    })
+
+    // Simulates loadArticle/prefetchArticles fetching /api/articles/15 without social_link_platforms.
+    await store.saveArticles([
+      makeArticle(15, { content_html: '<p>Hydrated full body</p>' }),
+    ])
+    expect(await store.loadArticle(15)).toMatchObject({
+      content_html: '<p>Hydrated full body</p>',
+      social_link_platforms: ['x', 'threads'],
+    })
+
+    // Authoritative sync delta clears social_link_platforms when all sharers are muted.
+    await store.applySyncSnapshot({
+      server_time: '2026-12-09T10:05:00Z',
+      full: false,
+      sidebar: {
+        all_unread: 1,
+        saved_count: 0,
+        topics: [],
+        feeds: [],
+        categories: [],
+      },
+      active_cluster_ids: [],
+      clusters: [],
+      articles: [makeArticle(15, { content_html: '<p>Hydrated full body</p>' })],
+    })
+    expect((await store.loadArticle(15))?.social_link_platforms).toBeUndefined()
+  })
 })

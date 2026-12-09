@@ -40,6 +40,7 @@ export interface Article {
   affinity_score: number
   feedback_value: -1 | 0 | 1
   topics: TopicBadge[]
+  social_link_platforms?: string[]
 }
 
 export interface StreamItem {
@@ -388,11 +389,22 @@ export interface PromptSettingsResponse {
 
 export type SocialVoiceScope = 'follows_and_network' | 'follows_only'
 
+export interface FeedbackDiscoveredSource {
+  platform: string
+  kind: string
+  title: string
+  slug: string
+  stored_item_count: number
+  last_error?: string
+}
+
 export interface SocialSourceConfig {
   voice_scope: SocialVoiceScope
   include_reposts: boolean
   include_replies: boolean
   show_inline_desktop: boolean
+  disabled_sources?: string[]
+  discovered_sources?: FeedbackDiscoveredSource[]
 }
 
 export interface SocialSource {
@@ -492,7 +504,20 @@ export interface ConnectJSONFeedInput {
   show_inline_desktop?: boolean
 }
 
+export interface ConnectFeedbackInput {
+  url: string
+  token?: string
+  label?: string
+  include_reposts?: boolean
+  include_replies?: boolean
+}
+
 export interface UpdateSocialSourceInput {
   enabled?: boolean
+  voice_scope?: SocialVoiceScope
+  include_reposts?: boolean
+  include_replies?: boolean
+  show_inline_desktop?: boolean
+  disabled_sources?: string[]
   config?: Partial<SocialSourceConfig>
 }

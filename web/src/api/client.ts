@@ -5,6 +5,7 @@ import type {
   BulkReadResult,
   Category,
   ConnectBlueskyInput,
+  ConnectFeedbackInput,
   ConnectJSONFeedInput,
   CreateTokenResult,
   DeviceAuthDecision,
@@ -561,8 +562,24 @@ export const apiClient = {
     (await jsonRequest<{ source: SocialSource }>('/api/social/sources/bluesky', 'POST', input)).source,
   connectJSONFeed: async (input: ConnectJSONFeedInput): Promise<SocialSource> =>
     (await jsonRequest<{ source: SocialSource }>('/api/social/sources/jsonfeed', 'POST', input)).source,
-  updateSocialSource: async (id: number, patch: UpdateSocialSourceInput): Promise<SocialSource> =>
-    (await jsonRequest<{ source: SocialSource }>(`/api/social/sources/${id}`, 'PATCH', patch)).source,
+  connectFeedback: async (input: ConnectFeedbackInput): Promise<SocialSource> =>
+    (await jsonRequest<{ source: SocialSource }>('/api/social/sources/feedback', 'POST', input)).source,
+  updateSocialSource: async (id: number, patch: UpdateSocialSourceInput): Promise<SocialSource> => {
+    const { config, ...top } = patch
+    const body: UpdateSocialSourceInput = config
+      ? {
+          ...(config.voice_scope !== undefined ? { voice_scope: config.voice_scope } : {}),
+          ...(config.include_reposts !== undefined ? { include_reposts: config.include_reposts } : {}),
+          ...(config.include_replies !== undefined ? { include_replies: config.include_replies } : {}),
+          ...(config.show_inline_desktop !== undefined
+            ? { show_inline_desktop: config.show_inline_desktop }
+            : {}),
+          ...(config.disabled_sources !== undefined ? { disabled_sources: config.disabled_sources } : {}),
+          ...top,
+        }
+      : top
+    return (await jsonRequest<{ source: SocialSource }>(`/api/social/sources/${id}`, 'PATCH', body)).source
+  },
   disconnectSocialSource: (id: number): Promise<{ status: string }> =>
     request<{ status: string }>(`/api/social/sources/${id}`, { method: 'DELETE' }),
   syncSocialSource: (id: number): Promise<{ status: string }> =>

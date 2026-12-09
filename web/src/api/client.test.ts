@@ -905,4 +905,122 @@ describe('apiClient', () => {
       '/api/stories/article/20/voices?refresh=1',
     ])
   })
+
+  it('connects Feedback and sends flat PATCH payloads for disabled_sources and config fields', async () => {
+    const feedbackSource = {
+      id: 14,
+      platform: 'feedback',
+      account_id: 'https://feedback.example:8444',
+      handle: 'My Feedback',
+      service_url: 'https://feedback.example:8444',
+      auth_mode: 'token',
+      config: {
+        voice_scope: 'follows_and_network',
+        include_reposts: true,
+        include_replies: false,
+        show_inline_desktop: true,
+        disabled_sources: [],
+        discovered_sources: [
+          {
+            platform: 'x',
+            kind: 'following',
+            title: 'X Following',
+            slug: 'following',
+            stored_item_count: 120,
+          },
+          {
+            platform: 'x',
+            kind: 'bookmarks',
+            title: 'X Bookmarks',
+            slug: 'bookmarks',
+            stored_item_count: 18,
+          },
+        ],
+      },
+      follows_count: 0,
+      error_count: 0,
+      enabled: true,
+      created_at: '2026-12-09T10:00:00Z',
+      updated_at: '2026-12-09T10:00:00Z',
+    }
+    const fetchMock = installFetch((url, init) => {
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url.pathname === '/api/social/sources/feedback' && method === 'POST') {
+        return jsonResponse({ source: feedbackSource }, 201)
+      }
+      if (url.pathname === '/api/social/sources/14' && method === 'PATCH') {
+        return jsonResponse({
+          source: {
+            ...feedbackSource,
+            config: {
+              ...feedbackSource.config,
+              disabled_sources: ['x/bookmarks'],
+            },
+          },
+        })
+      }
+      throw new Error(`No mock route for ${method} ${url.pathname}`)
+    })
+
+    await expect(
+      apiClient.connectFeedback({
+        url: 'https://feedback.example:8444/feeds/tok123/all.opml',
+        token: 'tok123',
+        label: 'My Feedback',
+        include_reposts: true,
+        include_replies: false,
+      }),
+    ).resolves.toEqual(feedbackSource)
+
+    await expect(
+      apiClient.updateSocialSource(14, {
+        disabled_sources: ['x/bookmarks'],
+      }),
+    ).resolves.toMatchObject({
+      id: 14,
+      config: {
+        disabled_sources: ['x/bookmarks'],
+      },
+    })
+
+    await expect(
+      apiClient.updateSocialSource(14, {
+        config: { voice_scope: 'follows_only', include_replies: true },
+      }),
+    ).resolves.toMatchObject({ id: 14 })
+
+    const calls = fetchMock.mock.calls.map(([input, init]) => ({
+      url: String(input),
+      method: (init?.method ?? 'GET').toUpperCase(),
+      body: JSON.parse(String(init?.body)),
+    }))
+    expect(calls).toEqual([
+      {
+        url: '/api/social/sources/feedback',
+        method: 'POST',
+        body: {
+          url: 'https://feedback.example:8444/feeds/tok123/all.opml',
+          token: 'tok123',
+          label: 'My Feedback',
+          include_reposts: true,
+          include_replies: false,
+        },
+      },
+      {
+        url: '/api/social/sources/14',
+        method: 'PATCH',
+        body: {
+          disabled_sources: ['x/bookmarks'],
+        },
+      },
+      {
+        url: '/api/social/sources/14',
+        method: 'PATCH',
+        body: {
+          voice_scope: 'follows_only',
+          include_replies: true,
+        },
+      },
+    ])
+  })
 })

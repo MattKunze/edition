@@ -24,7 +24,12 @@ import type {
   SyncMeta,
   UpdateSavedInput,
 } from '../api/types'
-import { articleToStreamItem, queryLocalStream } from '../lib/localStream'
+import {
+  articleToStreamItem,
+  isSocialArticle,
+  queryLocalStream,
+  socialLinkPlatformFromFeedURL,
+} from '../lib/localStream'
 import {
   defaultOfflineStore,
   streamCacheKey,
@@ -275,6 +280,13 @@ function adjustSidebarReadCounts(
   isRead: boolean,
   feedIdOverride?: number,
   savedFlipOverride?: number,
+  opts?: {
+    articlesCache?: Record<number, Article>
+    activeScope?: StreamScope
+    activeScopeId?: number | null
+    memberArticleId?: number
+    memberSocialPlatforms?: string[]
+  },
 ): SidebarData | null {
   if (!sidebar) {
     return sidebar
@@ -288,20 +300,72 @@ function adjustSidebarReadCounts(
     : item.is_saved && item.is_read !== isRead ? 1 : 0)
   const savedDelta = savedCount * delta
   const topicIds = new Set(item.topics.map((topic) => topic.id))
+  const socialFeedIdByPlatform = new Map<string, number>()
+  for (const feed of sidebar.feeds) {
+    if (feed.kind !== 'social') continue
+    const plat = socialLinkPlatformFromFeedURL(feed.url)
+    if (plat) socialFeedIdByPlatform.set(plat, feed.id)
+  }
+  let activeSocialFeedId: number | undefined
+  if (opts?.activeScope === 'feed' && opts.activeScopeId != null) {
+    const activeFeed = sidebar.feeds.find((f) => f.id === opts.activeScopeId)
+    if (activeFeed?.kind === 'social' && socialLinkPlatformFromFeedURL(activeFeed.url)) {
+      activeSocialFeedId = activeFeed.id
+    }
+  }
+
   const feedDeltas = new Map<number, number>()
+  const recordArticleFeedDeltas = (
+    articleId: number,
+    feedId: number,
+    platforms?: string[],
+  ) => {
+    const affected = new Set<number>([feedId])
+    const resolvedPlatforms =
+      platforms ?? opts?.articlesCache?.[articleId]?.social_link_platforms ?? []
+    for (const plat of resolvedPlatforms) {
+      const socialFeedId = socialFeedIdByPlatform.get(plat.toLowerCase())
+      if (socialFeedId !== undefined) affected.add(socialFeedId)
+    }
+    if (activeSocialFeedId !== undefined) affected.add(activeSocialFeedId)
+    for (const fid of affected) {
+      feedDeltas.set(fid, (feedDeltas.get(fid) ?? 0) + delta)
+    }
+  }
+
   if (feedIdOverride !== undefined) {
-    feedDeltas.set(feedIdOverride, delta)
+    recordArticleFeedDeltas(
+      opts?.memberArticleId ?? item.id,
+      feedIdOverride,
+      opts?.memberSocialPlatforms,
+    )
   } else if (item.articles.length > 0) {
     for (const article of item.articles) {
-      feedDeltas.set(article.feed_id, (feedDeltas.get(article.feed_id) ?? 0) + delta)
+      recordArticleFeedDeltas(
+        article.id,
+        article.feed_id,
+        article.social_link_platforms,
+      )
     }
   } else if (item.feed_id !== undefined) {
-    feedDeltas.set(item.feed_id, delta)
+    recordArticleFeedDeltas(item.id, item.feed_id)
   }
+  const hasSocialSignal =
+    item.feed_kind === 'social' ||
+    item.articles.some(
+      (article) =>
+        article.feed_kind === 'social' ||
+        (article.social_link_platforms?.length ??
+          opts?.articlesCache?.[article.id]?.social_link_platforms?.length ??
+          0) > 0,
+    ) ||
+    (opts?.articlesCache?.[item.id]?.social_link_platforms?.length ?? 0) > 0 ||
+    opts?.activeScope === 'social' ||
+    activeSocialFeedId !== undefined
   return {
     ...sidebar,
     all_unread: manual ? sidebar.all_unread : clampZero(sidebar.all_unread + delta),
-    ...(item.feed_kind === 'social' && sidebar.social_unread !== undefined
+    ...(hasSocialSignal && !manual && sidebar.social_unread !== undefined
       ? { social_unread: clampZero(sidebar.social_unread + delta) }
       : {}),
     saved_count: clampZero(sidebar.saved_count + savedDelta),
@@ -331,6 +395,7 @@ function zeroScopeUnread(
     return {
       ...sidebar,
       all_unread: 0,
+      ...(sidebar.social_unread === undefined ? {} : { social_unread: 0 }),
       topics: sidebar.topics.map((topic) => ({ ...topic, unread_count: 0 })),
       feeds: sidebar.feeds.map((feed) => ({ ...feed, unread_count: 0 })),
     }
@@ -358,9 +423,13 @@ function zeroScopeUnread(
     }
   }
   if (scope === 'social') {
-    return sidebar.social_unread === undefined
-      ? sidebar
-      : { ...sidebar, social_unread: 0 }
+    return {
+      ...sidebar,
+      ...(sidebar.social_unread === undefined ? {} : { social_unread: 0 }),
+      feeds: sidebar.feeds.map((feed) =>
+        feed.kind === 'social' ? { ...feed, unread_count: 0 } : feed,
+      ),
+    }
   }
   return sidebar
 }
@@ -487,6 +556,11 @@ function mergeArticlesCache(
     const id = Number(key)
     const fresh = incoming[id]
     const existing = prev[id]
+    const prevPlats = existing?.social_link_platforms ?? []
+    const nextPlats = fresh.social_link_platforms ?? []
+    const samePlats =
+      prevPlats.length === nextPlats.length &&
+      prevPlats.every((p, idx) => p === nextPlats[idx])
     if (
       existing &&
       existing.is_read === fresh.is_read &&
@@ -494,7 +568,8 @@ function mergeArticlesCache(
       existing.feedback_value === fresh.feedback_value &&
       existing.is_dimmed === fresh.is_dimmed &&
       existing.content_html === fresh.content_html &&
-      existing.extracted_html === fresh.extracted_html
+      existing.extracted_html === fresh.extracted_html &&
+      samePlats
     ) {
       continue
     }
@@ -529,6 +604,7 @@ export function useReaderStore(
   // when the POST resolves.
   const scopeRef = useRef<StreamScope>(initialScope)
   const filterRef = useRef<StreamFilter>(defaultFilterForScope(initialScope))
+  const scopeIdRef = useRef<number | null>(null)
   const [query, setQueryState] = useState('')
   const queryRef = useRef('')
 
@@ -608,6 +684,7 @@ export function useReaderStore(
   previousCoverageRef.current = previousCoverageByKey
   scopeRef.current = scope
   filterRef.current = filter
+  scopeIdRef.current = scopeId
   queryRef.current = query
   streamQueryRef.current = {
     scope,
@@ -656,7 +733,14 @@ export function useReaderStore(
       }
 
       const hasCorpus = corpus.articles.length > 0 || corpus.clusters.length > 0
-      if (hasCorpus && streamQuery.scope !== 'social') {
+      const cacheKey = streamCacheKey(streamQuery)
+      const corpusHasSocial = corpus.articles.some(isSocialArticle)
+      const useLocalSocial =
+        streamQuery.scope !== 'social' ||
+        corpusHasSocial ||
+        !(await offlineStore.loadStream(cacheKey))
+      if (sessionGen !== sessionGenRef.current) return false
+      if (hasCorpus && useLocalSocial) {
         const local = queryLocalStream(corpus, { ...streamQuery, limit: 250 })
         if (local.sidebar) {
           setSidebar(local.sidebar)
@@ -675,7 +759,6 @@ export function useReaderStore(
         return true
       }
 
-      const cacheKey = streamCacheKey(streamQuery)
       const [cachedSidebar, cachedPage] = await Promise.all([
         offlineStore.loadSidebar(),
         offlineStore.loadStream(cacheKey),
@@ -1280,6 +1363,7 @@ export function useReaderStore(
   const selectScope = useCallback(
     (nextScope: StreamScope, nextScopeId: number | null = null) => {
       scopeRef.current = nextScope
+      scopeIdRef.current = nextScopeId
       filterRef.current = defaultFilterForScope(nextScope)
       setScopeState(nextScope)
       setScopeIdState(nextScopeId)
@@ -1803,7 +1887,11 @@ export function useReaderStore(
         setSidebar((prev) =>
           directItem.is_read === nextRead
             ? prev
-            : adjustSidebarReadCounts(prev, directItem, nextRead),
+            : adjustSidebarReadCounts(prev, directItem, nextRead, undefined, undefined, {
+                articlesCache: articlesRef.current,
+                activeScope: scopeRef.current,
+                activeScopeId: scopeIdRef.current,
+              }),
         )
       } else if (clusterItem) {
         setItems((prev) =>
@@ -1840,6 +1928,13 @@ export function useReaderStore(
               clusterRead,
               memberArticle?.feed_id,
               clusterRead ? undefined : (memberArticle?.is_saved ? 1 : 0),
+              {
+                articlesCache: articlesRef.current,
+                activeScope: scopeRef.current,
+                activeScopeId: scopeIdRef.current,
+                memberArticleId: memberArticle?.id,
+                memberSocialPlatforms: memberArticle?.social_link_platforms,
+              },
             )
           }
           return memberArticle?.is_saved
@@ -1892,7 +1987,13 @@ export function useReaderStore(
         ),
       )
       setArticles((prev) => applyArticlesRead(prev, memberIds, nextRead))
-      setSidebar((prev) => adjustSidebarReadCounts(prev, target, nextRead))
+      setSidebar((prev) =>
+        adjustSidebarReadCounts(prev, target, nextRead, undefined, undefined, {
+          articlesCache: articlesRef.current,
+          activeScope: scopeRef.current,
+          activeScopeId: scopeIdRef.current,
+        }),
+      )
       if (isBrowserOffline()) {
         setIsOffline(true)
         await queueOfflineMutation({
@@ -2278,7 +2379,11 @@ export function useReaderStore(
     setError(null)
     let nextSidebar = snapshotSidebar
     for (const item of wasUnread) {
-      nextSidebar = adjustSidebarReadCounts(nextSidebar, item, true)
+      nextSidebar = adjustSidebarReadCounts(nextSidebar, item, true, undefined, undefined, {
+        articlesCache: articlesRef.current,
+        activeScope: scopeRef.current,
+        activeScopeId: scopeIdRef.current,
+      })
     }
     setItems(snapshotItems.map((item) => withItemRead(item, true)))
     setArticles((prev) => applyArticlesRead(prev, loadedArticleIds, true))

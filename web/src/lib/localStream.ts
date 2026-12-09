@@ -9,6 +9,25 @@ import type {
 } from '../api/types'
 import type { LocalCorpus } from './offlineStore'
 
+const SOCIAL_LINK_FEED_PREFIX = 'edition://social-links/'
+
+export function socialLinkPlatformFromFeedURL(feedUrl?: string | null): string | null {
+  if (!feedUrl) return null
+  const trimmed = feedUrl.trim()
+  if (!trimmed.startsWith(SOCIAL_LINK_FEED_PREFIX)) return null
+  const plat = trimmed.slice(SOCIAL_LINK_FEED_PREFIX.length).trim().toLowerCase()
+  if (!plat || plat.includes('/')) return null
+  return plat
+}
+
+export function isSocialArticle(article: Article): boolean {
+  return (
+    article.feed_kind !== 'manual' &&
+    (article.feed_kind === 'social' ||
+      (article.social_link_platforms?.length ?? 0) > 0)
+  )
+}
+
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
 }
@@ -229,10 +248,19 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
     }
 
     let allDelta = 0
+    let socialDelta = 0
     let savedDelta = 0
     let savedTotalDelta = 0
     const topicDeltas = new Map<number, number>()
     const feedDeltas = new Map<number, number>()
+    const socialFeedIdByPlatform = new Map<string, number>()
+    for (const feed of sidebar.feeds) {
+      if (feed.kind !== 'social') continue
+      const plat = socialLinkPlatformFromFeedURL(feed.url)
+      if (plat) {
+        socialFeedIdByPlatform.set(plat, feed.id)
+      }
+    }
 
     for (const [id, nextArticle] of articlesById) {
       const prevArticle = originalById.get(id)
@@ -248,12 +276,21 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
       if (nextArticle.feed_kind !== 'manual' &&
           prevArticle.is_read !== nextArticle.is_read) {
         const d = nextArticle.is_read ? -1 : 1
-        feedDeltas.set(
-          nextArticle.feed_id,
-          (feedDeltas.get(nextArticle.feed_id) ?? 0) + d,
-        )
+        const affectedFeedIds = new Set<number>([nextArticle.feed_id])
+        for (const plat of nextArticle.social_link_platforms ?? []) {
+          const socialFeedId = socialFeedIdByPlatform.get(plat.toLowerCase())
+          if (socialFeedId !== undefined) {
+            affectedFeedIds.add(socialFeedId)
+          }
+        }
+        for (const fid of affectedFeedIds) {
+          feedDeltas.set(fid, (feedDeltas.get(fid) ?? 0) + d)
+        }
         if (!clusteredOriginal.has(id)) {
           allDelta += d
+          if (isSocialArticle(nextArticle)) {
+            socialDelta += d
+          }
           for (const badge of nextArticle.topics ?? []) {
             topicDeltas.set(badge.id, (topicDeltas.get(badge.id) ?? 0) + d)
           }
@@ -275,6 +312,12 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
       if (prevRead !== undefined && prevRead !== cluster.is_read) {
         const d = cluster.is_read ? -1 : 1
         allDelta += d
+        const members = (cluster.article_ids ?? [])
+          .map((id) => articlesById.get(id))
+          .filter((a): a is Article => a !== undefined)
+        if (members.some(isSocialArticle)) {
+          socialDelta += d
+        }
         for (const badge of cluster.topics ?? []) {
           topicDeltas.set(badge.id, (topicDeltas.get(badge.id) ?? 0) + d)
         }
@@ -284,6 +327,11 @@ export function reconcileCorpusWithOutbox(corpus: LocalCorpus): ReconciledCorpus
     sidebar = {
       ...sidebar,
       all_unread: Math.max(0, sidebar.all_unread + allDelta),
+      ...(sidebar.social_unread === undefined
+        ? {}
+        : {
+            social_unread: Math.max(0, sidebar.social_unread + socialDelta),
+          }),
       saved_count: Math.max(0, sidebar.saved_count + savedDelta),
       ...(sidebar.saved_total === undefined
         ? {}
@@ -370,7 +418,7 @@ export function queryLocalStream(
 
   const items: StreamItem[] = []
 
-  if (query.scope === 'all' || query.scope === 'topic') {
+  if (query.scope === 'all' || query.scope === 'topic' || query.scope === 'social') {
     for (const cluster of reconciled.clusters) {
       const members = (cluster.article_ids ?? [])
         .map((id) => reconciled.articlesById.get(id))
@@ -381,6 +429,7 @@ export function queryLocalStream(
         const hasTopic = (cluster.topics ?? []).some((t) => t.id === query.id)
         if (!hasTopic) continue
       }
+      if (query.scope === 'social' && !members.some(isSocialArticle)) continue
       if (filter === 'unread' && cluster.is_read) continue
       if (
         searchTerms.length > 0 &&
@@ -421,6 +470,7 @@ export function queryLocalStream(
         const hasTopic = (article.topics ?? []).some((t) => t.id === query.id)
         if (!hasTopic) continue
       }
+      if (query.scope === 'social' && !isSocialArticle(article)) continue
       if (filter === 'unread' && article.is_read) continue
       if (
         searchTerms.length > 0 &&
@@ -431,8 +481,21 @@ export function queryLocalStream(
       items.push(articleToStreamItem(article, nowMs))
     }
   } else if (query.scope === 'feed' && query.id != null) {
+    const targetFeed = reconciled.sidebar?.feeds.find((f) => f.id === query.id)
+    const socialLinkPlat =
+      targetFeed?.kind === 'social'
+        ? socialLinkPlatformFromFeedURL(targetFeed.url)
+        : null
     for (const article of reconciled.articlesById.values()) {
-      if (article.feed_id !== query.id) continue
+      if (article.feed_kind === 'manual') continue
+      const matchesFeed = socialLinkPlat
+        ? article.feed_id === query.id ||
+          (article.social_link_platforms?.some(
+            (plat) => plat.toLowerCase() === socialLinkPlat,
+          ) ??
+            false)
+        : article.feed_id === query.id
+      if (!matchesFeed) continue
       if (filter === 'unread' && article.is_read) continue
       if (
         searchTerms.length > 0 &&

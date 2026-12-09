@@ -473,4 +473,163 @@ describe('queryLocalStream', () => {
     expect(saved.sidebar?.saved_count).toBe(2)
     expect(saved.sidebar?.saved_total).toBe(3)
   })
+
+  it('matches per-platform social link feeds, offline social scope, and decrements both RSS and X Links unread counts', () => {
+    const socialSidebar: SidebarData = {
+      all_unread: 4,
+      saved_count: 0,
+      social_unread: 3,
+      social_connected: true,
+      topics: [],
+      feeds: [
+        {
+          id: 1,
+          kind: 'rss',
+          title: 'Techmeme',
+          url: 'https://techmeme.example/feed',
+          unread_count: 2,
+          error_count: 0,
+          paused: false,
+        },
+        {
+          id: 50,
+          kind: 'social',
+          title: 'X Links',
+          url: 'edition://social-links/x',
+          category_id: 9,
+          category_name: 'Social Links',
+          unread_count: 2,
+          error_count: 0,
+          paused: false,
+        },
+        {
+          id: 51,
+          kind: 'social',
+          title: 'Threads Links',
+          url: 'edition://social-links/threads',
+          category_id: 9,
+          category_name: 'Social Links',
+          unread_count: 1,
+          error_count: 0,
+          paused: false,
+        },
+      ],
+      categories: [{ id: 9, name: 'Social Links' }],
+    }
+
+    const socialCorpus: LocalCorpus = {
+      sidebar: socialSidebar,
+      clusters: [
+        {
+          id: 200,
+          headline: 'Clustered X Story',
+          published_at: '2026-11-28T11:30:00Z',
+          updated_at: '2026-11-28T11:30:00Z',
+          is_read: false,
+          is_saved: false,
+          is_dimmed: false,
+          affinity_score: 0.1,
+          feedback_value: 0,
+          distinct_feed_count: 1,
+          article_count: 1,
+          article_ids: [81],
+        },
+      ],
+      articles: [
+        makeArticle(80, {
+          feed_id: 50,
+          feed_kind: 'social',
+          feed_title: 'Ars Technica',
+          title: 'Promoted X Link',
+          published_at: '2026-11-28T11:00:00Z',
+          social_link_platforms: ['x'],
+        }),
+        makeArticle(81, {
+          feed_id: 1,
+          feed_kind: 'rss',
+          feed_title: 'Techmeme',
+          title: 'RSS Article Shared on X',
+          published_at: '2026-11-28T10:30:00Z',
+          social_link_platforms: ['x'],
+        }),
+        makeArticle(82, {
+          feed_id: 1,
+          feed_kind: 'rss',
+          feed_title: 'Techmeme',
+          title: 'RSS Article Shared on Threads',
+          published_at: '2026-11-28T10:15:00Z',
+          social_link_platforms: ['threads'],
+        }),
+        makeArticle(83, {
+          feed_id: 1,
+          feed_kind: 'rss',
+          feed_title: 'Techmeme',
+          title: 'Plain RSS Article',
+          published_at: '2026-11-28T10:00:00Z',
+        }),
+        makeArticle(84, {
+          feed_id: 99,
+          feed_kind: 'manual',
+          feed_title: 'Saved URLs',
+          title: 'Manual Bookmark',
+          is_saved: true,
+          social_link_platforms: ['x'],
+        }),
+      ],
+      syncMeta: null,
+      outbox: [],
+    }
+
+    // scope: 'feed' targeting edition://social-links/x includes both promoted 80 and RSS 81.
+    const xFeedResult = queryLocalStream(
+      socialCorpus,
+      { scope: 'feed', id: 50, sort: 'chrono', filter: 'unread' },
+      NOW,
+    )
+    expect(xFeedResult.page.items.map((item) => item.id)).toEqual([80, 81])
+
+    // scope: 'social' matches cluster 200 (member 81 has ['x']), promoted 80, and threads-shared 82 (excluding plain 83 and manual 84).
+    const socialResult = queryLocalStream(
+      socialCorpus,
+      { scope: 'social', sort: 'chrono', filter: 'unread' },
+      NOW,
+    )
+    expect(socialResult.page.items.map((item) => `${item.kind}:${item.id}`)).toEqual([
+      'cluster:200',
+      'article:80',
+      'article:82',
+    ])
+
+    // Reading RSS article 81 (shared on X) decrements Techmeme, X Links, all_unread, and social_unread;
+    // reading promoted article 80 (feed_id: 50 and social_link_platforms: ['x']) decrements X Links only once.
+    const afterReads = queryLocalStream(
+      {
+        ...socialCorpus,
+        outbox: [
+          {
+            key: 'article_read:81',
+            kind: 'article_read',
+            articleId: 81,
+            isRead: true,
+            updatedAt: NOW - 1000,
+          },
+          {
+            key: 'article_read:80',
+            kind: 'article_read',
+            articleId: 80,
+            isRead: true,
+            updatedAt: NOW,
+          },
+        ],
+      },
+      { scope: 'feed', id: 50, sort: 'chrono', filter: 'unread' },
+      NOW,
+    )
+    expect(afterReads.page.items).toEqual([])
+    expect(afterReads.sidebar?.feeds.find((f) => f.id === 1)?.unread_count).toBe(1)
+    expect(afterReads.sidebar?.feeds.find((f) => f.id === 50)?.unread_count).toBe(0)
+    expect(afterReads.sidebar?.feeds.find((f) => f.id === 51)?.unread_count).toBe(1)
+    expect(afterReads.sidebar?.all_unread).toBe(2)
+    expect(afterReads.sidebar?.social_unread).toBe(1)
+  })
 })

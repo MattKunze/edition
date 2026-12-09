@@ -3604,4 +3604,126 @@ describe('useReaderStore', () => {
     expect(restored.total_voices).toBe(2)
     expect(restored.followed_count).toBe(1)
   })
+
+  it('TestOfflineAndOptimisticPerPlatformSocialLinkFeeds', async () => {
+    const offlineStore = createMemoryOfflineStore()
+    let online = true
+    const onLineSpy = vi
+      .spyOn(navigator, 'onLine', 'get')
+      .mockImplementation(() => online)
+
+    const platformSidebar: SidebarData = {
+      all_unread: 3,
+      saved_count: 0,
+      social_unread: 2,
+      social_connected: true,
+      topics: [],
+      feeds: [
+        {
+          id: 1,
+          kind: 'rss',
+          title: 'Feed One',
+          url: 'https://example.com/one',
+          unread_count: 2,
+          error_count: 0,
+          paused: false,
+        },
+        {
+          id: 50,
+          kind: 'social',
+          title: 'X Links',
+          url: 'edition://social-links/x',
+          category_id: 9,
+          category_name: 'Social Links',
+          unread_count: 2,
+          error_count: 0,
+          paused: false,
+        },
+      ],
+      categories: [{ id: 9, name: 'Social Links' }],
+    }
+
+    const xPromoted: Article = {
+      ...articleFixture(90, 50, 'Promoted X Article'),
+      feed_kind: 'social',
+      feed_title: 'Ars Technica',
+      published_at: '2026-12-09T11:00:00Z',
+      social_link_platforms: ['x'],
+    }
+    const rssShared: Article = {
+      ...articleFixture(91, 1, 'RSS Story Shared On X'),
+      feed_kind: 'rss',
+      feed_title: 'Feed One',
+      published_at: '2026-12-09T10:00:00Z',
+      social_link_platforms: ['x'],
+    }
+    const rssPlain: Article = {
+      ...articleFixture(92, 1, 'Plain RSS Story'),
+      feed_kind: 'rss',
+      feed_title: 'Feed One',
+      published_at: '2026-12-09T09:00:00Z',
+    }
+
+    installFetch(
+      readerRoutes({
+        'GET /api/sidebar': () => jsonResponse(clone(platformSidebar)),
+        'GET /api/sync': () =>
+          jsonResponse({
+            server_time: '2026-12-09T12:00:00Z',
+            full: true,
+            sidebar: clone(platformSidebar),
+            clusters: [],
+            active_cluster_ids: [],
+            articles: [clone(xPromoted), clone(rssShared), clone(rssPlain)],
+          }),
+      }),
+    )
+
+    try {
+      const onlineHook = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() =>
+        expect(onlineHook.result.current.syncMeta?.articleCount).toBe(3),
+      )
+      onlineHook.unmount()
+
+      // Offline cold boot: never visited X Links or Social Links online, yet local corpus serves both!
+      online = false
+      const offlineHook = renderHook(() => useReaderStore(offlineStore))
+      await waitFor(() =>
+        expect(offlineHook.result.current.auth?.authenticated).toBe(true),
+      )
+
+      act(() => {
+        offlineHook.result.current.selectScope('feed', 50)
+      })
+      await act(async () => {
+        await offlineHook.result.current.refresh()
+      })
+      expect(offlineHook.result.current.items.map((i) => i.id)).toEqual([90, 91])
+
+      // Switching to scope: 'social' offline uses local corpus when social articles are synced.
+      act(() => {
+        offlineHook.result.current.selectScope('social', null)
+      })
+      await act(async () => {
+        await offlineHook.result.current.refresh()
+      })
+      expect(offlineHook.result.current.items.map((i) => i.id)).toEqual([90, 91])
+
+      // Reading RSS article 91 offline decrements both RSS Feed One and X Links plus social_unread.
+      await act(async () => {
+        await offlineHook.result.current.toggleArticleRead(91, true)
+      })
+      expect(
+        offlineHook.result.current.sidebar?.feeds.find((f) => f.id === 1)?.unread_count,
+      ).toBe(1)
+      expect(
+        offlineHook.result.current.sidebar?.feeds.find((f) => f.id === 50)?.unread_count,
+      ).toBe(1)
+      expect(offlineHook.result.current.sidebar?.social_unread).toBe(1)
+      offlineHook.unmount()
+    } finally {
+      onLineSpy.mockRestore()
+    }
+  })
 })

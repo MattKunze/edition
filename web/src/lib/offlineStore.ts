@@ -151,10 +151,30 @@ interface CachedCoverageRecord {
 }
 
 function normalizeArticle(article: Article): Article {
-  return {
+  const normalized: Article = {
     ...article,
     topics: Array.isArray(article.topics) ? article.topics : [],
   }
+  if (article.social_link_platforms !== undefined) {
+    normalized.social_link_platforms = Array.isArray(article.social_link_platforms)
+      ? article.social_link_platforms
+      : []
+  }
+  return normalized
+}
+
+function mergePreservedArticleFields(
+  incoming: Article,
+  existing?: Article,
+): Article {
+  const normalized = normalizeArticle(incoming)
+  if (
+    normalized.social_link_platforms === undefined &&
+    existing?.social_link_platforms !== undefined
+  ) {
+    normalized.social_link_platforms = existing.social_link_platforms
+  }
+  return normalized
 }
 
 function normalizeCluster(cluster: SyncCluster): SyncCluster {
@@ -256,9 +276,10 @@ export function createMemoryOfflineStore(): OfflineStore {
     async saveArticles(list) {
       const now = Date.now()
       for (const article of list) {
+        const existing = articles.get(article.id)?.article
         articles.set(article.id, {
           id: article.id,
-          article: normalizeArticle(article),
+          article: mergePreservedArticleFields(article, existing),
           cachedAt: now,
         })
       }
@@ -617,23 +638,26 @@ export function createIndexedDBOfflineStore(): OfflineStore {
         const tx = db.transaction(['articles', 'clusters'], 'readwrite')
         const articleStore = tx.objectStore('articles')
         const clusterStore = tx.objectStore('clusters')
-        const now = Date.now()
-        for (const article of list) {
-          articleStore.put({
-            id: article.id,
-            article: normalizeArticle(article),
-            cachedAt: now,
-          } satisfies CachedArticleRecord)
-        }
-        const [allArticles, allClusters] = (await Promise.all([
+        const [existingArticles, allClusters] = (await Promise.all([
           requestPromise(articleStore.getAll()),
           requestPromise(clusterStore.getAll()),
         ])) as [CachedArticleRecord[], SyncCluster[]]
+        const byId = new Map(existingArticles.map((rec) => [rec.id, rec]))
+        const now = Date.now()
+        for (const article of list) {
+          const record: CachedArticleRecord = {
+            id: article.id,
+            article: mergePreservedArticleFields(article, byId.get(article.id)?.article),
+            cachedAt: now,
+          }
+          byId.set(article.id, record)
+          articleStore.put(record)
+        }
         const protectedIDs = new Set<number>()
         for (const c of allClusters) {
           for (const id of c.article_ids ?? []) protectedIDs.add(id)
         }
-        for (const id of articlesToEvict(allArticles, protectedIDs)) {
+        for (const id of articlesToEvict([...byId.values()], protectedIDs)) {
           articleStore.delete(id)
         }
         await txDone(tx)
