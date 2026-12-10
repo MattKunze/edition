@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -92,7 +93,7 @@ func ParseFeedbackInput(rawURL, rawToken string) (baseURL, feedToken string, err
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return "", "", fmt.Errorf("invalid feedback URL scheme %q (expected http or https)", u.Scheme)
+		return "", "", redactFeedbackError(trimmedURL, trimmedToken, fmt.Errorf("invalid feedback URL scheme %q (expected http or https)", u.Scheme))
 	}
 	if u.Hostname() == "" {
 		return "", "", errors.New("invalid feedback URL: expected absolute http or https URL with host")
@@ -175,12 +176,15 @@ func normalizeFeedbackBaseURL(raw string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
+var reRedactFeedbackPath = regexp.MustCompile(`(/feeds/)[^/?#\s"]+`)
+
 func redactFeedbackError(rawURL, token string, err error) error {
 	if err == nil {
 		return nil
 	}
 	redacted := redactFeedError(rawURL, err)
 	msg := reRedactFeedsPath.ReplaceAllString(redacted.Error(), "${1}***${2}")
+	msg = reRedactFeedbackPath.ReplaceAllString(msg, "${1}***")
 	if tok := strings.TrimSpace(token); len(tok) >= 4 {
 		msg = strings.ReplaceAll(msg, tok, "***")
 		if escaped := url.PathEscape(tok); len(escaped) >= 4 && escaped != tok {

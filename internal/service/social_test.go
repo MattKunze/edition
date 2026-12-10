@@ -2034,3 +2034,185 @@ func TestFeedbackPollConcurrentUpdateSourcePreservesTogglesAndFollows(t *testing
 		}
 	})
 }
+
+func TestBuildStoryVoicesSummaryPrioritizesAllFollowedOverCuratedUnfollowed(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	svc := service.NewSocialService(d, nil, nil, false)
+	now := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
+
+	execSeed(t, d, `INSERT INTO social_sources (platform, account_id, handle, config_json, enabled) VALUES ('bluesky', 'did:me', 'me.bsky.social', '{"voice_scope":"follows_and_network"}', 1)`)
+
+	rssFeed := seedFeed(t, d, "Voices Feed")
+	artID := insertID(t, d, `INSERT INTO articles (feed_id, guid, url, canonical_url, title, published_at) VALUES (?, 'v1', 'https://ex.com/v1', 'https://ex.com/v1', 'Voices Ordering Story', ?) RETURNING id`, rssFeed, db.FormatTime(now.Add(-2*time.Hour)))
+
+	seedVoice := func(handle string, followed bool, sourceKind string, likes, quotes int, postedAt time.Time, targetArt int64) {
+		t.Helper()
+		fInt := 0
+		if followed {
+			fInt = 1
+		}
+		aid := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed) VALUES ('x', ?, ?, ?) RETURNING id`, handle+"-rid", handle, fInt)
+		pid := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, like_count, quote_count, source_kind, posted_at) VALUES ('x', ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+			handle+"-post-"+fmt.Sprintf("%d", targetArt), aid, "https://x.com/"+handle+"/status/1",
+			"Substantive technical reaction from "+handle+" about this article.", likes, quotes, sourceKind, db.FormatTime(postedAt))
+		execSeed(t, d, `INSERT INTO social_post_attachments (social_post_id, article_id, canonical_url, match_kind, is_substantive) VALUES (?, ?, 'https://ex.com/v1', 'link', 1)`, pid, targetArt)
+	}
+
+	// High-engagement followed author from following must outrank 0-like followed author from mentions,
+	// and both followed authors must outrank unfollowed curated and unfollowed network posts.
+	seedVoice("followed-high", true, "following", 25, 3, now.Add(-30*time.Minute), artID)
+	seedVoice("followed-curated", true, "mentions", 0, 0, now.Add(-10*time.Minute), artID)
+	seedVoice("unfollowed-curated", false, "bookmarks", 0, 0, now.Add(-5*time.Minute), artID)
+	seedVoice("unfollowed-network", false, "", 50, 0, now.Add(-2*time.Minute), artID)
+
+	voices, err := svc.GetVoices(ctx, "article", artID, false)
+	if err != nil {
+		t.Fatalf("GetVoices: %v", err)
+	}
+	if len(voices.InlineVoices) != 4 {
+		t.Fatalf("InlineVoices len = %d (%+v), want 4", len(voices.InlineVoices), voices.InlineVoices)
+	}
+	want := []string{"followed-high", "followed-curated", "unfollowed-curated", "unfollowed-network"}
+	for i, w := range want {
+		if voices.InlineVoices[i].Handle != w {
+			t.Fatalf("InlineVoices[%d].Handle = %q, want %q (all=%+v)", i, voices.InlineVoices[i].Handle, w, voices.InlineVoices)
+		}
+	}
+
+	// Tie-breaking among equal-engagement followed voices uses PostedAt rather than curated sourceKind.
+	artTieID := insertID(t, d, `INSERT INTO articles (feed_id, guid, url, canonical_url, title, published_at) VALUES (?, 'v2', 'https://ex.com/v2', 'https://ex.com/v2', 'Voices Tie Story', ?) RETURNING id`, rssFeed, db.FormatTime(now.Add(-2*time.Hour)))
+	seedVoice("followed-older-bm", true, "bookmarks", 0, 0, now.Add(-20*time.Minute), artTieID)
+	seedVoice("followed-newer-fl", true, "following", 0, 0, now.Add(-5*time.Minute), artTieID)
+	tieVoices, err := svc.GetVoices(ctx, "article", artTieID, false)
+	if err != nil {
+		t.Fatalf("GetVoices tie: %v", err)
+	}
+	if len(tieVoices.InlineVoices) != 2 || tieVoices.InlineVoices[0].Handle != "followed-newer-fl" {
+		t.Fatalf("tie InlineVoices = %+v, want followed-newer-fl first", tieVoices.InlineVoices)
+	}
+}
+
+func TestSocialPreferredSourceKindUpgradesToMentionsAndReplies(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	queue := &socialEnqueuer{}
+	now := time.Date(2026, 12, 9, 16, 0, 0, 0, time.UTC)
+	svc := service.NewSocialService(d, nil, queue, true).WithClock(func() time.Time { return now })
+
+	countEmbedJobs := func() int {
+		n := 0
+		for _, j := range queue.snapshot() {
+			if j.kind == service.JobKindSocialEmbedPost {
+				n++
+			}
+		}
+		return n
+	}
+	loadSourceKind := func(remoteID string) string {
+		var kind string
+		if err := d.QueryRow(ctx, `SELECT source_kind FROM social_posts WHERE platform = 'x' AND remote_id = ?`, remoteID).Scan(&kind); err != nil {
+			t.Fatalf("load source_kind for %s: %v", remoteID, err)
+		}
+		return kind
+	}
+
+	// 1. Linkless reply seen first in bookmarks, then in mentions: upgrades source_kind and queues embed.
+	bmPost := social.NormalizedPost{
+		Platform:          "x",
+		RemoteID:          "reply-bm-to-mention",
+		PostURL:           "https://x.com/bmuser/status/1",
+		Author:            social.NormalizedAccount{Platform: "x", RemoteID: "bm-rid", Handle: "bmuser"},
+		Text:              "Substantive linkless reply to a stranger root seen first in bookmarks exceeding fifty runes.",
+		IsReply:           true,
+		ReplyRootRemoteID: "stranger-root-1",
+		SourceKind:        "bookmarks",
+		PostedAt:          now.Add(-10 * time.Minute),
+	}
+	if _, err := svc.IngestPosts(ctx, 0, "timeline", []social.NormalizedPost{bmPost}); err != nil {
+		t.Fatalf("ingest bookmarks post: %v", err)
+	}
+	if got := loadSourceKind("reply-bm-to-mention"); got != "bookmarks" {
+		t.Fatalf("initial source_kind = %q, want bookmarks", got)
+	}
+	if got := countEmbedJobs(); got != 0 {
+		t.Fatalf("embed jobs after bookmarks reply = %d, want 0", got)
+	}
+
+	bmPost.SourceKind = "mentions"
+	if _, err := svc.IngestPosts(ctx, 0, "timeline", []social.NormalizedPost{bmPost}); err != nil {
+		t.Fatalf("ingest mentions post: %v", err)
+	}
+	if got := loadSourceKind("reply-bm-to-mention"); got != "mentions" {
+		t.Fatalf("upgraded source_kind = %q, want mentions", got)
+	}
+	if got := countEmbedJobs(); got != 1 {
+		t.Fatalf("embed jobs after mentions upgrade = %d, want 1", got)
+	}
+
+	// Re-ingesting as following/bookmarks/search never downgrades mentions.
+	for _, lower := range []string{"following", "bookmarks", "search"} {
+		bmPost.SourceKind = lower
+		if _, err := svc.IngestPosts(ctx, 0, "timeline", []social.NormalizedPost{bmPost}); err != nil {
+			t.Fatalf("re-ingest %s: %v", lower, err)
+		}
+		if got := loadSourceKind("reply-bm-to-mention"); got != "mentions" {
+			t.Fatalf("source_kind downgraded to %q on %s, want mentions", got, lower)
+		}
+	}
+
+	// 2. Linkless reply seen first in following, then in replies: upgrades source_kind and queues embed.
+	execSeed(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed) VALUES ('x', 'fl-rid', 'fluser', 1)`)
+	flPost := social.NormalizedPost{
+		Platform:          "x",
+		RemoteID:          "reply-follow-to-replies",
+		PostURL:           "https://x.com/fluser/status/2",
+		Author:            social.NormalizedAccount{Platform: "x", RemoteID: "fl-rid", Handle: "fluser"},
+		Text:              "Substantive linkless reply to a stranger root seen first in following exceeding fifty runes.",
+		IsReply:           true,
+		ReplyRootRemoteID: "stranger-root-2",
+		SourceKind:        "following",
+		PostedAt:          now.Add(-5 * time.Minute),
+	}
+	if _, err := svc.IngestPosts(ctx, 0, "timeline", []social.NormalizedPost{flPost}); err != nil {
+		t.Fatalf("ingest following post: %v", err)
+	}
+	if got := loadSourceKind("reply-follow-to-replies"); got != "following" {
+		t.Fatalf("initial following source_kind = %q, want following", got)
+	}
+	if got := countEmbedJobs(); got != 1 {
+		t.Fatalf("embed jobs after following reply = %d, want 1", got)
+	}
+
+	flPost.SourceKind = "replies"
+	if _, err := svc.IngestPosts(ctx, 0, "timeline", []social.NormalizedPost{flPost}); err != nil {
+		t.Fatalf("ingest replies post: %v", err)
+	}
+	if got := loadSourceKind("reply-follow-to-replies"); got != "replies" {
+		t.Fatalf("upgraded following->replies source_kind = %q, want replies", got)
+	}
+	if got := countEmbedJobs(); got != 2 {
+		t.Fatalf("embed jobs after replies upgrade = %d, want 2", got)
+	}
+}
+
+func TestSocialSourceFollowsCountDistinctAccounts(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	svc := service.NewSocialService(d, nil, nil, false)
+
+	srcID := insertID(t, d, `INSERT INTO social_sources (platform, account_id, handle, auth_mode, enabled) VALUES ('feedback', 'https://fb.example', 'Feedback', 'token', 1) RETURNING id`)
+	acct1 := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed) VALUES ('x', 'x-1', 'one', 1) RETURNING id`)
+	acct2 := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed) VALUES ('threads', 'th-2', 'two', 1) RETURNING id`)
+	nowStr := db.Now()
+	execSeed(t, d, `INSERT INTO social_follows (source_id, source_key, account_id, synced_at) VALUES (?, 'x/following', ?, ?), (?, 'x/list-eng', ?, ?), (?, 'threads/following', ?, ?)`,
+		srcID, acct1, nowStr, srcID, acct1, nowStr, srcID, acct2, nowStr)
+
+	sources, _, err := svc.ListSources(ctx)
+	if err != nil {
+		t.Fatalf("ListSources: %v", err)
+	}
+	if len(sources) != 1 || sources[0].FollowsCount != 2 {
+		t.Fatalf("FollowsCount = %d (sources=%+v), want 2 distinct accounts", sources[0].FollowsCount, sources)
+	}
+}

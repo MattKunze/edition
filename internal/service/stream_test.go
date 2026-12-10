@@ -1827,6 +1827,9 @@ func TestStreamPerPlatformSocialLinkFeeds(t *testing.T) {
 		}
 		if f.ID == xFeedID {
 			seenX = true
+			if f.Paused {
+				t.Errorf("X Links Paused = true, want false")
+			}
 			if f.UnreadCount != 3 {
 				t.Errorf("X Links UnreadCount = %d, want 3 (rssLinkedByX + xPromotedUnread + rssClusteredByX)", f.UnreadCount)
 			}
@@ -1836,6 +1839,9 @@ func TestStreamPerPlatformSocialLinkFeeds(t *testing.T) {
 		}
 		if f.ID == blueskyFeedID {
 			seenBluesky = true
+			if f.Paused {
+				t.Errorf("Bluesky Links Paused = true, want false")
+			}
 			if f.UnreadCount != 0 {
 				t.Errorf("Bluesky Links UnreadCount = %d, want 0 (backlink excluded)", f.UnreadCount)
 			}
@@ -1849,6 +1855,10 @@ func TestStreamPerPlatformSocialLinkFeeds(t *testing.T) {
 	}
 	if sidebar.SocialUnread != 3 {
 		t.Errorf("sidebar.SocialUnread = %d, want 3 (xPromotedUnread + rssLinkedByX + xClusterID)", sidebar.SocialUnread)
+	}
+	var xDBPaused bool
+	if err := d.QueryRow(ctx, `SELECT paused FROM feeds WHERE id = ?`, xFeedID).Scan(&xDBPaused); err != nil || !xDBPaused {
+		t.Errorf("feeds.paused in SQLite for X Links = (%v, %v), want true (poller defense-in-depth)", xDBPaused, err)
 	}
 
 	// 2. GetStream(scope="feed", id=xFeedID) in both ranked and chrono returns promoted + RSS-deduped articles.

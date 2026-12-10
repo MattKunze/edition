@@ -411,4 +411,40 @@ describe('Sidebar', () => {
     await user.click(xFeedRow)
     expect(props.onSelectScope).toHaveBeenCalledWith('feed', 50)
   })
+
+  it('hides the Paused badge and dimming for social link feeds even when paused is true', async () => {
+    const user = userEvent.setup()
+    renderSidebar({
+      sidebar: makeSidebar({
+        social_connected: true,
+        social_unread: 4,
+        categories: [...CATEGORIES, { id: 9, name: 'Social Links' }],
+        feeds: [
+          ...FEEDS,
+          {
+            id: 50,
+            kind: 'social',
+            title: 'X Links',
+            url: 'edition://social-links/x',
+            category_id: 9,
+            category_name: 'Social Links',
+            unread_count: 4,
+            error_count: 0,
+            paused: true,
+          },
+        ],
+      }),
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Feeds' }))
+
+    const gazetteRow = screen.getByTestId('feed-row-12')
+    expect(within(gazetteRow).getByText('Paused')).toBeInTheDocument()
+    expect(within(gazetteRow).getByText('Local Gazette')).toHaveClass('text-subtle')
+
+    const xRow = screen.getByTestId('feed-row-50')
+    expect(within(xRow).queryByText('Paused')).not.toBeInTheDocument()
+    expect(within(xRow).getByText('X Links')).not.toHaveClass('text-subtle')
+    expect(xRow).toHaveAccessibleName('X Links 4')
+  })
 })

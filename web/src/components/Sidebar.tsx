@@ -349,42 +349,45 @@ export function Sidebar({
                       <h3 className="px-2.5 pb-1 text-[13px] font-medium text-subtle">
                         {group.name}
                       </h3>
-                      {group.feeds.map((feed) => (
-                        <button
-                          key={feed.id}
-                          type="button"
-                          data-testid={`feed-row-${feed.id}`}
-                          aria-current={isSelected('feed', feed.id) ? 'page' : undefined}
-                          onClick={() => onSelectScope('feed', feed.id)}
-                          className={`${rowBase} ${isSelected('feed', feed.id) ? rowSelected : rowIdle}`}
-                        >
-                          {feed.error_count > 0 ? (
-                            <span
-                              role="img"
-                              title={feed.last_error || 'Feed error'}
-                              aria-label={`Error: ${feed.last_error || 'feed error'}`}
-                              className="h-2 w-2 shrink-0 rounded-full bg-crimson"
-                            />
-                          ) : null}
-                          <span
-                            className={`min-w-0 flex-1 truncate ${
-                              feed.paused ? 'text-subtle' : ''
-                            }`}
+                      {group.feeds.map((feed) => {
+                        const showPaused = feed.paused && feed.kind !== 'social'
+                        return (
+                          <button
+                            key={feed.id}
+                            type="button"
+                            data-testid={`feed-row-${feed.id}`}
+                            aria-current={isSelected('feed', feed.id) ? 'page' : undefined}
+                            onClick={() => onSelectScope('feed', feed.id)}
+                            className={`${rowBase} ${isSelected('feed', feed.id) ? rowSelected : rowIdle}`}
                           >
-                            {feed.title}
-                          </span>{' '}
-                          {feed.paused ? (
-                            <>
-                              <span className="shrink-0 text-[13px] italic text-subtle">
-                                Paused
-                              </span>{' '}
-                            </>
-                          ) : null}
-                          <span className="shrink-0 text-[13px] tabular-nums text-muted">
-                            {feed.unread_count}
-                          </span>
-                        </button>
-                      ))}
+                            {feed.error_count > 0 ? (
+                              <span
+                                role="img"
+                                title={feed.last_error || 'Feed error'}
+                                aria-label={`Error: ${feed.last_error || 'feed error'}`}
+                                className="h-2 w-2 shrink-0 rounded-full bg-crimson"
+                              />
+                            ) : null}
+                            <span
+                              className={`min-w-0 flex-1 truncate ${
+                                showPaused ? 'text-subtle' : ''
+                              }`}
+                            >
+                              {feed.title}
+                            </span>{' '}
+                            {showPaused ? (
+                              <>
+                                <span className="shrink-0 text-[13px] italic text-subtle">
+                                  Paused
+                                </span>{' '}
+                              </>
+                            ) : null}
+                            <span className="shrink-0 text-[13px] tabular-nums text-muted">
+                              {feed.unread_count}
+                            </span>
+                          </button>
+                        )
+                      })}
                     </div>
                   ))
                 )}

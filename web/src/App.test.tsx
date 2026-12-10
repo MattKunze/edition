@@ -3592,4 +3592,103 @@ describe('App', () => {
       include_replies: false,
     })
   })
+
+  it('TestDisconnectingSocialSourceWhileViewingSocialLinkFeedResetsScopeToAllUnread', async () => {
+    let feedbackConnected = true
+    const feedbackSource: SocialSource = {
+      id: 30,
+      platform: 'feedback',
+      account_id: 'https://feedback.example:8444',
+      handle: 'Feedback (feedback.example)',
+      service_url: 'https://feedback.example:8444',
+      auth_mode: 'token',
+      config: {
+        voice_scope: 'follows_and_network',
+        include_reposts: true,
+        include_replies: false,
+        show_inline_desktop: true,
+        discovered_sources: [
+          {
+            platform: 'x',
+            kind: 'following',
+            title: 'X Following',
+            slug: 'following',
+            stored_item_count: 10,
+          },
+        ],
+      },
+      follows_count: 0,
+      error_count: 0,
+      enabled: true,
+      created_at: '2026-12-09T09:00:00Z',
+      updated_at: '2026-12-09T09:00:00Z',
+    }
+    const xFeed = {
+      id: 50,
+      kind: 'social',
+      title: 'X Links',
+      url: 'edition://social-links/x',
+      category_id: 9,
+      category_name: 'Social Links',
+      unread_count: 3,
+      error_count: 0,
+      paused: false,
+    }
+
+    const fetchMock = await renderLoadedApp(
+      readerRoutes({
+        'GET /api/sidebar': () =>
+          jsonResponse({
+            ...clone(sidebarFixture),
+            social_connected: feedbackConnected,
+            social_unread: feedbackConnected ? 3 : 0,
+            categories: feedbackConnected
+              ? [...sidebarFixture.categories, { id: 9, name: 'Social Links' }]
+              : clone(sidebarFixture.categories),
+            feeds: feedbackConnected
+              ? [...clone(sidebarFixture.feeds), xFeed]
+              : clone(sidebarFixture.feeds),
+          }),
+        'GET /api/social/sources': () =>
+          jsonResponse({
+            sources: feedbackConnected ? [clone(feedbackSource)] : [],
+            muted_accounts: [],
+          }),
+        'DELETE /api/social/sources/30': () => {
+          feedbackConnected = false
+          return jsonResponse({ status: 'disconnected' })
+        },
+      }),
+    )
+
+    const sidebar = screen.getByTestId('sidebar')
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'Feeds' }))
+    fireEvent.click(within(sidebar).getByTestId('feed-row-50'))
+
+    await waitFor(() =>
+      expect(screen.getAllByRole('heading', { name: 'X Links' }).length).toBeGreaterThan(0),
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Social settings' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' })
+    const card = await within(dialog).findByTestId('social-source-30')
+    fetchMock.mockClear()
+
+    fireEvent.click(within(card).getByRole('button', { name: 'Disconnect' }))
+    fireEvent.click(within(card).getByRole('button', { name: 'Confirm disconnect' }))
+
+    await waitFor(() =>
+      expect(within(dialog).queryByTestId('social-source-30')).not.toBeInTheDocument(),
+    )
+    await waitFor(() =>
+      expect(screen.getAllByRole('heading', { name: 'All Unread' }).length).toBeGreaterThan(0),
+    )
+    expect(screen.queryByRole('heading', { name: 'X Links' })).not.toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.some(([input]) => {
+        const url = new URL(String(input), 'http://localhost')
+        return url.pathname === '/api/stream' && url.searchParams.get('scope') === 'all'
+      }),
+    ).toBe(true)
+  })
 })

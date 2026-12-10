@@ -155,7 +155,7 @@ func queryAll[T any](ctx context.Context, q db.Querier, query string, scan func(
 	return out, rows.Err()
 }
 
-const selectSocialSourceSQL = `SELECT ss.id, ss.platform, ss.account_id, ss.handle, ss.service_url, ss.auth_mode, ss.config_json, (SELECT count(*) FROM social_follows sf WHERE sf.source_id = ss.id), ss.last_post_at, ss.follows_synced_at, ss.last_synced_at, ss.last_error, ss.error_count, ss.enabled, ss.created_at, ss.updated_at FROM social_sources ss`
+const selectSocialSourceSQL = `SELECT ss.id, ss.platform, ss.account_id, ss.handle, ss.service_url, ss.auth_mode, ss.config_json, (SELECT COUNT(DISTINCT sf.account_id) FROM social_follows sf WHERE sf.source_id = ss.id), ss.last_post_at, ss.follows_synced_at, ss.last_synced_at, ss.last_error, ss.error_count, ss.enabled, ss.created_at, ss.updated_at FROM social_sources ss`
 
 func scanSocialSource(row rowScanner) (model.SocialSource, error) {
 	var src model.SocialSource
@@ -662,9 +662,11 @@ func (s *SocialService) ingestItemsTx(ctx context.Context, tx *db.Tx, sourceID i
 
 func sourceKindRank(k string) int {
 	switch k {
+	case "mentions", "replies":
+		return 4
 	case "following":
 		return 3
-	case "list", "mentions", "replies", "bookmarks", "profile":
+	case "list", "bookmarks", "profile":
 		return 2
 	case "search":
 		return 1
@@ -1366,14 +1368,22 @@ func buildStoryVoicesSummary(rows []voiceAttachmentRow, allowNetwork bool, cache
 	t2 := func(v model.SocialVoice) float64 {
 		return float64(v.LikeCount + 2*v.QuoteCount + v.RepostCount)
 	}
+	voiceTier := func(r voiceAttachmentRow) int {
+		if r.voice.IsFollowed {
+			return 2
+		}
+		if isCuratedFeedbackKind(r.sourceKind) {
+			return 1
+		}
+		return 0
+	}
 	slices.SortFunc(inlineCand, func(a, b voiceAttachmentRow) int {
 		sa, sb := t2(a.voice), t2(b.voice)
 		if a.voice.IsFollowed && b.voice.IsFollowed {
 			sa, sb = t1(a.voice), t1(b.voice)
 		}
 		return cmp.Or(
-			cmp.Compare(b2i(b.voice.IsFollowed), b2i(a.voice.IsFollowed)),
-			cmp.Compare(b2i(isCuratedFeedbackKind(b.sourceKind)), b2i(isCuratedFeedbackKind(a.sourceKind))),
+			cmp.Compare(voiceTier(b), voiceTier(a)),
 			cmp.Compare(sb, sa),
 			b.voice.PostedAt.Compare(a.voice.PostedAt),
 		)

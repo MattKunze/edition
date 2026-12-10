@@ -1948,7 +1948,7 @@ function Reader({
         onDisconnectSocialSource={async (id) => {
           await apiClient.disconnectSocialSource(id)
           await store.refreshSidebar()
-          if (store.scope === 'social') selectScope('all', null)
+          if (store.scope === 'social' || isActiveSocialFeed) selectScope('all', null)
           else await store.refresh()
         }}
         onSyncSocialSource={async (id) => {

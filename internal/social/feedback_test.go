@@ -155,6 +155,17 @@ func TestParseFeedbackInput(t *testing.T) {
 			rawURL:  "   ",
 			secrets: []string{tok},
 		},
+		{
+			name:    "malformed single segment feeds url with invalid escape",
+			rawURL:  "https://feedback.example/feeds/secret-tok-123%ZZ",
+			secrets: []string{"secret-tok-123"},
+		},
+		{
+			name:     "invalid scheme matching token",
+			rawURL:   "secret-tok-123://feedback.example/feeds/" + tok + "/all.opml",
+			rawToken: "secret-tok-123",
+			secrets:  []string{"secret-tok-123", tok},
+		},
 	}
 
 	for _, tc := range errCases {
