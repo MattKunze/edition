@@ -21,7 +21,7 @@ Built as a single static Go binary with an embedded React and TypeScript web app
 - **Offline-first PWA and fast keyboard navigation:** Desktop gives you Google Reader keyboard speed (`j`/`k` smart paging, `n`/`p` story jumping, `→`/`←` inline source expansion, `g t` quick switcher, `/` search). A background Web Worker syncs your Front Page, streams, hydrated articles, and saved queue into IndexedDB for instant offline reading on phones, tablets, and iPhone Duo, with configurable swipe gestures and no push notifications.
 - **Category-organized feed management and FreshRSS migration:** Two-pane feed directory with drag-and-drop recategorization, inline name/URL/category editing, an **Issues** view for failing feeds, non-destructive unsubscribe, OPML 2.0 import and export, and full FreshRSS SQLite history import.
 - **Passkeys, password onboarding, and device login:** First-run browser onboarding protects your instance by default, offers WebAuthn passkeys over HTTPS or `localhost`, and supports RFC 8628 device-code login (`/device`) plus hashed Bearer tokens for CLI tools and Shortcuts.
-- **Bluesky and JSON Feed social context:** Connect your Bluesky handle and an App Password under **Manage Feeds -> Social**, or add an external JSON Feed 1.1 social source (such as [Feedback](https://github.com/obra/feedback) for X, Threads, and LinkedIn). Edition imports shared links (deduplicated against RSS and Saved items), clusters substantive linkless commentary onto matching stories and topics, and surfaces member reporting alongside social commentary in a collapsible **Articles & social** drawer beneath each story with per-account mute and undo.
+- **Bluesky, Feedback, and JSON Feed social context:** Connect your Bluesky handle and an App Password, paste one [Feedback](https://github.com/obra/feedback) connection URL (for X, Threads, and LinkedIn), or add another JSON Feed 1.1 source under **Settings -> Social**. Edition promotes shared links into first-class per-platform feeds (`X Links`, `Threads Links`, `LinkedIn Links`, `Bluesky Links`), deduplicates against RSS and Saved items, clusters substantive linkless commentary onto matching stories and topics, and surfaces member reporting alongside social commentary in a collapsible **Articles & social** drawer beneath each story with per-account mute and undo.
 
 ## Screenshots
 
@@ -82,6 +82,21 @@ flowchart LR
 [Follow the setup tutorial](docs/setup.md) to start a local reader, check `/api/health`, create your account, and subscribe to your first feed. The stock Compose file listens on every host interface (`0.0.0.0`) with first-run account onboarding enabled by default; the tutorial binds it to `127.0.0.1` before first launch and keeps your database in the `edition_data` volume.
 
 An agent can follow [`llms.txt`](llms.txt) on your behalf. Feed reading and Read It Later work without a LunaRoute key. Add one for Front Page editions, generated story briefings, topic discovery, and Previous Coverage.
+
+### Connecting Feedback on the same Linux host with Tailscale Serve
+
+If you run Edition and [Feedback](https://github.com/obra/feedback) on separate machines or behind a reverse proxy that binds `0.0.0.0:443` (such as Caddy or Nginx), paste Feedback's **Copy Connection URL** directly into **Settings -> Social -> Connect Feedback** with the stock `compose.yaml`.
+
+If you run both containers on the **same Linux host** behind `tailscale serve`, `tailscaled` binds its Serve ports specifically to `tailscale0`, so default Docker bridge containers on that host receive `connection refused` when dialing `https://<your-host>.<your-tailnet>.ts.net:8444`. Set `EDITION_ALLOW_PRIVATE_FEEDS=true` in `.env` and add a local `compose.override.yaml` (gitignored) so Edition shares the host network on Linux:
+
+```yaml
+services:
+  edition:
+    network_mode: host
+    ports: !reset []
+```
+
+Then run `docker compose up -d`. Keep the stock bridge `compose.yaml` on macOS and Windows Docker Desktop, where `network_mode: host` binds inside Docker's Linux VM.
 
 ## Configuration
 

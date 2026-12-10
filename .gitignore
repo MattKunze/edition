@@ -1,5 +1,6 @@
-# Local environment (secrets)
+# Local environment (secrets) and host-specific Compose overrides
 .env
+compose.override.yaml
 
 # Built server binary and release archives
 /edition
