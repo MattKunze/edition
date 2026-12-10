@@ -1136,3 +1136,148 @@ func TestMarkStreamReadPerPlatformSocialLinkFeed(t *testing.T) {
 		t.Error("future promoted article still unread after MarkStreamReadAll")
 	}
 }
+
+// TestMarkStreamReadSocialScope proves the social stream scope marks social
+// feed articles, socially attached articles, and every member of a social
+// story cluster, while skipping muted, backlink-only, unrelated, manual, and
+// future-dated articles.
+func TestMarkStreamReadSocialScope(t *testing.T) {
+	ctx, cancel := testContext(t)
+	defer cancel()
+	d := db.NewTestDB(t)
+	svc := service.NewMutationService(d, nil)
+	streamSvc := service.NewStreamService(d)
+
+	now := time.Now().UTC()
+	before := now.Add(-time.Minute)
+	past := before.Add(-time.Hour)
+	future := now.Add(time.Hour)
+
+	rssFeed := insertFeed(t, ctx, d, "https://social-scope.example/feed")
+	xFeed := insertID(t, d, `INSERT INTO feeds (kind, url, title, paused) VALUES ('social', 'edition://social-links/x', 'X Links', 1) RETURNING id`)
+	var legacyFeed, manualFeed int64
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE url = 'edition://social-links'`).Scan(&legacyFeed); err != nil {
+		t.Fatalf("load legacy social feed: %v", err)
+	}
+	if err := d.QueryRow(ctx, `SELECT id FROM feeds WHERE kind = 'manual'`).Scan(&manualFeed); err != nil {
+		t.Fatalf("load manual feed: %v", err)
+	}
+
+	xArticle := insertArticle(t, ctx, d, xFeed, articleSeed{guid: "social-x", publishedAt: past})
+	legacyArticle := insertArticle(t, ctx, d, legacyFeed, articleSeed{guid: "social-legacy", publishedAt: past})
+	followedArticle := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "social-followed", publishedAt: past})
+	unfollowedLinkArticle := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "social-unfollowed-link", publishedAt: past})
+	clusterAttachedArticle := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "social-cluster-attached", publishedAt: past})
+	clusterSiblingArticle := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "social-cluster-sibling", publishedAt: past})
+	futureArticle := insertArticle(t, ctx, d, xFeed, articleSeed{guid: "social-future", publishedAt: future})
+	backlinkArticle := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "social-backlink", publishedAt: past})
+	mutedArticle := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "social-muted", publishedAt: past})
+	unrelatedArticle := insertArticle(t, ctx, d, rssFeed, articleSeed{guid: "social-unrelated", publishedAt: past})
+	manualArticle := seedSavedArticle(t, d, manualFeed, "Social Scope Manual", past, false, true, &now, `null`, "ok", "<p>manual</p>")
+	insertCluster(t, ctx, d, []int64{clusterAttachedArticle, clusterSiblingArticle})
+
+	followedAccount := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('bluesky', 'did:followed', 'followed.example', 1, 0) RETURNING id`)
+	unfollowedAccount := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('bluesky', 'did:unfollowed', 'unfollowed.example', 0, 0) RETURNING id`)
+	mutedAccount := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('bluesky', 'did:muted', 'muted.example', 1, 1) RETURNING id`)
+	backlinkAccount := insertID(t, d, `INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted) VALUES ('bluesky', 'did:backlink', 'backlink.example', 0, 0) RETURNING id`)
+
+	followedPost := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, posted_at) VALUES ('bluesky', 'post:followed', ?, 'https://bsky.app/profile/followed.example/post/1', 'Followed share', 'timeline', ?) RETURNING id`, followedAccount, db.FormatTime(past))
+	unfollowedPost := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, posted_at) VALUES ('bluesky', 'post:unfollowed', ?, 'https://bsky.app/profile/unfollowed.example/post/1', 'Feedback bookmark', 'timeline', ?) RETURNING id`, unfollowedAccount, db.FormatTime(past))
+	mutedPost := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, posted_at) VALUES ('bluesky', 'post:muted', ?, 'https://bsky.app/profile/muted.example/post/1', 'Muted share', 'timeline', ?) RETURNING id`, mutedAccount, db.FormatTime(past))
+	backlinkPost := insertID(t, d, `INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, posted_at) VALUES ('bluesky', 'post:backlink', ?, 'https://bsky.app/profile/backlink.example/post/1', 'Backlink share', 'backlink', ?) RETURNING id`, backlinkAccount, db.FormatTime(past))
+
+	if _, err := d.Exec(ctx, `INSERT INTO social_post_attachments (social_post_id, article_id, canonical_url, match_kind) VALUES
+		(?, ?, 'https://social-scope.example/followed', 'link'),
+		(?, ?, 'https://social-scope.example/cluster-attached', 'link'),
+		(?, ?, 'https://social-scope.example/unfollowed-link', 'link'),
+		(?, ?, 'https://social-scope.example/muted', 'link'),
+		(?, ?, 'https://social-scope.example/backlink', 'link')`,
+		followedPost, followedArticle,
+		followedPost, clusterAttachedArticle,
+		unfollowedPost, unfollowedLinkArticle,
+		mutedPost, mutedArticle,
+		backlinkPost, backlinkArticle); err != nil {
+		t.Fatalf("seed social attachments: %v", err)
+	}
+
+	sidebarBefore, err := streamSvc.GetSidebar(ctx)
+	if err != nil {
+		t.Fatalf("GetSidebar before: %v", err)
+	}
+	if sidebarBefore.SocialUnread != 6 {
+		t.Fatalf("SocialUnread before = %d, want 6", sidebarBefore.SocialUnread)
+	}
+
+	want := []int64{xArticle, legacyArticle, followedArticle, unfollowedLinkArticle, clusterAttachedArticle, clusterSiblingArticle}
+	slices.Sort(want)
+	got, err := svc.MarkStreamRead(ctx, "social", 0, before)
+	if err != nil {
+		t.Fatalf("MarkStreamRead(social): %v", err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("MarkStreamRead(social) ids = %v, want %v", got, want)
+	}
+	for _, id := range want {
+		state := loadArticleState(t, ctx, d, id)
+		if !state.isRead || state.readAt == nil {
+			t.Errorf("article %d state = (is_read=%v, read_at=%v), want read with a timestamp", id, state.isRead, state.readAt)
+		}
+	}
+	for _, id := range []int64{backlinkArticle, mutedArticle, unrelatedArticle, manualArticle, futureArticle} {
+		state := loadArticleState(t, ctx, d, id)
+		if state.isRead {
+			t.Errorf("article %d is_read = true after MarkStreamRead(social), want false", id)
+		}
+		if state.readAt != nil {
+			t.Errorf("article %d read_at = %v after MarkStreamRead(social), want NULL", id, state.readAt)
+		}
+	}
+	sidebarAfter, err := streamSvc.GetSidebar(ctx)
+	if err != nil {
+		t.Fatalf("GetSidebar after: %v", err)
+	}
+	if sidebarAfter.SocialUnread != 1 {
+		t.Errorf("SocialUnread after = %d, want 1 (the future social article)", sidebarAfter.SocialUnread)
+	}
+
+	restored, err := svc.SetArticlesReadBulk(ctx, got, false)
+	if err != nil {
+		t.Fatalf("SetArticlesReadBulk(undo social): %v", err)
+	}
+	if restored != len(want) {
+		t.Fatalf("SetArticlesReadBulk(undo social) restored %d articles, want %d", restored, len(want))
+	}
+	for _, id := range want {
+		state := loadArticleState(t, ctx, d, id)
+		if state.isRead || state.readAt != nil {
+			t.Errorf("article %d state = (is_read=%v, read_at=%v) after undo, want unread with no timestamp", id, state.isRead, state.readAt)
+		}
+	}
+
+	allWant := append(slices.Clone(want), futureArticle)
+	slices.Sort(allWant)
+	allGot, err := svc.MarkStreamReadAll(ctx, "social", 0)
+	if err != nil {
+		t.Fatalf("MarkStreamReadAll(social): %v", err)
+	}
+	if !slices.Equal(allGot, allWant) {
+		t.Fatalf("MarkStreamReadAll(social) ids = %v, want %v", allGot, allWant)
+	}
+	for _, id := range allWant {
+		if state := loadArticleState(t, ctx, d, id); !state.isRead {
+			t.Errorf("article %d is_read = false after MarkStreamReadAll(social), want true", id)
+		}
+	}
+	for _, id := range []int64{backlinkArticle, mutedArticle, unrelatedArticle, manualArticle} {
+		if state := loadArticleState(t, ctx, d, id); state.isRead {
+			t.Errorf("article %d is_read = true after MarkStreamReadAll(social), want false", id)
+		}
+	}
+	sidebarFinal, err := streamSvc.GetSidebar(ctx)
+	if err != nil {
+		t.Fatalf("GetSidebar final: %v", err)
+	}
+	if sidebarFinal.SocialUnread != 0 {
+		t.Errorf("SocialUnread after MarkStreamReadAll(social) = %d, want 0", sidebarFinal.SocialUnread)
+	}
+}

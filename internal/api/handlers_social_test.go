@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -138,6 +139,7 @@ func newSocialTestHarness(t *testing.T, withSocial bool) *socialTestHarness {
 		Auth:        auth,
 		AuthService: authService,
 		Stream:      stream,
+		Mutations:   service.NewMutationService(d, nil),
 		Feeds:       service.NewFeedService(d, nil, nil, &sqlOPMLCodec{db: d}),
 		Topics:      service.NewTopicService(d, nil),
 		Tokens:      tokens,
@@ -669,5 +671,114 @@ func TestFeedbackSocialAPI(t *testing.T) {
 	authTestDecode(t, body, &listOut)
 	if len(listOut.Sources) != 1 || len(listOut.Sources[0].Config.DiscoveredSources) != 2 {
 		t.Fatalf("list sources = %+v, want 1 source with 2 discovered_sources", listOut.Sources)
+	}
+}
+
+// TestMarkAllSocialReadHTTP proves POST /api/stream/mark-all-read with
+// scope=social and all=true marks the social stream, returns the affected
+// article ids, and drives the sidebar social unread count to zero.
+func TestMarkAllSocialReadHTTP(t *testing.T) {
+	h := newSocialTestHarness(t, true)
+	ctx := context.Background()
+	client := &http.Client{}
+	now := time.Now().UTC()
+	past := now.Add(-time.Hour)
+	future := now.Add(time.Hour)
+
+	var legacyFeedID int64
+	if err := h.db.QueryRow(ctx, `SELECT id FROM feeds WHERE url = 'edition://social-links'`).Scan(&legacyFeedID); err != nil {
+		t.Fatalf("load legacy social feed: %v", err)
+	}
+	var rssFeedID int64
+	if err := h.db.WriteQueryRow(ctx, `INSERT INTO feeds (kind, url, title) VALUES ('rss', 'https://mark-social-api.example/feed', 'Mark Social API') RETURNING id`).Scan(&rssFeedID); err != nil {
+		t.Fatalf("insert rss feed: %v", err)
+	}
+
+	insertAPITestArticle := func(feedID int64, guid string, publishedAt time.Time) int64 {
+		t.Helper()
+		var id int64
+		if err := h.db.WriteQueryRow(ctx, `INSERT INTO articles (feed_id, guid, url, title, published_at) VALUES (?, ?, ?, ?, ?) RETURNING id`,
+			feedID, guid, "https://example.com/"+guid, "Article "+guid, db.FormatTime(publishedAt)).Scan(&id); err != nil {
+			t.Fatalf("insert article %q: %v", guid, err)
+		}
+		return id
+	}
+	socialArticle := insertAPITestArticle(legacyFeedID, "api-social-feed", past)
+	followedArticle := insertAPITestArticle(rssFeedID, "api-social-followed", past)
+	futureArticle := insertAPITestArticle(rssFeedID, "api-social-future", future)
+	clusterMember := insertAPITestArticle(rssFeedID, "api-social-cluster-member", past)
+	clusterSibling := insertAPITestArticle(rssFeedID, "api-social-cluster-sibling", past)
+	unrelatedArticle := insertAPITestArticle(rssFeedID, "api-social-unrelated", past)
+
+	var clusterID int64
+	if err := h.db.WriteQueryRow(ctx, `
+		INSERT INTO story_clusters (headline, first_published_at, last_published_at, article_count)
+		VALUES ('API social cluster', ?, ?, 2)
+		RETURNING id`, db.FormatTime(past), db.FormatTime(past)).Scan(&clusterID); err != nil {
+		t.Fatalf("insert cluster: %v", err)
+	}
+	if _, err := h.db.Exec(ctx, `
+		INSERT INTO story_cluster_articles (cluster_id, article_id) VALUES (?, ?), (?, ?)`,
+		clusterID, clusterMember, clusterID, clusterSibling); err != nil {
+		t.Fatalf("link cluster articles: %v", err)
+	}
+
+	var accountID int64
+	if err := h.db.WriteQueryRow(ctx, `
+		INSERT INTO social_accounts (platform, remote_id, handle, is_followed, muted)
+		VALUES ('bluesky', 'did:api-followed', 'api-followed.example', 1, 0)
+		RETURNING id`).Scan(&accountID); err != nil {
+		t.Fatalf("insert social account: %v", err)
+	}
+	var postID int64
+	if err := h.db.WriteQueryRow(ctx, `
+		INSERT INTO social_posts (platform, remote_id, author_id, post_url, text, ingest_origin, posted_at)
+		VALUES ('bluesky', 'post:api-followed', ?, 'https://bsky.app/profile/api-followed.example/post/1', 'Followed share', 'timeline', ?)
+		RETURNING id`, accountID, db.FormatTime(past)).Scan(&postID); err != nil {
+		t.Fatalf("insert social post: %v", err)
+	}
+	if _, err := h.db.Exec(ctx, `
+		INSERT INTO social_post_attachments (social_post_id, article_id, canonical_url, match_kind) VALUES
+			(?, ?, 'https://example.com/api-social-followed', 'link'),
+			(?, ?, 'https://example.com/api-social-future', 'link'),
+			(?, ?, 'https://example.com/api-social-cluster-member', 'link')`,
+		postID, followedArticle, postID, futureArticle, postID, clusterMember); err != nil {
+		t.Fatalf("seed social attachments: %v", err)
+	}
+
+	resp, body := authTestRequest(t, client, http.MethodGet, h.server.URL+"/api/sidebar", nil, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusOK)
+	var sidebar model.SidebarData
+	authTestDecode(t, body, &sidebar)
+	if sidebar.SocialUnread != 4 {
+		t.Fatalf("SocialUnread before = %d, want 4", sidebar.SocialUnread)
+	}
+
+	resp, body = authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/stream/mark-all-read",
+		map[string]any{"scope": "social", "all": true}, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusOK)
+	var marked struct {
+		AffectedArticleIDs []int64 `json:"affected_article_ids"`
+	}
+	authTestDecode(t, body, &marked)
+	want := []int64{socialArticle, followedArticle, futureArticle, clusterMember, clusterSibling}
+	slices.Sort(want)
+	if !slices.Equal(marked.AffectedArticleIDs, want) {
+		t.Fatalf("affected_article_ids = %v, want %v", marked.AffectedArticleIDs, want)
+	}
+
+	resp, body = authTestRequest(t, client, http.MethodGet, h.server.URL+"/api/sidebar", nil, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusOK)
+	var sidebarAfter model.SidebarData
+	authTestDecode(t, body, &sidebarAfter)
+	if sidebarAfter.SocialUnread != 0 {
+		t.Errorf("SocialUnread after mark-all social = %d, want 0", sidebarAfter.SocialUnread)
+	}
+	var unrelatedRead bool
+	if err := h.db.QueryRow(ctx, `SELECT is_read FROM articles WHERE id = ?`, unrelatedArticle).Scan(&unrelatedRead); err != nil {
+		t.Fatalf("load unrelated article read state: %v", err)
+	}
+	if unrelatedRead {
+		t.Error("mark-all social marked an unrelated RSS article read")
 	}
 }

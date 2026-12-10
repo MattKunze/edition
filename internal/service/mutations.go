@@ -112,9 +112,9 @@ func (s *MutationService) SetClusterRead(ctx context.Context, clusterID int64, i
 
 // MarkStreamRead marks currently unread articles at or before before as read
 // for the given stream and returns the newly marked article ids sorted
-// ascending. A zero before means now. Scope is "all", "topic", or "feed";
-// "topic" and "feed" require a positive scopeID. Anything else returns
-// ErrInvalidInput.
+// ascending. A zero before means now. Scope is "all", "topic", "feed", or
+// "social"; "topic" and "feed" require a positive scopeID. Anything else
+// returns ErrInvalidInput.
 //
 // The topic scope also clears every unread member of a story cluster that has
 // at least one member assigned to the topic, including members not tagged with
@@ -187,6 +187,14 @@ func (s *MutationService) markStreamRead(ctx context.Context, scope string, scop
 			predicate = "articles.feed_id = ?"
 			args = append(args, scopeID)
 		}
+	case "social":
+		predicate = `(` + socialArticleMatchSQLFor("articles") + ` OR EXISTS (
+			SELECT 1
+			FROM story_cluster_articles social_member
+			JOIN story_clusters sc ON sc.id = social_member.cluster_id
+			WHERE social_member.article_id = articles.id
+			  AND ` + socialClusterMatchSQL + `
+		))`
 	default:
 		return nil, ErrInvalidInput
 	}

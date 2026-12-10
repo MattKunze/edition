@@ -92,9 +92,17 @@ func platformLinkFeedPredicateSQL(articleAlias string) string {
 	))`, articleAlias)
 }
 
-const (
-	socialClusterMatchSQL  = `(EXISTS (SELECT 1 FROM story_cluster_articles m JOIN articles ma ON ma.id = m.article_id JOIN feeds mf ON mf.id = ma.feed_id WHERE m.cluster_id = sc.id AND mf.kind = 'social') OR EXISTS (SELECT 1 FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id LEFT JOIN story_cluster_articles m ON m.article_id = spa.article_id WHERE sa.muted = 0 AND (sa.is_followed = 1 OR (spa.match_kind IN ('link', 'quote_link') AND sp.ingest_origin != 'backlink')) AND (spa.cluster_id = sc.id OR m.cluster_id = sc.id)))`
-	socialArticleMatchSQL  = `(f.kind = 'social' OR EXISTS (SELECT 1 FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id WHERE spa.article_id = a.id AND sa.muted = 0 AND (sa.is_followed = 1 OR (spa.match_kind IN ('link', 'quote_link') AND sp.ingest_origin != 'backlink'))))`
+const socialClusterMatchSQL = `(EXISTS (SELECT 1 FROM story_cluster_articles m JOIN articles ma ON ma.id = m.article_id JOIN feeds mf ON mf.id = ma.feed_id WHERE m.cluster_id = sc.id AND mf.kind = 'social') OR EXISTS (SELECT 1 FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id LEFT JOIN story_cluster_articles m ON m.article_id = spa.article_id WHERE sa.muted = 0 AND (sa.is_followed = 1 OR (spa.match_kind IN ('link', 'quote_link') AND sp.ingest_origin != 'backlink')) AND (spa.cluster_id = sc.id OR m.cluster_id = sc.id)))`
+
+// socialArticleMatchSQLFor returns the predicate matching an article aliased
+// articleAlias to the social stream. The feed kind check stays inside the
+// predicate so callers can reuse it without joining feeds.
+func socialArticleMatchSQLFor(articleAlias string) string {
+	return fmt.Sprintf(`(%[1]s.feed_id IN (SELECT id FROM feeds WHERE kind = 'social') OR EXISTS (SELECT 1 FROM social_post_attachments spa JOIN social_posts sp ON sp.id = spa.social_post_id JOIN social_accounts sa ON sa.id = sp.author_id WHERE spa.article_id = %[1]s.id AND sa.muted = 0 AND (sa.is_followed = 1 OR (spa.match_kind IN ('link', 'quote_link') AND sp.ingest_origin != 'backlink'))))`, articleAlias)
+}
+
+var (
+	socialArticleMatchSQL  = socialArticleMatchSQLFor("a")
 	sidebarSocialUnreadSQL = `SELECT ((SELECT count(*) FROM story_clusters sc WHERE EXISTS (SELECT 1 FROM story_cluster_articles sca JOIN articles a ON a.id = sca.article_id WHERE sca.cluster_id = sc.id AND NOT a.is_read) AND ` + socialClusterMatchSQL + `) + (SELECT count(*) FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE NOT a.is_read AND f.kind != 'manual' AND NOT EXISTS (SELECT 1 FROM story_cluster_articles sca WHERE sca.article_id = a.id) AND ` + socialArticleMatchSQL + `))`
 )
 
