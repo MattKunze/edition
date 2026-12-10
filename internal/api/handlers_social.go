@@ -1,11 +1,18 @@
 package api
 
 import (
+	"errors"
 	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
 
 	"github.com/obra/edition/internal/model"
 	"github.com/obra/edition/internal/service"
+	"github.com/obra/edition/internal/social"
 )
+
+var reRedactFeedbackPath = regexp.MustCompile(`(/feeds/)[^/?#\s"]+`)
 
 func (h *handlers) requireSocial(w http.ResponseWriter) bool {
 	if h.social == nil {
@@ -90,6 +97,22 @@ func (h *handlers) connectFeedback(w http.ResponseWriter, r *http.Request) {
 	}
 	source, err := h.social.ConnectFeedback(r.Context(), body)
 	if err != nil {
+		if errors.Is(err, service.ErrInvalidInput) {
+			detail := strings.TrimSpace(strings.TrimPrefix(err.Error(), service.ErrInvalidInput.Error()+": "))
+			detail = social.RedactFeedURL(detail)
+			detail = reRedactFeedbackPath.ReplaceAllString(detail, "${1}***")
+			if tok := strings.TrimSpace(body.Token); len(tok) >= 4 {
+				detail = strings.ReplaceAll(detail, tok, "***")
+				if escaped := url.PathEscape(tok); len(escaped) >= 4 && escaped != tok {
+					detail = strings.ReplaceAll(detail, escaped, "***")
+				}
+			}
+			if detail == "" {
+				detail = service.ErrInvalidInput.Error()
+			}
+			WriteError(w, http.StatusBadRequest, detail)
+			return
+		}
 		writeServiceError(w, err)
 		return
 	}

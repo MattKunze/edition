@@ -618,6 +618,25 @@ func TestFeedbackSocialAPI(t *testing.T) {
 	resp, body = authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/feedback",
 		map[string]any{"url": "not-a-url"}, h.cookie, "")
 	authTestWantStatus(t, resp, body, http.StatusBadRequest)
+	var errOut struct {
+		Error string `json:"error"`
+	}
+	authTestDecode(t, body, &errOut)
+	if errOut.Error == "" || errOut.Error == "invalid input" || !strings.Contains(errOut.Error, "invalid feedback URL") {
+		t.Fatalf("bad URL error = %q, want specific invalid feedback URL detail", errOut.Error)
+	}
+
+	// Mismatched token -> 400 with diagnostic detail and no raw token.
+	resp, body = authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/feedback",
+		map[string]any{"url": h.bskySrv.URL + "/feeds/api-fb-tok-a/all.opml", "token": "api-fb-tok-b"}, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusBadRequest)
+	if strings.Contains(string(body), "api-fb-tok-a") || strings.Contains(string(body), "api-fb-tok-b") {
+		t.Fatalf("mismatched token error leaked token: %s", body)
+	}
+	authTestDecode(t, body, &errOut)
+	if !strings.Contains(errOut.Error, "does not match") {
+		t.Fatalf("mismatched token error = %q, want mismatch diagnostic", errOut.Error)
+	}
 
 	// Upstream error -> 400 without leaking token.
 	resp, body = authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/feedback",
@@ -625,6 +644,22 @@ func TestFeedbackSocialAPI(t *testing.T) {
 	authTestWantStatus(t, resp, body, http.StatusBadRequest)
 	if strings.Contains(string(body), "api-fb-err-tok") {
 		t.Fatalf("error response leaked token: %s", body)
+	}
+	authTestDecode(t, body, &errOut)
+	if !strings.Contains(errOut.Error, "fetch feedback manifest") || !strings.Contains(errOut.Error, "HTTP 500") {
+		t.Fatalf("upstream 500 error = %q, want fetch feedback manifest HTTP 500 detail", errOut.Error)
+	}
+
+	// Upstream 404 (wrong token) -> 400 with HTTP 404 detail and no raw token.
+	resp, body = authTestRequest(t, client, http.MethodPost, h.server.URL+"/api/social/sources/feedback",
+		map[string]any{"url": h.bskySrv.URL + "/feeds/api-fb-404-tok/all.opml"}, h.cookie, "")
+	authTestWantStatus(t, resp, body, http.StatusBadRequest)
+	if strings.Contains(string(body), "api-fb-404-tok") {
+		t.Fatalf("404 error response leaked token: %s", body)
+	}
+	authTestDecode(t, body, &errOut)
+	if !strings.Contains(errOut.Error, "fetch feedback manifest") || !strings.Contains(errOut.Error, "HTTP 404") {
+		t.Fatalf("upstream 404 error = %q, want fetch feedback manifest HTTP 404 detail", errOut.Error)
 	}
 
 	// Valid connect via tokenized all.opml -> 201 Created + zero token + discovered_sources.
