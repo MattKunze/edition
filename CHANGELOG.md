@@ -14,7 +14,7 @@ All notable user-facing changes to Edition are documented here. **Settings -> Re
 ### Fixed
 - **Mark all as read on Social Links:** Clicking **Mark all as read** in the combined **Social Links** view now marks all qualifying social articles and social story clusters read cleanly (with Undo support) while leaving unrelated RSS feeds, Saved articles, muted authors, and unfollowed backlinks untouched.
 - **Stream switches start at the top:** Switching topics, feeds, Social Links, Saved, or the Front Page now resets the viewport to the top of the new stream instead of keeping the scroll offset from the one you were reading.
-- **Finishing a stream marks the last story read:** Pressing `j` on the final entry (or `n`/`J` on the last story) now marks it read instead of doing nothing, so stepping through a stream with the keyboard no longer always leaves the last card unread.
+- **Finishing a stream marks the last story read:** Pressing `j` on the final entry (or `n`/`J` on the last story) now marks it read instead of doing nothing, so stepping through a stream with the keyboard no longer always leaves the last card unread. Marking a story read (with the keyboard or the **Mark read** button) also no longer bumps the cursor off the story that was just marked.
 
 ## 2026-12-09: Native Feedback Integration, Social Link Feeds, and Unified Settings
 

@@ -117,6 +117,50 @@ function sentinelObserver(): MockIntersectionObserver | undefined {
   )
 }
 
+function focusObservers(): MockIntersectionObserver[] {
+  return MockIntersectionObserver.instances.filter((observer) =>
+    observer.targets.some((target) =>
+      (target as HTMLElement).dataset?.focusKey?.startsWith('item-'),
+    ),
+  )
+}
+
+/**
+ * Delivers what a freshly created IntersectionObserver delivers in a real
+ * browser: one initial entry per observed target, reflecting current
+ * geometry. Simulates the end-of-stream case where the last card sits
+ * below the observation band and the previous card is the most visible
+ * one inside it.
+ */
+function deliverInitialFocusBurst(observers: MockIntersectionObserver[]): void {
+  const previousCard: Element | null = document.querySelector(
+    '[data-focus-key="item-1"]',
+  )
+  const lastCard: Element | null = document.querySelector(
+    '[data-focus-key="item-2"]',
+  )
+  if (!previousCard || !lastCard) return
+  for (const observer of observers) {
+    act(() => {
+      observer.callback(
+        [
+          {
+            isIntersecting: true,
+            intersectionRatio: 0.9,
+            target: previousCard,
+          } as IntersectionObserverEntry,
+          {
+            isIntersecting: false,
+            intersectionRatio: 0,
+            target: lastCard,
+          } as IntersectionObserverEntry,
+        ],
+        observer as unknown as IntersectionObserver,
+      )
+    })
+  }
+}
+
 async function flushAsyncWork(): Promise<void> {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -852,6 +896,47 @@ describe('App', () => {
       expect(postBody(fetchMock, '/api/articles/4/read')).toEqual({ is_read: true }),
     )
     expect(focusedKey()).toBe('item-2')
+  })
+
+  it('TestMarkingTheLastStoryReadByKeyboardKeepsFocusOnIt', async () => {
+    installIntersectionObserver()
+    const fetchMock = await renderLoadedApp()
+
+    fireEvent.click(screen.getByText('Linkblog Roundup'))
+    await waitFor(() => expect(focusedKey()).toBe('item-2'))
+    const observersBefore = focusObservers().length
+
+    fireEvent.keyDown(document, { key: 'j' })
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/articles/4/read')).toEqual({ is_read: true }),
+    )
+
+    // A read flip must not re-arm the scroll-follow observer: a fresh
+    // observer fires a synthetic initial-entry burst, and with the last
+    // card below the observation band that burst steals focus to the
+    // previous card.
+    deliverInitialFocusBurst(focusObservers().slice(observersBefore))
+    expect(focusedKey()).toBe('item-2')
+    expect(focusObservers()).toHaveLength(observersBefore)
+  })
+
+  it('TestClickingMarkReadOnTheLastStoryKeepsFocusOnIt', async () => {
+    installIntersectionObserver()
+    const fetchMock = await renderLoadedApp()
+
+    fireEvent.click(screen.getByText('Linkblog Roundup'))
+    await waitFor(() => expect(focusedKey()).toBe('item-2'))
+    const observersBefore = focusObservers().length
+
+    const lastCard = screen.getByText('Linkblog Roundup').closest('li') as HTMLElement
+    fireEvent.click(within(lastCard).getByRole('button', { name: 'Mark read' }))
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/articles/4/read')).toEqual({ is_read: true }),
+    )
+
+    deliverInitialFocusBurst(focusObservers().slice(observersBefore))
+    expect(focusedKey()).toBe('item-2')
+    expect(focusObservers()).toHaveLength(observersBefore)
   })
 
   it('TestNJumpSkipsSourcesAndMarksTheSkippedClusterRead', async () => {
