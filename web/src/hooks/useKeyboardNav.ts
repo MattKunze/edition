@@ -39,7 +39,11 @@ export interface KeyboardNavOptions {
   itemCount: number
   getSubCount: (itemIndex: number) => number
   onFocusChange: (target: FocusTarget) => void
-  /** Called with the card being left when linear focus moves forward. */
+  /**
+   * Called with the card being left when forward navigation (`j`, `n`, `J`)
+   * advances focus past it — including at the end of the stream, where the
+   * final card is marked read even though focus cannot move any further.
+   */
   onAdvancePast: (itemIndex: number) => void
   onExpand: () => void
   onCollapse: () => void
@@ -132,7 +136,12 @@ function stepDown(options: KeyboardNavOptions): void {
     target = { itemIndex: focus.itemIndex + 1, subIndex: null }
   }
 
-  if (!target) return
+  if (!target) {
+    // The stream ends here: nowhere further to move, but finishing the
+    // last card is still the read gesture, so mark it before bailing.
+    options.onAdvancePast(focus.itemIndex)
+    return
+  }
   if (target.itemIndex !== focus.itemIndex) {
     options.onAdvancePast(focus.itemIndex)
   }
@@ -190,7 +199,14 @@ function jumpStory(options: KeyboardNavOptions, delta: 1 | -1): void {
     Math.max(focus.itemIndex + delta, 0),
     options.itemCount - 1,
   )
-  if (nextIndex === focus.itemIndex) return
+  if (nextIndex === focus.itemIndex) {
+    // Already on the last (or first) story: no move happens, but forward
+    // navigation still marks the story being read as done.
+    if (delta > 0) {
+      options.onAdvancePast(focus.itemIndex)
+    }
+    return
+  }
   if (delta > 0) {
     options.onAdvancePast(focus.itemIndex)
   }

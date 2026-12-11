@@ -404,6 +404,20 @@ function Reader({
     })
   }, [items])
 
+  // Read flips rebuild the items array identity on every mark (the store
+  // updates optimistically), which would re-subscribe the scroll-follow
+  // observer below on each one — and a freshly created observer fires a
+  // synthetic initial-entry burst that re-asserts focus onto the most
+  // visible card, stealing the cursor off the card just marked (worst at
+  // the end of the stream, where the last card sits below the band and
+  // the previous card wins; observed live with both `j` and the Mark
+  // read button). Key the subscription on the observed story set instead:
+  // read flips keep the existing observer (real scroll entries keep
+  // flowing) and it only re-subscribes when stories actually enter or
+  // leave the stream.
+  const focusStorySignature = items
+    .map((item) => `${item.kind}:${item.id}`)
+    .join('|')
   useEffect(() => {
     if (typeof IntersectionObserver === 'undefined') return
     const nodes = Array.from(
@@ -432,7 +446,7 @@ function Reader({
       observer.observe(node)
     }
     return () => observer.disconnect()
-  }, [items])
+  }, [focusStorySignature])
 
   function selectScope(nextScope: StreamScope, nextScopeId?: number | null): void {
     store.selectScope(nextScope, nextScopeId ?? null)

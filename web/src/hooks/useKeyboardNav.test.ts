@@ -206,6 +206,29 @@ describe('useKeyboardNav', () => {
     })
   })
 
+  it('j marks the last story read when the stream has nowhere further to go', () => {
+    const { callbacks, send } = setup({ focus: { itemIndex: 2, subIndex: null } })
+    mountTarget('item-2', { top: 0, bottom: 200 })
+
+    send('j')
+
+    expect(callbacks.onFocusChange).not.toHaveBeenCalled()
+    expect(callbacks.onAdvancePast).toHaveBeenCalledWith(2)
+  })
+
+  it('j marks the last card read from its final source', () => {
+    const { callbacks, send } = setup({
+      focus: { itemIndex: 1, subIndex: 1 },
+      itemCount: 2,
+    })
+    mountTarget('sub-1-1', { top: 0, bottom: 200 })
+
+    send('j')
+
+    expect(callbacks.onFocusChange).not.toHaveBeenCalled()
+    expect(callbacks.onAdvancePast).toHaveBeenCalledWith(1)
+  })
+
   it('k smart-pages up clamped to the focused card top', () => {
     const { callbacks, scroll, navLock, send } = setup({
       focus: { itemIndex: 1, subIndex: null },
@@ -285,6 +308,19 @@ describe('useKeyboardNav', () => {
     send('n')
 
     expect(callbacks.onFocusChange).not.toHaveBeenCalled()
+  })
+
+  it('n and J mark the last story read when there is no next story', () => {
+    const { callbacks, send } = setup({ focus: { itemIndex: 2, subIndex: null } })
+
+    send('n')
+
+    expect(callbacks.onFocusChange).not.toHaveBeenCalled()
+    expect(callbacks.onAdvancePast).toHaveBeenCalledWith(2)
+
+    callbacks.onAdvancePast.mockClear()
+    send('J')
+    expect(callbacks.onAdvancePast).toHaveBeenCalledWith(2)
   })
 
   it('Shift+J and Shift+K jump stories', () => {
