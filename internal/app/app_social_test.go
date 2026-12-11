@@ -1098,4 +1098,43 @@ func TestSocialLinkNoiseBackfill(t *testing.T) {
 	if backfillJobsAfter != backfillJobs {
 		t.Errorf("backfill jobs after second boot = %d, want %d (flag prevents reruns)", backfillJobsAfter, backfillJobs)
 	}
+
+	// Operator-initiated re-run: clearing the flag must enqueue the re-judge
+	// again (an empty dedupe key means the completed first run cannot block
+	// the second), and it must remove any unread non-readable rows that
+	// appeared since.
+	recheckID := seedArticle(socialFeedID, "recheck", "https://games.example/creating/ratioed/52", "Ratioed Piece 52")
+	if _, err := d.Exec(ctx, `DELETE FROM app_settings WHERE key = ?`, "social_link_noise_backfill_v1"); err != nil {
+		t.Fatalf("clear backfill flag: %v", err)
+	}
+	third, err := New(ctx, config.Config{
+		SessionSecret:     "app-social-backfill-test-secret",
+		LunaRouteBaseURL:  "http://127.0.0.1:1",
+		EmbedModel:        "test-embed",
+		DeciderModel:      "test-decider",
+		LLMModel:          "test-llm",
+		AllowPrivateFeeds: true,
+		Timezone:          "UTC",
+	},
+		WithDB(d),
+		WithLunaRouteClients(&appSocialEmbedder{}, &appGateDecider{}, &appSavedLLM{}),
+	)
+	if err != nil {
+		t.Fatalf("third app.New: %v", err)
+	}
+	drainAppQueue(t, ctx, third)
+	var backfillJobsReset int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = ?`, jobs.KindSocialReadabilityBackfill).Scan(&backfillJobsReset)
+	if backfillJobsReset <= backfillJobsAfter {
+		t.Errorf("backfill jobs after flag reset = %d, want > %d (re-run must actually enqueue)", backfillJobsReset, backfillJobsAfter)
+	}
+	var recheckExists int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE id = ?`, recheckID).Scan(&recheckExists)
+	if recheckExists != 0 {
+		t.Errorf("unread non-readable row survived the re-run: exists = %d, want 0", recheckExists)
+	}
+	var flagRestored string
+	if err := d.QueryRow(ctx, `SELECT value FROM app_settings WHERE key = ?`, "social_link_noise_backfill_v1").Scan(&flagRestored); err != nil {
+		t.Fatalf("backfill flag missing after re-run: %v", err)
+	}
 }

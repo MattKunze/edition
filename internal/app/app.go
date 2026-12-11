@@ -748,13 +748,27 @@ func (a *App) runSocialNoiseBackfill(ctx context.Context) {
 		slog.Warn("social link noise backfill skipped: flag check failed", "error", err)
 		return
 	}
+	// Fresh installs have no social articles to clean, so skip without
+	// setting the flag; the pass still runs on a later boot if social
+	// content appears. Existing installations run it exactly once.
+	var hasSocial int
+	if err := a.DB.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE f.kind = 'social')`).Scan(&hasSocial); err != nil {
+		slog.Warn("social link noise backfill skipped: social check failed", "error", err)
+		return
+	}
+	if hasSocial == 0 {
+		return
+	}
 	removed, err := service.RemoveNonContentSocialArticles(ctx, a.DB)
 	if err != nil {
 		slog.Warn("social link noise backfill deferred: static pass failed", "error", err)
 		return
 	}
 	if a.LinkGate != nil {
-		if err := a.Queue.Enqueue(ctx, jobs.KindSocialReadabilityBackfill, "social_readability_backfill_once", readabilityBackfillPayload{}); err != nil {
+		// Empty dedupe key: completed dedupe keys are never cleared, so a
+		// fixed key would silently no-op any deliberate re-run after an
+		// operator resets the flag. The flag itself is the once-guard.
+		if err := a.Queue.Enqueue(ctx, jobs.KindSocialReadabilityBackfill, "", readabilityBackfillPayload{}); err != nil {
 			slog.Warn("social link noise backfill deferred: enqueue failed", "error", err)
 			return
 		}
