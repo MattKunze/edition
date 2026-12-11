@@ -2,7 +2,14 @@
 
 All notable user-facing changes to Edition are documented here. **Settings -> Releases** renders these release notes directly from this file, including offline.
 
-## 2026-12-10: Social Links Mark-All-Read
+## 2026-12-10: Social Links Mark-All-Read and Noise Gate
+
+### Added
+- **Social link readability gate:** Links shared by people you follow only become collected entries when they point at something to read. Known non-content destinations (media files, video, photo, fundraising, store, event, and other social platform links) are never promoted, and a configurable `social_link_readability` prompt under **Settings -> Prompts** confirms the rest once the page has been fetched; entries that do not pass are removed before they can be ranked or filed into topics. The cutoff is tunable with `EDITION_LINK_READABILITY_THRESHOLD`, and sharing a link that already exists in one of your feeds still attaches the post as commentary.
+
+### Changed
+- **One-time noise cleanup:** On first start after upgrading, previously collected non-content social links are deleted, including the hidden legacy **Social Links** bucket, and unread leftovers are re-checked against the new gate before they resurface.
+- **Offline cleanup:** Social links the gate removes also disappear from the offline reading cache on the next full sync.
 
 ### Fixed
 - **Mark all as read on Social Links:** Clicking **Mark all as read** in the combined **Social Links** view now marks all qualifying social articles and social story clusters read cleanly (with Undo support) while leaving unrelated RSS feeds, Saved articles, muted authors, and unfollowed backlinks untouched.

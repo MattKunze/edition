@@ -363,7 +363,11 @@ export function createMemoryOfflineStore(): OfflineStore {
         const removed = new Set<number>()
         for (const [id, record] of articles) {
           const prunable =
-            record.article.is_saved || record.article.feed_kind === 'manual'
+            record.article.is_saved ||
+            record.article.feed_kind === 'manual' ||
+            // Social link promotions are regenerated content: a server-side
+            // readability gate removal must also clear cached copies.
+            record.article.feed_kind === 'social'
           if (prunable && !authoritative.has(id)) {
             articles.delete(id)
             removed.add(id)
@@ -813,7 +817,11 @@ export function createIndexedDBOfflineStore(): OfflineStore {
           const authoritative = fullSyncArticleIDs(snapshot, pendingMutations)
           for (const record of allArticles) {
             const prunable =
-              record.article.is_saved || record.article.feed_kind === 'manual'
+              record.article.is_saved ||
+              record.article.feed_kind === 'manual' ||
+              // Social link promotions are regenerated content: a server-side
+              // readability gate removal must also clear cached copies.
+              record.article.feed_kind === 'social'
             if (prunable && !authoritative.has(record.id)) {
               removed.add(record.id)
               articleStore.delete(record.id)

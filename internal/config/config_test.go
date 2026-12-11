@@ -85,6 +85,9 @@ func TestLoadDefaults(t *testing.T) {
 	if want := 0.65; cfg.TopicDecideThreshold != want {
 		t.Errorf("TopicDecideThreshold = %v, want %v", cfg.TopicDecideThreshold, want)
 	}
+	if want := 0.65; cfg.LinkReadabilityThreshold != want {
+		t.Errorf("LinkReadabilityThreshold = %v, want %v", cfg.LinkReadabilityThreshold, want)
+	}
 	if want := -0.35; cfg.DimThreshold != want {
 		t.Errorf("DimThreshold = %v, want %v", cfg.DimThreshold, want)
 	}
@@ -113,24 +116,25 @@ func TestLoadOverrides(t *testing.T) {
 	clearEnv(t)
 
 	overrides := map[string]string{
-		"EDITION_DB_PATH":                "/var/lib/edition/edition.db",
-		"EDITION_ADDR":                   "0.0.0.0:9090",
-		"EDITION_PASSWORD":               "hunter2",
-		"EDITION_PASSWORD_HASH":          "$2a$10$abcdefghijklmnopqrstuv",
-		"EDITION_SESSION_SECRET":         "session-secret",
-		"EDITION_API_TOKEN":              "ed_shortcut_token",
-		"LUNAROUTE_BASE_URL":             "https://lunaroute.example/v1",
-		"LUNAROUTE_API_KEY":              "api-key",
-		"EDITION_EMBED_MODEL":            "emb-granite",
-		"EDITION_DECIDER_MODEL":          "djev",
-		"EDITION_LLM_MODEL":              "another-model",
-		"EDITION_ALLOW_PRIVATE_FEEDS":    "true",
-		"EDITION_POLLER_WORKERS":         "3",
-		"EDITION_CLUSTER_WINDOW_DAYS":    "7",
-		"EDITION_STORY_SIM_THRESHOLD":    "0.81",
-		"EDITION_STORY_DECIDE_THRESHOLD": "0.61",
-		"EDITION_TOPIC_DECIDE_THRESHOLD": "0.51",
-		"EDITION_DIM_THRESHOLD":          "-0.55",
+		"EDITION_DB_PATH":                    "/var/lib/edition/edition.db",
+		"EDITION_ADDR":                       "0.0.0.0:9090",
+		"EDITION_PASSWORD":                   "hunter2",
+		"EDITION_PASSWORD_HASH":              "$2a$10$abcdefghijklmnopqrstuv",
+		"EDITION_SESSION_SECRET":             "session-secret",
+		"EDITION_API_TOKEN":                  "ed_shortcut_token",
+		"LUNAROUTE_BASE_URL":                 "https://lunaroute.example/v1",
+		"LUNAROUTE_API_KEY":                  "api-key",
+		"EDITION_EMBED_MODEL":                "emb-granite",
+		"EDITION_DECIDER_MODEL":              "djev",
+		"EDITION_LLM_MODEL":                  "another-model",
+		"EDITION_ALLOW_PRIVATE_FEEDS":        "true",
+		"EDITION_POLLER_WORKERS":             "3",
+		"EDITION_CLUSTER_WINDOW_DAYS":        "7",
+		"EDITION_STORY_SIM_THRESHOLD":        "0.81",
+		"EDITION_STORY_DECIDE_THRESHOLD":     "0.61",
+		"EDITION_TOPIC_DECIDE_THRESHOLD":     "0.51",
+		"EDITION_LINK_READABILITY_THRESHOLD": "0.45",
+		"EDITION_DIM_THRESHOLD":              "-0.55",
 	}
 	for key, value := range overrides {
 		t.Setenv(key, value)
@@ -191,6 +195,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if want := 0.51; cfg.TopicDecideThreshold != want {
 		t.Errorf("TopicDecideThreshold = %v, want %v", cfg.TopicDecideThreshold, want)
+	}
+	if want := 0.45; cfg.LinkReadabilityThreshold != want {
+		t.Errorf("LinkReadabilityThreshold = %v, want %v", cfg.LinkReadabilityThreshold, want)
 	}
 	if want := -0.55; cfg.DimThreshold != want {
 		t.Errorf("DimThreshold = %v, want %v", cfg.DimThreshold, want)

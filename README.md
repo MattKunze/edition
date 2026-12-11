@@ -124,6 +124,7 @@ See [`.env.example`](.env.example) for the complete list. Key environment variab
 | `EDITION_STORY_SIM_THRESHOLD` | `0.72` | Cosine similarity floor for story cluster candidates |
 | `EDITION_STORY_DECIDE_THRESHOLD` | `0.70` | Decision probability floor to merge into a story cluster |
 | `EDITION_TOPIC_DECIDE_THRESHOLD` | `0.65` | Decision probability floor for topic assignment |
+| `EDITION_LINK_READABILITY_THRESHOLD` | `0.65` | Decision probability floor for keeping a socially shared link as a collected article |
 | `EDITION_DIM_THRESHOLD` | `-0.35` | Affinity score threshold below which items soft-dim |
 | `EDITION_EMBED_BACKFILL` | `true` | Embed historical articles missing an embedding in the background |
 | `EDITION_TIMEZONE` | `UTC` | IANA timezone for edition titles and daypart labels |

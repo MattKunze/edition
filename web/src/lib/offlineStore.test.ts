@@ -377,12 +377,14 @@ describe('offlineStore', () => {
     expect(saved.page.items.map((item) => item.id).sort()).toEqual([41, 42])
   })
 
-  it('a full sync snapshot only prunes omitted saved or manual rows', async () => {
+  it('a full sync snapshot prunes omitted saved, manual, and social rows but keeps other feeds', async () => {
     const store = createMemoryOfflineStore()
     await store.saveArticles([
       makeArticle(40, { feed_kind: 'manual', is_saved: true }),
       makeArticle(41, { is_saved: true }),
       makeArticle(99, { is_read: true }),
+      makeArticle(70, { feed_kind: 'social' }),
+      makeArticle(71, { feed_kind: 'social', is_saved: true }),
     ])
 
     await store.applySyncSnapshot({
@@ -398,12 +400,20 @@ describe('offlineStore', () => {
       },
       active_cluster_ids: [],
       clusters: [],
-      articles: [makeArticle(41, { is_saved: true })],
+      articles: [
+        makeArticle(41, { is_saved: true }),
+        // A saved social link the server still returns stays cached.
+        makeArticle(71, { feed_kind: 'social', is_saved: true }),
+      ],
     })
 
     expect(await store.loadArticle(40)).toBeNull()
     expect((await store.loadArticle(41))?.id).toBe(41)
     expect((await store.loadArticle(99))?.id).toBe(99)
+    // Social link promotions the server removed (readability gate) vanish
+    // from the offline cache on the next full sync.
+    expect(await store.loadArticle(70)).toBeNull()
+    expect((await store.loadArticle(71))?.id).toBe(71)
   })
 
   it('preserves social_link_platforms across saveArticles while letting applySyncSnapshot update or clear them', async () => {

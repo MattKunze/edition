@@ -485,6 +485,72 @@ func TestSocialIngestDeduplicationPromotionSSRFAndLinklessEmbed(t *testing.T) {
 	}
 }
 
+func TestSocialIngestSkipsNonContentLinkPromotion(t *testing.T) {
+	d := db.NewTestDB(t)
+	ctx := context.Background()
+	queue := &socialEnqueuer{}
+	svc := service.NewSocialService(d, nil, queue, true)
+
+	// An RSS-subscribed article whose URL is on the deny list (a YouTube
+	// watch page that also appears in a subscribed feed).
+	rssFeedID := seedFeed(t, d, "Video RSS")
+	videoURL := "https://www.youtube.com/watch?v=w0hAMVrVUG8"
+	rssVideoArticleID := insertID(t, d, `
+		INSERT INTO articles (feed_id, guid, url, canonical_url, title, content_text, published_at)
+		VALUES (?, 'video-story', ?, ?, 'Video RSS Story', 'Full RSS description of the video.', ?) RETURNING id`,
+		rssFeedID, videoURL, videoURL, db.Now())
+
+	now := time.Now().UTC()
+	res, err := svc.IngestExternalPosts(ctx, []model.SocialIngestPost{{
+		Platform: "bluesky",
+		RemoteID: "at://did:plc:alice/app.bsky.feed.post/noise",
+		PostURL:  "https://bsky.app/profile/alice.example/post/noise",
+		Author: model.SocialIngestAuthor{
+			RemoteID: "did:plc:alice", Handle: "alice.example", IsFollowed: true,
+		},
+		Text: "A reaction GIF, a video I am sharing, and one real article worth reading.",
+		OutboundURLs: []model.SocialIngestLink{
+			// GIF-picker card: denied, no existing article.
+			{URL: "https://static.klipy.com/ii/4e7bea9f/88/e7/rnQFtLJezBmyZtE5Hv8.gif?hh=254", Title: "Adventure Time: Time To Learn!"},
+			// Denied host that matches the existing RSS article.
+			{URL: videoURL},
+			// Real new article: promoted.
+			{URL: "https://newsite.example/deep-dive", Title: "Deep Dive"},
+		},
+		PostedAt: now.Add(-10 * time.Minute),
+	}})
+	if err != nil {
+		t.Fatalf("IngestExternalPosts: %v", err)
+	}
+	if res.Ingested != 1 || res.ArticlesCreated != 1 || res.AttachmentsCreated != 2 {
+		t.Fatalf("IngestResult = %+v, want {Ingested:1 ArticlesCreated:1 AttachmentsCreated:2 (video + promoted)}", res)
+	}
+
+	// The klipy GIF and the YouTube URL never created article rows; the
+	// YouTube share still attached to the existing RSS article.
+	var klipyArticles, videoArticles, attachCount, hydrateJobs int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE url LIKE 'https://static.klipy.com/%'`).Scan(&klipyArticles)
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE canonical_url = ?`, videoURL).Scan(&videoArticles)
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM social_post_attachments WHERE article_id = ?`, rssVideoArticleID).Scan(&attachCount)
+	for _, j := range queue.snapshot() {
+		if j.kind == jobs.KindHydrate {
+			hydrateJobs++
+		}
+	}
+	if klipyArticles != 0 {
+		t.Errorf("klipy articles = %d, want 0 (deny list must block promotion)", klipyArticles)
+	}
+	if videoArticles != 1 {
+		t.Errorf("video articles = %d, want 1 (the seeded RSS row only)", videoArticles)
+	}
+	if attachCount != 1 {
+		t.Errorf("RSS video article attachments = %d, want 1 (commentary attach preserved)", attachCount)
+	}
+	if hydrateJobs != 1 {
+		t.Errorf("hydrate jobs = %d, want 1 (only the promoted article)", hydrateJobs)
+	}
+}
+
 func TestSocialSyncPollAndBacklinkWithRealBlueskyConnector(t *testing.T) {
 	d := db.NewTestDB(t)
 	ctx := context.Background()
