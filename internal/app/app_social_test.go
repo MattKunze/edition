@@ -46,7 +46,7 @@ type appSocialDecider struct{}
 func (d *appSocialDecider) Decide(_ context.Context, _ string, _ string, prompts map[string]string) (map[string]float64, error) {
 	out := make(map[string]float64, len(prompts))
 	for k := range prompts {
-		if strings.HasPrefix(k, "cand_") {
+		if strings.HasPrefix(k, "cand_") || k == "readable" {
 			out[k] = 0.92
 		} else {
 			out[k] = 0.1
@@ -755,5 +755,230 @@ func TestSocialEndToEndPipelineWithFeedback(t *testing.T) {
 	_ = d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = ?`, service.JobKindSocialBacklink).Scan(&backlinks)
 	if polls != 1 || follows != 0 || backlinks != 0 {
 		t.Errorf("scheduled jobs = (poll=%d, follows=%d, backlinks=%d), want (1, 0, 0)", polls, follows, backlinks)
+	}
+}
+
+type appGateDecider struct{}
+
+func (d *appGateDecider) Decide(_ context.Context, _ string, state string, prompts map[string]string) (map[string]float64, error) {
+	out := make(map[string]float64, len(prompts))
+	for k := range prompts {
+		if k == "readable" {
+			if strings.Contains(state, "games.example") {
+				out[k] = 0.1
+			} else {
+				out[k] = 0.95
+			}
+		}
+	}
+	return out, nil
+}
+
+type appGateTransport struct{}
+
+func (t *appGateTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	body := ""
+	switch req.URL.Hostname() {
+	case "news.example":
+		body = `<html><head><title>Real Report</title></head><body><article><h1>Real Report</h1><p>` + strings.Repeat("Genuine long-form systems reporting. ", 30) + `</p></article></body></html>`
+	case "games.example":
+		body = `<html><head><title>Ratioed Piece 47</title></head><body><p>Piece 47 has now concluded. It lasted 10m56s and collected 8 replies.</p></body></html>`
+	default:
+		return nil, fmt.Errorf("unexpected external request in test: %s", req.URL.String())
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/html; charset=utf-8"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}, nil
+}
+
+// TestSocialLinkReadabilityGatePipeline verifies the inverted promotion flow
+// end to end: statically denied links never create articles, decider-rejected
+// links are removed after hydration (before embedding), and passing links are
+// kept and embedded.
+func TestSocialLinkReadabilityGatePipeline(t *testing.T) {
+	ctx := context.Background()
+	d := db.NewTestDB(t)
+	now := time.Now().UTC()
+
+	var bskyURL string
+	bskySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/xrpc/com.atproto.identity.resolveHandle":
+			_ = json.NewEncoder(w).Encode(map[string]string{"did": "did:plc:me"})
+		case "/did:plc:me":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":          "did:plc:me",
+				"alsoKnownAs": []string{"at://me.bsky.social"},
+				"service": []map[string]any{{
+					"id":              "#atproto_pds",
+					"type":            "AtprotoPersonalDataServer",
+					"serviceEndpoint": bskyURL,
+				}},
+			})
+		case "/xrpc/com.atproto.server.createSession":
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"did":        "did:plc:me",
+				"handle":     "me.bsky.social",
+				"accessJwt":  "tok-1",
+				"refreshJwt": "ref-1",
+			})
+		case "/xrpc/app.bsky.graph.getFollows":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"follows": []map[string]any{
+					{"did": "did:plc:alice", "handle": "alice.bsky.social", "displayName": "Alice"},
+				},
+			})
+		case "/xrpc/app.bsky.feed.getTimeline":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"feed": []map[string]any{
+					{
+						"post": map[string]any{
+							"uri":       "at://did:plc:alice/app.bsky.feed.post/gif1",
+							"indexedAt": db.FormatTime(now.Add(-3 * time.Minute)),
+							"author":    map[string]any{"did": "did:plc:alice", "handle": "alice.bsky.social", "displayName": "Alice"},
+							"record": map[string]any{
+								"text":      "This has been me a lot lately.",
+								"createdAt": db.FormatTime(now.Add(-3 * time.Minute)),
+							},
+							"embed": map[string]any{
+								"$type":    "app.bsky.embed.external#view",
+								"external": map[string]any{"uri": "https://static.klipy.com/ii/abc/88/e7/rnQFtLJezBmyZtE5Hv8.gif?hh=254", "title": "Adventure Time: Time To Learn!"},
+							},
+						},
+					},
+					{
+						"post": map[string]any{
+							"uri":       "at://did:plc:alice/app.bsky.feed.post/game1",
+							"indexedAt": db.FormatTime(now.Add(-2 * time.Minute)),
+							"author":    map[string]any{"did": "did:plc:alice", "handle": "alice.bsky.social", "displayName": "Alice"},
+							"record": map[string]any{
+								"text":      "thanks for participating, piece 47 has now concluded",
+								"createdAt": db.FormatTime(now.Add(-2 * time.Minute)),
+								"facets": []map[string]any{{
+									"features": []map[string]any{{"$type": "app.bsky.richtext.facet#link", "uri": "https://games.example/creating/ratioed/47"}},
+								}},
+							},
+						},
+					},
+					{
+						"post": map[string]any{
+							"uri":       "at://did:plc:alice/app.bsky.feed.post/real1",
+							"indexedAt": db.FormatTime(now.Add(-1 * time.Minute)),
+							"author":    map[string]any{"did": "did:plc:alice", "handle": "alice.bsky.social", "displayName": "Alice"},
+							"record": map[string]any{
+								"text":      "Excellent deep dive on checkpoint behavior, worth your time.",
+								"createdAt": db.FormatTime(now.Add(-1 * time.Minute)),
+							},
+							"embed": map[string]any{
+								"$type":    "app.bsky.embed.external#view",
+								"external": map[string]any{"uri": "https://news.example/real-report", "title": "Real Report"},
+							},
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer bskySrv.Close()
+	bskyURL = bskySrv.URL
+
+	application, err := New(ctx, config.Config{
+		Password:          "hunter2",
+		SessionSecret:     "app-social-gate-test-session-secret",
+		LunaRouteBaseURL:  "http://127.0.0.1:1",
+		EmbedModel:        "test-embed",
+		DeciderModel:      "test-decider",
+		LLMModel:          "test-llm",
+		AllowPrivateFeeds: true,
+		Timezone:          "UTC",
+	},
+		WithDB(d),
+		WithHTTPClient(&http.Client{Transport: &appGateTransport{}}),
+		WithBlueskyOptions(social.BlueskyOptions{
+			HTTPClient:      bskySrv.Client(),
+			IdentityURL:     bskySrv.URL,
+			PLCDirectoryURL: bskySrv.URL,
+			DefaultPDSURL:   bskySrv.URL,
+		}),
+		WithLunaRouteClients(&appSocialEmbedder{}, &appGateDecider{}, &appSavedLLM{}),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+	if application.LinkGate == nil {
+		t.Fatal("LinkGate = nil with AI configured, want a live gate")
+	}
+
+	apiSrv := httptest.NewServer(application.Handler)
+	defer apiSrv.Close()
+	client := apiSrv.Client()
+
+	loginResp, loginBody := appSocialRequest(t, client, http.MethodPost, apiSrv.URL+"/api/auth/login", nil, "", map[string]string{"password": "hunter2"})
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, body = %s", loginResp.StatusCode, loginBody)
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range loginResp.Cookies() {
+		if c.Name == api.SessionCookieName {
+			sessionCookie = c
+		}
+	}
+	if sessionCookie == nil {
+		t.Fatal("missing session cookie")
+	}
+
+	resp, body := appSocialRequest(t, client, http.MethodPost, apiSrv.URL+"/api/social/sources/bluesky", sessionCookie, "", map[string]any{
+		"handle":       "me.bsky.social",
+		"app_password": "app-password-123",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /api/social/sources/bluesky status = %d, body = %s", resp.StatusCode, body)
+	}
+
+	drainAppQueue(t, ctx, application)
+
+	var failedJobs int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE status = 'failed'`).Scan(&failedJobs); err != nil {
+		t.Fatalf("count failed jobs: %v", err)
+	}
+	if failedJobs != 0 {
+		t.Fatalf("failed jobs = %d, want 0 (gate removal is not a job failure)", failedJobs)
+	}
+
+	// The klipy GIF never became an article.
+	var klipyArticles int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE url LIKE 'https://static.klipy.com/%'`).Scan(&klipyArticles)
+	if klipyArticles != 0 {
+		t.Errorf("klipy articles = %d, want 0 (static deny blocks promotion)", klipyArticles)
+	}
+
+	// The game page was promoted, hydrated, then removed by the gate; its
+	// cascade leaves no attachment rows either.
+	var gameArticles, gameAttachments int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE canonical_url = 'https://games.example/creating/ratioed/47'`).Scan(&gameArticles)
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM social_post_attachments spa JOIN articles a ON a.id = spa.article_id WHERE a.canonical_url = 'https://games.example/creating/ratioed/47'`).Scan(&gameAttachments)
+	if gameArticles != 0 {
+		t.Errorf("game articles = %d, want 0 (readability gate removed it)", gameArticles)
+	}
+	if gameAttachments != 0 {
+		t.Errorf("game attachments = %d, want 0 (cascade after gate removal)", gameAttachments)
+	}
+
+	// The real report stayed and was embedded.
+	var realArticles, realEmbeddings int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE canonical_url = 'https://news.example/real-report'`).Scan(&realArticles)
+	_ = d.QueryRow(ctx, `
+		SELECT count(*) FROM article_embeddings e JOIN articles a ON a.id = e.article_id
+		WHERE a.canonical_url = 'https://news.example/real-report'`).Scan(&realEmbeddings)
+	if realArticles != 1 {
+		t.Errorf("real report articles = %d, want 1 (kept and hydrated)", realArticles)
+	}
+	if realEmbeddings != 1 {
+		t.Errorf("real report embeddings = %d, want 1 (kept articles proceed to embed)", realEmbeddings)
 	}
 }

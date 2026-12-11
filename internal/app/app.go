@@ -92,6 +92,7 @@ type App struct {
 	Topics           *clustering.TopicManager
 	EditionGenerator *clustering.EditionGenerator
 	SocialClusterer  *clustering.SocialClusterer
+	LinkGate         *service.LinkReadabilityGate
 	Ranker           *ranking.Ranker
 	Stream           *service.StreamService
 	Mutations        *service.MutationService
@@ -267,6 +268,12 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		EmbedModel:   cfg.EmbedModel,
 		DeciderModel: cfg.DeciderModel,
 	})
+	// The readability gate only exists when AI is configured; without it,
+	// social link promotion behaves exactly as before.
+	var linkGate *service.LinkReadabilityGate
+	if aiReady && decider != nil {
+		linkGate = service.NewLinkReadabilityGate(d, decider, promptService, cfg.DeciderModel, cfg.LinkReadabilityThreshold)
+	}
 	stream := service.NewStreamService(d).WithEditions(editionService).WithSocial(socialService)
 	mutations := service.NewMutationService(d, ranker)
 	feedService := service.NewFeedService(d, discoverer, poller, opml).
@@ -361,6 +368,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Topics:           topics,
 		EditionGenerator: editionGenerator,
 		SocialClusterer:  socialClusterer,
+		LinkGate:         linkGate,
 		Ranker:           ranker,
 		Stream:           stream,
 		Mutations:        mutations,
@@ -484,6 +492,16 @@ func (a *App) registerHandlers() {
 		}
 		if err := a.Hydrator.HydrateArticle(ctx, p.ArticleID); err != nil {
 			return fmt.Errorf("hydrate article %d: %w", p.ArticleID, err)
+		}
+		if a.LinkGate != nil {
+			keep, err := a.LinkGate.AssessArticle(ctx, p.ArticleID)
+			if err != nil {
+				// Fail open: infrastructure errors never drop content.
+				slog.Warn("social link readability gate failed open", "article_id", p.ArticleID, "error", err)
+			} else if !keep {
+				slog.Info("removed non-readable social link", "article_id", p.ArticleID)
+				return nil
+			}
 		}
 		if !a.aiReady {
 			return nil

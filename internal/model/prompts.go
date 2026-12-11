@@ -7,11 +7,12 @@ import (
 
 // Prompt keys identify every LLM generation prompt a user can override.
 const (
-	PromptStoryOverview     = "story_overview"
-	PromptEditionBlurb      = "edition_blurb"
-	PromptEditionTopicBrief = "edition_topic_brief"
-	PromptTopicDiscover     = "topic_discover"
-	PromptSocialStoryMatch  = "social_story_match"
+	PromptStoryOverview         = "story_overview"
+	PromptEditionBlurb          = "edition_blurb"
+	PromptEditionTopicBrief     = "edition_topic_brief"
+	PromptTopicDiscover         = "topic_discover"
+	PromptSocialStoryMatch      = "social_story_match"
+	PromptSocialLinkReadability = "social_link_readability"
 )
 
 // PromptSpec describes one editable LLM prompt and its built-in default.
@@ -71,6 +72,8 @@ Every cluster index must be copied exactly from the "index" field in the input. 
 
 const socialStoryMatchPrompt = `Given a news story headline and summary along with a short social media post, return true if the post is directly discussing, reacting to, or adding context to that specific story.`
 
+const socialLinkReadabilityPrompt = `Given the URL, title, and extracted text of a web page shared on social media, return true if the page is primarily readable written content such as a news article, essay, blog post, report, or document, rather than a media file, video, photo gallery, app, game, store product, donation or fundraising page, event listing, social profile, or other page with nothing substantial to read.`
+
 var defaultPromptSpecs = []PromptSpec{
 	{
 		Key: PromptStoryOverview, Title: "Story cluster overview",
@@ -101,6 +104,12 @@ var defaultPromptSpecs = []PromptSpec{
 		Description:    "Confirms whether a linkless social post is directly discussing or reacting to a candidate news story.",
 		OutputContract: `System One boolean decision probability via djev.`,
 		DefaultPrompt:  socialStoryMatchPrompt,
+	},
+	{
+		Key: PromptSocialLinkReadability, Title: "Social link readability",
+		Description:    "Confirms whether a web page shared on social media has readable written content before it is collected into a platform link feed.",
+		OutputContract: `System One boolean decision probability via djev.`,
+		DefaultPrompt:  socialLinkReadabilityPrompt,
 	},
 }
 

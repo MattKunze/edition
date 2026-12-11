@@ -11,30 +11,31 @@ import (
 
 // Config holds Edition's runtime configuration.
 type Config struct {
-	DatabasePath         string
-	Addr                 string
-	Password             string
-	PasswordHash         string
-	SessionSecret        string
-	APIToken             string
-	AuthDisabled         bool
-	PublicURL            string
-	RPID                 string
-	RPOrigins            []string
-	LunaRouteBaseURL     string
-	LunaRouteAPIKey      string
-	EmbedModel           string
-	DeciderModel         string
-	LLMModel             string
-	AllowPrivateFeeds    bool
-	PollerWorkers        int
-	ClusterWindowDays    int
-	StorySimThreshold    float32
-	StoryDecideThreshold float64
-	TopicDecideThreshold float64
-	DimThreshold         float64
-	EmbedBackfill        bool
-	Timezone             string
+	DatabasePath             string
+	Addr                     string
+	Password                 string
+	PasswordHash             string
+	SessionSecret            string
+	APIToken                 string
+	AuthDisabled             bool
+	PublicURL                string
+	RPID                     string
+	RPOrigins                []string
+	LunaRouteBaseURL         string
+	LunaRouteAPIKey          string
+	EmbedModel               string
+	DeciderModel             string
+	LLMModel                 string
+	AllowPrivateFeeds        bool
+	PollerWorkers            int
+	ClusterWindowDays        int
+	StorySimThreshold        float32
+	StoryDecideThreshold     float64
+	TopicDecideThreshold     float64
+	LinkReadabilityThreshold float64
+	DimThreshold             float64
+	EmbedBackfill            bool
+	Timezone                 string
 }
 
 const (
@@ -87,6 +88,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.TopicDecideThreshold, err = float64Env("EDITION_TOPIC_DECIDE_THRESHOLD", 0.65); err != nil {
+		return Config{}, err
+	}
+	if cfg.LinkReadabilityThreshold, err = float64Env("EDITION_LINK_READABILITY_THRESHOLD", 0.65); err != nil {
 		return Config{}, err
 	}
 	if cfg.DimThreshold, err = float64Env("EDITION_DIM_THRESHOLD", -0.35); err != nil {
