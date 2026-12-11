@@ -174,8 +174,7 @@ func TestLinkReadabilityGateRemoveNonContentSocialArticles(t *testing.T) {
 		VALUES (?, 'rss-video', 'https://youtu.be/abc', 'https://youtu.be/abc', 'RSS Video', ?) RETURNING id`,
 		rssFeedID, db.Now())
 
-	gate := service.NewLinkReadabilityGate(d, &gateStubDecider{scoreFor: func(string) float64 { return 1 }}, nil, "test-decider", 0.65)
-	removed, err := gate.RemoveNonContentSocialArticles(ctx)
+	removed, err := service.RemoveNonContentSocialArticles(ctx, d)
 	if err != nil {
 		t.Fatalf("RemoveNonContentSocialArticles: %v", err)
 	}

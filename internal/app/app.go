@@ -74,6 +74,12 @@ const (
 	socialBacklinkWindow = 72 * time.Hour
 	// socialBacklinkBatchLimit caps backlink enrichment jobs enqueued per tick.
 	socialBacklinkBatchLimit = 15
+	// socialReadabilityBackfillBatch caps how many unread social link
+	// promotions one readability backfill job re-judges before chaining.
+	socialReadabilityBackfillBatch = 25
+	// socialNoiseBackfillFlag marks the one-time social link noise backfill
+	// as done in app_settings so it runs exactly once per database.
+	socialNoiseBackfillFlag = "social_link_noise_backfill_v1"
 )
 
 // App holds every wired subsystem of an Edition server.
@@ -387,6 +393,10 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		aiReady:          aiReady,
 	}
 	application.registerHandlers()
+	// One-time cleanup of previously collected social link noise: static
+	// deny rules always run; the decider re-judge chains via a queue job
+	// when AI is configured.
+	application.runSocialNoiseBackfill(ctx)
 
 	if !auth.Enabled() {
 		slog.Info("authentication disabled: set EDITION_PASSWORD or EDITION_PASSWORD_HASH to require login")
@@ -481,6 +491,12 @@ type socialBacklinkPayload struct {
 // socialPostPayload is the job payload for social post embedding and clustering.
 type socialPostPayload struct {
 	SocialPostID int64 `json:"social_post_id"`
+}
+
+// readabilityBackfillPayload carries the cursor for the chained one-time
+// social link readability backfill.
+type readabilityBackfillPayload struct {
+	Cursor int64 `json:"cursor"`
 }
 
 // registerHandlers installs every background pipeline handler on the queue.
@@ -683,11 +699,71 @@ func (a *App) registerHandlers() {
 		}
 		return nil
 	})
+
+	// The readability backfill chains itself until every unread social
+	// promotion has been re-judged once. It no-ops without AI like every
+	// registerAIHandler job.
+	a.registerAIHandler(jobs.KindSocialReadabilityBackfill, func(ctx context.Context, payload []byte) error {
+		var p readabilityBackfillPayload
+		if err := decodeJobPayload(payload, &p); err != nil {
+			return err
+		}
+		if a.LinkGate == nil {
+			return nil
+		}
+		next, assessed, removed, err := a.LinkGate.ReassessUnreadBatch(ctx, p.Cursor, socialReadabilityBackfillBatch)
+		if err != nil {
+			return fmt.Errorf("readability backfill batch from cursor %d: %w", p.Cursor, err)
+		}
+		if assessed == 0 {
+			return nil
+		}
+		if removed > 0 {
+			slog.Info("readability backfill removed non-readable social links", "removed", removed, "cursor", next)
+		}
+		if err := a.Queue.Enqueue(ctx, jobs.KindSocialReadabilityBackfill, "", readabilityBackfillPayload{Cursor: next}); err != nil {
+			return fmt.Errorf("enqueue readability backfill continuation: %w", err)
+		}
+		return nil
+	})
 }
 
 // editionEmptyContent reports whether the generator found nothing to publish.
 func editionEmptyContent(err error) bool {
 	return errors.Is(err, clustering.ErrEditionEmpty)
+}
+
+// runSocialNoiseBackfill applies the one-time social link noise cleanup. The
+// static pass (deny-listed promotions) needs no AI; the decider re-judge
+// runs as a chained queue job only when the readability gate is live. The
+// app_settings flag is written only after every step succeeds, so a failed
+// backfill simply retries on the next boot (both passes are idempotent).
+func (a *App) runSocialNoiseBackfill(ctx context.Context) {
+	var existing string
+	err := a.DB.QueryRow(ctx, `SELECT value FROM app_settings WHERE key = ?`, socialNoiseBackfillFlag).Scan(&existing)
+	if err == nil {
+		return
+	}
+	if !errors.Is(err, db.ErrNoRows) {
+		slog.Warn("social link noise backfill skipped: flag check failed", "error", err)
+		return
+	}
+	removed, err := service.RemoveNonContentSocialArticles(ctx, a.DB)
+	if err != nil {
+		slog.Warn("social link noise backfill deferred: static pass failed", "error", err)
+		return
+	}
+	if a.LinkGate != nil {
+		if err := a.Queue.Enqueue(ctx, jobs.KindSocialReadabilityBackfill, "social_readability_backfill_once", readabilityBackfillPayload{}); err != nil {
+			slog.Warn("social link noise backfill deferred: enqueue failed", "error", err)
+			return
+		}
+	}
+	if _, err := a.DB.Exec(ctx, `INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)`, socialNoiseBackfillFlag, db.Now()); err != nil {
+		slog.Warn("social link noise backfill will rerun next boot: flag write failed", "error", err)
+		return
+	}
+	slog.Info("social link noise backfill complete", "static_removed", removed, "readability_rejudge", a.LinkGate != nil)
 }
 
 // registerAIHandler installs an AI-backed handler that no-ops when the app has

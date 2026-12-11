@@ -30,6 +30,9 @@ const (
 	KindTopicBackfill   = "topic_backfill"
 	KindRankRefresh     = "rank_refresh"
 	KindEditionGenerate = "edition_generate"
+	// KindSocialReadabilityBackfill re-judges previously collected social
+	// link promotions through the readability gate, once per install.
+	KindSocialReadabilityBackfill = "social_readability_backfill"
 )
 
 const (

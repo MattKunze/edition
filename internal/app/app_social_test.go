@@ -982,3 +982,120 @@ func TestSocialLinkReadabilityGatePipeline(t *testing.T) {
 		t.Errorf("real report embeddings = %d, want 1 (kept articles proceed to embed)", realEmbeddings)
 	}
 }
+
+// TestSocialLinkNoiseBackfill verifies the one-time cleanup: the static deny
+// rules delete non-content promotions without AI, the decider re-judge
+// removes unread non-readable leftovers when AI is configured, saved rows and
+// RSS rows survive, and the app_settings flag makes the whole pass run once.
+func TestSocialLinkNoiseBackfill(t *testing.T) {
+	ctx := context.Background()
+	d := db.NewTestDB(t)
+
+	var socialFeedID, rssFeedID int64
+	if err := d.WriteQueryRow(ctx, `INSERT INTO feeds (url, title, kind) VALUES ('edition://social-links/bluesky', 'Bluesky Links', 'social') RETURNING id`).Scan(&socialFeedID); err != nil {
+		t.Fatalf("insert social feed: %v", err)
+	}
+	if err := d.WriteQueryRow(ctx, `INSERT INTO feeds (url, title, kind) VALUES ('https://news.example/feed.xml', 'News RSS', 'rss') RETURNING id`).Scan(&rssFeedID); err != nil {
+		t.Fatalf("insert rss feed: %v", err)
+	}
+	seedArticle := func(feedID int64, guid, url, title string) int64 {
+		var id int64
+		if err := d.WriteQueryRow(ctx, `
+			INSERT INTO articles (feed_id, guid, url, canonical_url, title, extracted_text, extraction_status, published_at)
+			VALUES (?, ?, ?, ?, ?, 'Some page text.', 'ok', ?) RETURNING id`,
+			feedID, guid, url, url, title, db.FormatTime(time.Now().UTC())).Scan(&id); err != nil {
+			t.Fatalf("insert article %s: %v", guid, err)
+		}
+		return id
+	}
+	klipyID := seedArticle(socialFeedID, "klipy", "https://static.klipy.com/ii/abc/88/e7/rnQFtLJezBmyZtE5Hv8.gif?hh=254", "GIF Card")
+	gameID := seedArticle(socialFeedID, "game", "https://games.example/creating/ratioed/47", "Ratioed Piece 47")
+	realID := seedArticle(socialFeedID, "real", "https://news.example/real-report", "Real Report")
+	savedNoiseID := seedArticle(socialFeedID, "saved-noise", "https://www.youtube.com/watch?v=x", "Saved Video")
+	if _, err := d.Exec(ctx, `UPDATE articles SET is_saved = 1 WHERE id = ?`, savedNoiseID); err != nil {
+		t.Fatalf("save noise article: %v", err)
+	}
+	rssNoiseID := seedArticle(rssFeedID, "rss-noise", "https://youtu.be/abc", "RSS Video")
+
+	application, err := New(ctx, config.Config{
+		SessionSecret:     "app-social-backfill-test-secret",
+		LunaRouteBaseURL:  "http://127.0.0.1:1",
+		EmbedModel:        "test-embed",
+		DeciderModel:      "test-decider",
+		LLMModel:          "test-llm",
+		AllowPrivateFeeds: true,
+		Timezone:          "UTC",
+	},
+		WithDB(d),
+		WithLunaRouteClients(&appSocialEmbedder{}, &appGateDecider{}, &appSavedLLM{}),
+	)
+	if err != nil {
+		t.Fatalf("app.New: %v", err)
+	}
+
+	// The static pass ran during New: deny-listed promotions are already gone.
+	var exists int
+	for _, tc := range []struct {
+		name string
+		id   int64
+		want int
+	}{
+		{"klipy noise removed at boot", klipyID, 0},
+		{"saved noise kept", savedNoiseID, 1},
+		{"rss article kept", rssNoiseID, 1},
+		{"game page pending re-judge", gameID, 1},
+		{"real report kept", realID, 1},
+	} {
+		_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE id = ?`, tc.id).Scan(&exists)
+		if exists != tc.want {
+			t.Errorf("after boot %s: exists = %d, want %d", tc.name, exists, tc.want)
+		}
+	}
+
+	// Drain the chained readability re-judge.
+	drainAppQueue(t, ctx, application)
+	for _, tc := range []struct {
+		name string
+		id   int64
+		want int
+	}{
+		{"game page removed by re-judge", gameID, 0},
+		{"real report still kept", realID, 1},
+		{"saved noise untouched by re-judge", savedNoiseID, 1},
+	} {
+		_ = d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE id = ?`, tc.id).Scan(&exists)
+		if exists != tc.want {
+			t.Errorf("after drain %s: exists = %d, want %d", tc.name, exists, tc.want)
+		}
+	}
+
+	var flagValue string
+	if err := d.QueryRow(ctx, `SELECT value FROM app_settings WHERE key = ?`, "social_link_noise_backfill_v1").Scan(&flagValue); err != nil {
+		t.Fatalf("backfill flag missing after completion: %v", err)
+	}
+
+	// A second boot must not re-run the backfill: no new job rows.
+	var backfillJobs int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = ?`, jobs.KindSocialReadabilityBackfill).Scan(&backfillJobs)
+	second, err := New(ctx, config.Config{
+		SessionSecret:     "app-social-backfill-test-secret",
+		LunaRouteBaseURL:  "http://127.0.0.1:1",
+		EmbedModel:        "test-embed",
+		DeciderModel:      "test-decider",
+		LLMModel:          "test-llm",
+		AllowPrivateFeeds: true,
+		Timezone:          "UTC",
+	},
+		WithDB(d),
+		WithLunaRouteClients(&appSocialEmbedder{}, &appGateDecider{}, &appSavedLLM{}),
+	)
+	if err != nil {
+		t.Fatalf("second app.New: %v", err)
+	}
+	drainAppQueue(t, ctx, second)
+	var backfillJobsAfter int
+	_ = d.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = ?`, jobs.KindSocialReadabilityBackfill).Scan(&backfillJobsAfter)
+	if backfillJobsAfter != backfillJobs {
+		t.Errorf("backfill jobs after second boot = %d, want %d (flag prevents reruns)", backfillJobsAfter, backfillJobs)
+	}
+}

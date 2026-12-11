@@ -131,12 +131,12 @@ func (g *LinkReadabilityGate) ReassessUnreadBatch(ctx context.Context, cursor in
 	return next, assessed, removed, nil
 }
 
-// RemoveNonContentSocialArticles deletes every social-feed article whose URL
-// matches the static non-content deny rules. It is the one-time backfill's
-// deterministic pass and shares IsNonContentLinkURL with ingest so the rules
-// never drift.
-func (g *LinkReadabilityGate) RemoveNonContentSocialArticles(ctx context.Context) (int64, error) {
-	rows, err := g.db.Query(ctx, `
+// RemoveNonContentSocialArticles deletes every unsaved social-feed article
+// whose URL matches the static non-content deny rules. It is the one-time
+// backfill's deterministic pass and shares IsNonContentLinkURL with ingest so
+// the rules never drift. It runs with or without AI configured.
+func RemoveNonContentSocialArticles(ctx context.Context, d *db.DB) (int64, error) {
+	rows, err := d.Query(ctx, `
 		SELECT a.id, a.url FROM articles a JOIN feeds f ON f.id = a.feed_id
 		WHERE f.kind = 'social' AND a.is_saved = 0`)
 	if err != nil {
@@ -164,7 +164,7 @@ func (g *LinkReadabilityGate) RemoveNonContentSocialArticles(ctx context.Context
 	rows.Close()
 	var removed int64
 	for _, tgt := range targets {
-		if _, err := g.db.Exec(ctx, `DELETE FROM articles WHERE id = ?`, tgt.id); err != nil {
+		if _, err := d.Exec(ctx, `DELETE FROM articles WHERE id = ?`, tgt.id); err != nil {
 			return removed, fmt.Errorf("delete non-content article %d: %w", tgt.id, err)
 		}
 		removed++
