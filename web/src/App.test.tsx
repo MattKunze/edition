@@ -838,6 +838,22 @@ describe('App', () => {
     expect(readMutationCalls(fetchMock)).toHaveLength(1)
   })
 
+  it('TestJAtTheEndOfTheStreamMarksTheLastStoryRead', async () => {
+    const fetchMock = await renderLoadedApp()
+
+    fireEvent.keyDown(document, { key: 'n' })
+    await waitFor(() => expect(focusedKey()).toBe('item-1'))
+    fireEvent.keyDown(document, { key: 'n' })
+    await waitFor(() => expect(focusedKey()).toBe('item-2'))
+
+    fireEvent.keyDown(document, { key: 'j' })
+
+    await waitFor(() =>
+      expect(postBody(fetchMock, '/api/articles/4/read')).toEqual({ is_read: true }),
+    )
+    expect(focusedKey()).toBe('item-2')
+  })
+
   it('TestNJumpSkipsSourcesAndMarksTheSkippedClusterRead', async () => {
     const fetchMock = await renderLoadedApp()
 
