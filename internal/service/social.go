@@ -610,6 +610,13 @@ func (s *SocialService) ingestItemsTx(ctx context.Context, tx *db.Tx, sourceID i
 				canonical, canonical, safe).Scan(&artID, &artTitle, &artSnippet)
 
 			if errors.Is(err, db.ErrNoRows) {
+				// Non-content links (media files, video, photo, fundraising,
+				// store, event, other-social pages) never become collected
+				// articles. Existing-article matches above still attach this
+				// post as commentary; only new promotion is blocked.
+				if social.IsNonContentLinkURL(link.URL) {
+					continue
+				}
 				eligible := authorFollowed || origin == "push" || item.promoteLinks
 				if !eligible && origin == "timeline" && len(mergedReposts) > 0 {
 					_ = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM social_accounts WHERE platform = ? AND is_followed = 1 AND muted = 0 AND handle IN (SELECT value FROM json_each(?)))`, plat, db.JSONStrings(mergedReposts)).Scan(&eligible)
