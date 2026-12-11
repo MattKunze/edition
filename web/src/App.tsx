@@ -998,6 +998,15 @@ function Reader({
     setConfirmingHeaderTopicDelete(false)
   }, [store.scope, store.scopeId])
 
+  // A new stream should start at the top no matter how far the previous
+  // one was scrolled: sidebar clicks, quick switcher picks, keyboard scope
+  // jumps, front page topic links, and share targets all funnel through
+  // scope/scopeId. Scrolling up is safe with scroll auto-read, which only
+  // marks stories read on downward movement.
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }, [scope, scopeId])
+
   function openSettings(
     tab: SettingsTab = 'ux',
     opts?: { editFeedId?: number | null; addFeedOpen?: boolean },

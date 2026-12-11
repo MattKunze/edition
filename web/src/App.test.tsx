@@ -714,6 +714,39 @@ describe('App', () => {
     expect(screen.queryByTestId('topic-pills')).not.toBeInTheDocument()
   })
 
+  it('TestSwitchingTopicFromSidebarScrollsViewportToTop', async () => {
+    const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    await renderLoadedApp(
+      readerRoutes({
+        'GET /api/stream': ({ url }) => {
+          const isTopic = url.searchParams.get('scope') === 'topic'
+          return jsonResponse({
+            items: [
+              {
+                ...clone(standaloneItem),
+                id: isTopic ? 11 : 1,
+                headline: isTopic ? 'Topic Only Story' : 'Standalone Lead Story',
+              },
+            ],
+            has_more: false,
+          })
+        },
+      }),
+    )
+    scrollTo.mockClear()
+    setScrollY(1200)
+
+    const topicRow = document.querySelector<HTMLElement>(
+      '[data-testid="topic-row"][data-topic-id="7"]',
+    )
+    expect(topicRow).not.toBeNull()
+    fireEvent.click(
+      within(topicRow as HTMLElement).getByRole('button', { name: /^Nixie/ }),
+    )
+    expect(await screen.findByText('Topic Only Story')).toBeInTheDocument()
+    expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' })
+  })
+
   it('TestLoadsStreamInRankedMode', async () => {
     const consoleError = vi.spyOn(console, 'error')
     const fetchMock = await renderLoadedApp()
