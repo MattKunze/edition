@@ -873,9 +873,11 @@ export function SettingsModal({
       ? 'Signed in with passkey'
       : auth?.auth_method === 'password'
         ? 'Signed in with password'
-        : 'Signed in'
+        : auth?.auth_method === 'oidc'
+          ? `Signed in with ${auth?.oidc_provider_name || 'SSO'}`
+          : 'Signed in'
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
-  const bookmarklet = `javascript:void(window.open('${origin}/?share=1&url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title),'edition_save','width=520,height=640'))`
+  const bookmarklet = `javascript:void(window.open('${origin}/#share=1&url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title),'_blank','noreferrer,noopener,width=520,height=640'))`
 
   return (
     <div
@@ -1196,7 +1198,7 @@ export function SettingsModal({
                     </div>
                   </section>
 
-                  {onLoadPasskeys ? (
+                  {onLoadPasskeys && !auth?.oidc_only ? (
                     <section aria-label="Passkeys" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
                       <h3 className="text-sm font-semibold text-ink">Passkeys</h3>
                       <p className="mt-1 text-[13px] leading-[1.45] text-muted">Sign in without a password using this device's screen lock.</p>
@@ -1226,7 +1228,7 @@ export function SettingsModal({
                     </section>
                   ) : null}
 
-                  {onChangePassword && auth?.username ? (
+                  {onChangePassword && auth?.username && !auth?.oidc_only ? (
                     <section aria-label="Change password" className="rounded-xl border border-border bg-surface/40 px-4 py-3.5 sm:px-5">
                       <h3 className="text-sm font-semibold text-ink">Change password</h3>
                       <p className="mt-1 text-[13px] leading-[1.45] text-muted">Updating your password signs out every other session.</p>

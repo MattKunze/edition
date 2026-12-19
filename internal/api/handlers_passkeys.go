@@ -16,16 +16,20 @@ func (h *handlers) passkeySessionClaims(user *model.User) SessionClaims {
 
 // passkeyAuthStatus describes the freshly signed-in passkey browser.
 func (h *handlers) passkeyAuthStatus(r *http.Request, user *model.User) AuthStatusResponse {
-	return AuthStatusResponse{
+	return h.auth.withOIDCStatus(AuthStatusResponse{
 		AuthEnabled: h.auth.Enabled(), SetupRequired: false, Authenticated: true, AuthMethod: "passkey",
 		Username: user.Username, PasskeyCount: user.PasskeyCount, PasskeysEnabled: h.passkeysEnabled(r),
-	}
+	})
 }
 
 // beginPasskeyRegistration starts a WebAuthn registration ceremony for the
 // signed-in database user.
 func (h *handlers) beginPasskeyRegistration(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if h.auth.OIDCOnly() {
+		WriteError(w, http.StatusForbidden, "passkey registration is disabled")
+		return
+	}
 	claims, ok := SessionFromContext(r.Context())
 	if !ok || claims.UserID <= 0 || h.passkeys == nil {
 		WriteError(w, http.StatusBadRequest, "passkey registration requires a database account")
@@ -43,6 +47,10 @@ func (h *handlers) beginPasskeyRegistration(w http.ResponseWriter, r *http.Reque
 // a passkey login.
 func (h *handlers) finishPasskeyRegistration(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if h.auth.OIDCOnly() {
+		WriteError(w, http.StatusForbidden, "passkey registration is disabled")
+		return
+	}
 	claims, ok := SessionFromContext(r.Context())
 	if !ok || claims.UserID <= 0 || h.passkeys == nil || h.authService == nil {
 		WriteError(w, http.StatusBadRequest, "passkey registration requires a database account")
@@ -76,6 +84,10 @@ func (h *handlers) finishPasskeyRegistration(w http.ResponseWriter, r *http.Requ
 // beginPasskeyLogin starts a discoverable or username-scoped login ceremony.
 func (h *handlers) beginPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if h.auth.OIDCOnly() {
+		WriteError(w, http.StatusForbidden, "passkey sign-in is disabled")
+		return
+	}
 	if h.passkeys == nil {
 		WriteError(w, http.StatusBadRequest, "passkeys are not available")
 		return
@@ -102,6 +114,10 @@ func (h *handlers) beginPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 // finishPasskeyLogin verifies the assertion and signs the browser in.
 func (h *handlers) finishPasskeyLogin(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if h.auth.OIDCOnly() {
+		WriteError(w, http.StatusForbidden, "passkey sign-in is disabled")
+		return
+	}
 	if h.passkeys == nil {
 		WriteError(w, http.StatusBadRequest, "passkeys are not available")
 		return

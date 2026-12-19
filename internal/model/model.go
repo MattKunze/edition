@@ -80,13 +80,14 @@ type Article struct {
 
 // SavedMeta holds optional read-it-later metadata inside articles.source_meta.
 type SavedMeta struct {
-	SiteName        string `json:"site_name,omitempty"`
-	Domain          string `json:"domain,omitempty"`
-	ImageURL        string `json:"image_url,omitempty"`
-	Note            string `json:"note,omitempty"`
-	SavedVia        string `json:"saved_via,omitempty"`        // "web", "shortcut", "share", "bookmarklet", "api"
-	TitleSource     string `json:"title_source,omitempty"`     // "user", "extracted", "fallback"
-	ExtractionError string `json:"extraction_error,omitempty"` // omitted/deleted when extraction succeeds
+	SiteName        string   `json:"site_name,omitempty"`
+	Domain          string   `json:"domain,omitempty"`
+	ImageURL        string   `json:"image_url,omitempty"`
+	Note            string   `json:"note,omitempty"`
+	Tags            []string `json:"tags,omitempty"`
+	SavedVia        string   `json:"saved_via,omitempty"`        // "web", "shortcut", "share", "bookmarklet", "api", "cli"
+	TitleSource     string   `json:"title_source,omitempty"`     // "user", "extracted", "fallback"
+	ExtractionError string   `json:"extraction_error,omitempty"` // omitted/deleted when extraction succeeds
 }
 
 // TopicBadge is a compact topic label attached to an article or stream item.
@@ -260,6 +261,37 @@ type PreviousCoverage struct {
 	Items               []PreviousCoverageItem `json:"items"`
 	Cached              bool                   `json:"cached"`
 	EmbeddedCoveragePct int                    `json:"embedded_coverage_pct"`
+}
+
+// SearchQuery parameterizes a unified FTS, semantic, or hybrid search request.
+type SearchQuery struct {
+	Query   string `json:"query"`
+	Mode    string `json:"mode,omitempty"`
+	Scope   string `json:"scope,omitempty"`
+	ScopeID int64  `json:"scope_id,omitempty"`
+	Filter  string `json:"filter,omitempty"`
+	Limit   int    `json:"limit,omitempty"`
+}
+
+// SearchHit is one ranked search result. Similarity is set only when the
+// article was matched by the semantic leg.
+type SearchHit struct {
+	Article    Article  `json:"article"`
+	Score      float64  `json:"score"`
+	Similarity *float64 `json:"similarity,omitempty"`
+	MatchType  string   `json:"match_type"`
+}
+
+// SearchResponse is the uniform envelope served by GET /api/search.
+type SearchResponse struct {
+	Query             string      `json:"query"`
+	Mode              string      `json:"mode"`
+	EffectiveMode     string      `json:"effective_mode"`
+	Scope             string      `json:"scope"`
+	ScopeID           int64       `json:"scope_id,omitempty"`
+	Filter            string      `json:"filter"`
+	SemanticAvailable bool        `json:"semantic_available"`
+	Items             []SearchHit `json:"items"`
 }
 
 // SidebarTopic is a topic row with its unread and feedback state.
@@ -621,6 +653,9 @@ type FeedPollerTrigger interface {
 type FeedDiscoverer interface {
 	Discover(ctx context.Context, rawURL string) ([]DiscoveredFeed, error)
 }
+
+// MaxOPMLBytes is the input size limit for OPML imports.
+const MaxOPMLBytes = 2 << 20
 
 // OPMLCodec imports and exports feed subscriptions as OPML.
 type OPMLCodec interface {

@@ -4,6 +4,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -21,8 +22,12 @@ type Config struct {
 	PublicURL                string
 	RPID                     string
 	RPOrigins                []string
+	OIDC                     OIDCConfig
 	LunaRouteBaseURL         string
 	LunaRouteAPIKey          string
+	EmbedEndpoint            AIEndpoint
+	DeciderEndpoint          AIEndpoint
+	LLMEndpoint              AIEndpoint
 	EmbedModel               string
 	DeciderModel             string
 	LLMModel                 string
@@ -36,6 +41,15 @@ type Config struct {
 	DimThreshold             float64
 	EmbedBackfill            bool
 	Timezone                 string
+	RetentionDays            int
+	UnreadRetentionDays      int
+	SocialRetentionDays      int
+	RetentionVacuum          bool
+}
+
+// RetentionEnabled reports whether any automatic retention limit is set.
+func (c Config) RetentionEnabled() bool {
+	return c.RetentionDays > 0 || c.UnreadRetentionDays > 0 || c.SocialRetentionDays > 0
 }
 
 const (
@@ -46,7 +60,139 @@ const (
 	defaultDeciderModel     = "pplx-decider-v1.3"
 	defaultLLMModel         = "deepseek-4.1-flash-background"
 	defaultTimezone         = "UTC"
+	defaultOllamaBaseURL    = "http://localhost:11434/v1"
 )
+
+// AI provider names accepted by EDITION_{EMBED,DECIDER,LLM}_PROVIDER.
+const (
+	ProviderLunaRoute = "lunaroute"
+	ProviderOllama    = "ollama"
+)
+
+// OllamaEmbedPrefix namespaces embedding vectors produced through the Ollama
+// provider. EmbedModel carries it so stored vectors from different providers
+// never share a vector space; the Ollama client strips it before each call.
+const OllamaEmbedPrefix = ProviderOllama + "/"
+
+// AIEndpoint is where one AI role (embeddings, decisions, or text generation)
+// sends its requests. Every provider speaks the same /embeddings, /systemone,
+// and /responses request shapes.
+type AIEndpoint struct {
+	Provider string
+	BaseURL  string
+	APIKey   string
+}
+
+// Ready reports whether the role can make requests. LunaRoute needs an API
+// key; an Ollama endpoint was chosen explicitly and a local server needs none.
+func (e AIEndpoint) Ready() bool {
+	return e.Provider == ProviderOllama || e.APIKey != ""
+}
+
+// AIEndpoints returns the embeddings, decision, and text-generation
+// endpoints. A role left unset, as in a Config built without Load, uses
+// LunaRoute with LunaRouteBaseURL and LunaRouteAPIKey.
+func (c Config) AIEndpoints() (embed, decider, llm AIEndpoint) {
+	legacy := AIEndpoint{Provider: ProviderLunaRoute, BaseURL: c.LunaRouteBaseURL, APIKey: c.LunaRouteAPIKey}
+	resolve := func(e AIEndpoint) AIEndpoint {
+		if e.Provider == "" {
+			return legacy
+		}
+		return e
+	}
+	return resolve(c.EmbedEndpoint), resolve(c.DeciderEndpoint), resolve(c.LLMEndpoint)
+}
+
+// AIReady reports whether every AI role can make requests. When it is false
+// Edition runs in feed-only mode.
+func (c Config) AIReady() bool {
+	return len(c.MissingAIRoles()) == 0
+}
+
+// MissingAIRoles names the roles that are not ready, for operator messages.
+func (c Config) MissingAIRoles() []string {
+	embed, decider, llm := c.AIEndpoints()
+	var missing []string
+	for _, role := range []struct {
+		name     string
+		endpoint AIEndpoint
+	}{
+		{"embeddings", embed},
+		{"decisions", decider},
+		{"text generation", llm},
+	} {
+		if !role.endpoint.Ready() {
+			missing = append(missing, role.name)
+		}
+	}
+	return missing
+}
+
+// OIDCConfig configures optional OpenID Connect sign-in. It is enabled when
+// Issuer is set.
+type OIDCConfig struct {
+	Issuer        string
+	ClientID      string
+	ClientSecret  string
+	RedirectURL   string
+	Scopes        []string
+	UsernameClaim string
+	AllowedUsers  []string
+	ProviderName  string
+	Only          bool
+}
+
+// Enabled reports whether OIDC sign-in is configured.
+func (c OIDCConfig) Enabled() bool { return c.Issuer != "" }
+
+const (
+	oidcCallbackPath         = "/api/auth/oidc/callback"
+	defaultOIDCUsernameClaim = "preferred_username"
+	defaultOIDCProviderName  = "SSO"
+)
+
+var defaultOIDCScopes = []string{"openid", "profile", "email"}
+
+// loadOIDC reads and validates the EDITION_OIDC_* variables. publicURL fills
+// in the redirect URL when EDITION_OIDC_REDIRECT_URL is unset.
+func loadOIDC(publicURL string) (OIDCConfig, error) {
+	cfg := OIDCConfig{
+		Issuer:        strings.TrimRight(os.Getenv("EDITION_OIDC_ISSUER"), "/"),
+		ClientID:      os.Getenv("EDITION_OIDC_CLIENT_ID"),
+		ClientSecret:  os.Getenv("EDITION_OIDC_CLIENT_SECRET"),
+		RedirectURL:   os.Getenv("EDITION_OIDC_REDIRECT_URL"),
+		Scopes:        stringListEnv("EDITION_OIDC_SCOPES"),
+		UsernameClaim: stringEnv("EDITION_OIDC_USERNAME_CLAIM", defaultOIDCUsernameClaim),
+		AllowedUsers:  stringListEnv("EDITION_OIDC_ALLOWED_USERS"),
+		ProviderName:  stringEnv("EDITION_OIDC_PROVIDER_NAME", defaultOIDCProviderName),
+	}
+	var err error
+	if cfg.Only, err = boolEnv("EDITION_OIDC_ONLY", false); err != nil {
+		return OIDCConfig{}, err
+	}
+	if !cfg.Enabled() {
+		if cfg.Only {
+			return OIDCConfig{}, fmt.Errorf("EDITION_OIDC_ONLY requires EDITION_OIDC_ISSUER")
+		}
+		return OIDCConfig{}, nil
+	}
+	if cfg.ClientID == "" {
+		return OIDCConfig{}, fmt.Errorf("EDITION_OIDC_CLIENT_ID is required when EDITION_OIDC_ISSUER is set")
+	}
+	if len(cfg.AllowedUsers) == 0 {
+		return OIDCConfig{}, fmt.Errorf("EDITION_OIDC_ALLOWED_USERS is required when EDITION_OIDC_ISSUER is set")
+	}
+	if cfg.RedirectURL == "" {
+		if publicURL == "" {
+			return OIDCConfig{}, fmt.Errorf("EDITION_OIDC_REDIRECT_URL or EDITION_PUBLIC_URL is required when EDITION_OIDC_ISSUER is set")
+		}
+		cfg.RedirectURL = publicURL + oidcCallbackPath
+	}
+	if len(cfg.Scopes) == 0 {
+		cfg.Scopes = append([]string(nil), defaultOIDCScopes...)
+	}
+	return cfg, nil
+}
 
 // Load reads the configuration from the environment.
 func Load() (Config, error) {
@@ -69,6 +215,19 @@ func Load() (Config, error) {
 	}
 
 	var err error
+	if cfg.EmbedEndpoint, err = loadAIEndpoint(cfg, "EMBED"); err != nil {
+		return Config{}, err
+	}
+	if cfg.DeciderEndpoint, err = loadAIEndpoint(cfg, "DECIDER"); err != nil {
+		return Config{}, err
+	}
+	if cfg.LLMEndpoint, err = loadAIEndpoint(cfg, "LLM"); err != nil {
+		return Config{}, err
+	}
+	if cfg.EmbedEndpoint.Provider == ProviderOllama && !strings.HasPrefix(cfg.EmbedModel, OllamaEmbedPrefix) {
+		cfg.EmbedModel = OllamaEmbedPrefix + cfg.EmbedModel
+	}
+
 	if cfg.AuthDisabled, err = boolEnv("EDITION_AUTH_DISABLED", false); err != nil {
 		return Config{}, err
 	}
@@ -99,8 +258,89 @@ func Load() (Config, error) {
 	if cfg.EmbedBackfill, err = boolEnv("EDITION_EMBED_BACKFILL", true); err != nil {
 		return Config{}, err
 	}
+	if cfg.RetentionDays, err = intEnv("EDITION_RETENTION_DAYS", 0); err != nil {
+		return Config{}, err
+	}
+	if cfg.RetentionDays < 0 {
+		return Config{}, fmt.Errorf("EDITION_RETENTION_DAYS: must not be negative")
+	}
+	if cfg.UnreadRetentionDays, err = intEnv("EDITION_UNREAD_RETENTION_DAYS", 0); err != nil {
+		return Config{}, err
+	}
+	if cfg.UnreadRetentionDays < 0 {
+		return Config{}, fmt.Errorf("EDITION_UNREAD_RETENTION_DAYS: must not be negative")
+	}
+	// An unset or empty EDITION_SOCIAL_RETENTION_DAYS inherits the article
+	// retention window, while an explicit "0" turns social pruning off.
+	socialRaw := os.Getenv("EDITION_SOCIAL_RETENTION_DAYS")
+	if socialRaw == "" {
+		cfg.SocialRetentionDays = cfg.RetentionDays
+	} else {
+		if cfg.SocialRetentionDays, err = intEnv("EDITION_SOCIAL_RETENTION_DAYS", 0); err != nil {
+			return Config{}, err
+		}
+		if cfg.SocialRetentionDays < 0 {
+			return Config{}, fmt.Errorf("EDITION_SOCIAL_RETENTION_DAYS: must not be negative")
+		}
+	}
+	if cfg.RetentionVacuum, err = boolEnv("EDITION_RETENTION_VACUUM", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.OIDC, err = loadOIDC(cfg.PublicURL); err != nil {
+		return Config{}, err
+	}
 
 	return cfg, nil
+}
+
+// loadAIEndpoint reads EDITION_<role>_PROVIDER, _BASE_URL, and _API_KEY.
+// LunaRoute roles fall back to LUNAROUTE_BASE_URL and LUNAROUTE_API_KEY, so
+// existing installs behave exactly as before. Ollama roles default to a local
+// server and inherit OLLAMA_API_KEY only for https:// endpoints, and must name
+// their model explicitly because the default model names are LunaRoute's.
+func loadAIEndpoint(cfg Config, role string) (AIEndpoint, error) {
+	prefix := "EDITION_" + role + "_"
+	provider := strings.ToLower(strings.TrimSpace(os.Getenv(prefix + "PROVIDER")))
+	if provider == "" {
+		provider = ProviderLunaRoute
+	}
+	endpoint := AIEndpoint{
+		Provider: provider,
+		BaseURL:  strings.TrimRight(os.Getenv(prefix+"BASE_URL"), "/"),
+		APIKey:   os.Getenv(prefix + "API_KEY"),
+	}
+	switch provider {
+	case ProviderLunaRoute:
+		if endpoint.BaseURL == "" {
+			endpoint.BaseURL = cfg.LunaRouteBaseURL
+		}
+		if endpoint.APIKey == "" {
+			endpoint.APIKey = cfg.LunaRouteAPIKey
+		}
+	case ProviderOllama:
+		if strings.TrimSpace(os.Getenv(prefix+"MODEL")) == "" {
+			return AIEndpoint{}, fmt.Errorf("%sMODEL is required when %sPROVIDER is %q", prefix, prefix, provider)
+		}
+		if endpoint.BaseURL == "" {
+			endpoint.BaseURL = defaultOllamaBaseURL
+		}
+		parsed, err := url.Parse(endpoint.BaseURL)
+		if err != nil || parsed.Host == "" {
+			return AIEndpoint{}, fmt.Errorf("%sBASE_URL %q is not an absolute URL", prefix, endpoint.BaseURL)
+		}
+		// OLLAMA_API_KEY is shared by cloud and local roles in a hybrid setup.
+		// Only inherit it for HTTPS so a cloud key is never sent in plaintext
+		// to a local Ollama server.
+		if endpoint.APIKey == "" && parsed.Scheme == "https" {
+			endpoint.APIKey = os.Getenv("OLLAMA_API_KEY")
+		}
+		if endpoint.APIKey == "" && strings.EqualFold(parsed.Hostname(), "ollama.com") {
+			return AIEndpoint{}, fmt.Errorf("%sAPI_KEY or OLLAMA_API_KEY is required for %s", prefix, endpoint.BaseURL)
+		}
+	default:
+		return AIEndpoint{}, fmt.Errorf("%sPROVIDER: unknown provider %q (want %q or %q)", prefix, provider, ProviderLunaRoute, ProviderOllama)
+	}
+	return endpoint, nil
 }
 
 func stringEnv(key, fallback string) string {

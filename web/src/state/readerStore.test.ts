@@ -459,11 +459,16 @@ describe('useReaderStore', () => {
     act(() => {
       result.current.selectScope('saved', null)
     })
-    expect(result.current.filter).toBe('unread')
+    expect(result.current.filter).toBe('all')
     expect(result.current.sort).toBe('chrono')
 
     act(() => {
-      result.current.setFilter('all')
+      result.current.setFilter('unread')
+    })
+    expect(result.current.filter).toBe('unread')
+
+    act(() => {
+      result.current.selectScope('saved', null)
     })
     expect(result.current.filter).toBe('all')
 
@@ -504,6 +509,78 @@ describe('useReaderStore', () => {
     expect(
       fetchMock.mock.calls.some(([input]) => String(input).startsWith('/api/stream')),
     ).toBe(false)
+  })
+
+  it('TestSavedScopeDefaultsToAllShowingReadSavesAndUnreadFilterExcludesThem', async () => {
+    const readSavedItem: StreamItem = {
+      ...articleItem,
+      is_read: true,
+      is_saved: true,
+      saved_at: '2026-11-28T12:00:00Z',
+    }
+    const fetchMock = installFetch(
+      readerRoutes({
+        'POST /api/articles/20/read': () =>
+          jsonResponse({ article_id: 20, is_read: true }),
+        'POST /api/articles/20/save': () =>
+          jsonResponse({ article_id: 20, is_saved: true }),
+        'GET /api/stream': ({ url }) => {
+          if (url.searchParams.get('scope') !== 'saved') {
+            return jsonResponse(clone(streamPageFixture))
+          }
+          return jsonResponse({
+            items:
+              url.searchParams.get('filter') === 'unread'
+                ? [clone(manualItemFixture)]
+                : [clone(readSavedItem), clone(manualItemFixture)],
+            next_cursor: null,
+            has_more: false,
+          })
+        },
+      }),
+    )
+
+    const { result } = renderHook(() => useReaderStore())
+    await waitFor(() => expect(result.current.authLoading).toBe(false))
+    act(() => {
+      result.current.selectScope('all', null)
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+
+    // Reading then saving keeps the article read, so it must still be visible.
+    await act(async () => {
+      await result.current.toggleArticleRead(20, true)
+    })
+    await act(async () => {
+      await result.current.toggleSave(20, true)
+    })
+
+    act(() => {
+      result.current.selectScope('saved', null)
+    })
+    expect(result.current.filter).toBe('all')
+    expect(result.current.sort).toBe('chrono')
+    await act(async () => {
+      await result.current.refresh()
+    })
+
+    const savedUrls = () =>
+      streamCalls(fetchMock)
+        .map(([input]) => new URL(String(input), 'http://localhost'))
+        .filter((url) => url.searchParams.get('scope') === 'saved')
+    expect(savedUrls().at(-1)?.searchParams.get('filter')).toBe('all')
+    expect(result.current.items.map((item) => item.id)).toEqual([20, 40])
+
+    act(() => {
+      result.current.setFilter('unread')
+    })
+    await act(async () => {
+      await result.current.refresh()
+    })
+    expect(savedUrls().at(-1)?.searchParams.get('filter')).toBe('unread')
+    expect(result.current.items.map((item) => item.id)).toEqual([40])
   })
 
   it('TestEditionRefreshPollsUntilCompleteAndHydratesOffline', async () => {

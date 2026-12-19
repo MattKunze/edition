@@ -79,7 +79,7 @@ flowchart LR
 
 ## Quick start (Docker Compose)
 
-[Follow the setup tutorial](docs/setup.md) to start a local reader, check `/api/health`, create your account, and subscribe to your first feed. The stock Compose file listens on every host interface (`0.0.0.0`) with first-run account onboarding enabled by default; the tutorial binds it to `127.0.0.1` before first launch and keeps your database in the `edition_data` volume.
+[Follow the setup tutorial](docs/setup.md) to start a local reader, check `/api/health`, create your account, and subscribe to your first feed. Compose publishes Edition on `127.0.0.1:8080` by default, with first-run account onboarding enabled and your database in the `edition_data` volume.
 
 An agent can follow [`llms.txt`](llms.txt) on your behalf. Feed reading and Read It Later work without a LunaRoute key. Add one for Front Page editions, generated story briefings, topic discovery, and Previous Coverage.
 
@@ -106,10 +106,19 @@ See [`.env.example`](.env.example) for the complete list. Key environment variab
 | --- | --- | --- |
 | `EDITION_DB_PATH` | `edition.db` | SQLite database file (`/data/edition.db` under Docker Compose) |
 | `EDITION_ADDR` | `:8080` | HTTP listen address inside the container |
+| `EDITION_HOST_IP` | `127.0.0.1` | Address on the Docker host where Compose publishes Edition. Set it to a specific interface IP for direct network access. |
 | `EDITION_PORT` | `8080` | Host port exposed by `compose.yaml` |
 | `EDITION_AUTH_DISABLED` | `false` | Disable login explicitly (local development or tests only) |
 | `EDITION_PUBLIC_URL` | *(empty)* | Canonical external HTTPS origin for WebAuthn passkeys and device login URIs |
 | `EDITION_RP_ID` / `EDITION_RP_ORIGINS` | *(derived from `EDITION_PUBLIC_URL`)* | Optional WebAuthn Relying Party overrides |
+| `EDITION_OIDC_ISSUER` | *(empty)* | OpenID Connect issuer URL; setting it enables **Sign in with SSO** (authorization code + PKCE) |
+| `EDITION_OIDC_CLIENT_ID` / `EDITION_OIDC_CLIENT_SECRET` | *(empty)* | OIDC client credentials; the ID is required with an issuer, the secret is optional for public clients |
+| `EDITION_OIDC_REDIRECT_URL` | `$EDITION_PUBLIC_URL/api/auth/oidc/callback` | Callback registered with the provider |
+| `EDITION_OIDC_ALLOWED_USERS` | *(required with an issuer)* | Comma-separated claim values allowed to sign in, matched case-insensitively |
+| `EDITION_OIDC_USERNAME_CLAIM` | `preferred_username` | ID token (or UserInfo) claim matched against the allowlist |
+| `EDITION_OIDC_SCOPES` | `openid,profile,email` | Comma-separated scopes to request |
+| `EDITION_OIDC_PROVIDER_NAME` | `SSO` | Label on the login button (`Sign in with <name>`) |
+| `EDITION_OIDC_ONLY` | `false` | Refuse password and passkey sign-in so OIDC is the only browser login (API tokens still work) |
 | `EDITION_PASSWORD` / `EDITION_PASSWORD_HASH` | *(empty)* | Optional env-only password override (skipped when using first-run DB onboarding) |
 | `EDITION_SESSION_SECRET` | *(auto-generated and stored in SQLite)* | Secret for signing session cookies |
 | `EDITION_API_TOKEN` | *(empty)* | Optional static Bearer API token (in addition to tokens created in Settings) |
@@ -118,6 +127,8 @@ See [`.env.example`](.env.example) for the complete list. Key environment variab
 | `EDITION_EMBED_MODEL` | `emb-qwen3` | Embedding model for vectors |
 | `EDITION_DECIDER_MODEL` | `pplx-decider-v1.3` | Decision model (`djev`, `pplx-decider-v1.3`, or `clairic-flash`) |
 | `EDITION_LLM_MODEL` | `deepseek-4.1-flash-background` | Full LLM for briefings, editions, and topic naming |
+| `EDITION_EMBED_PROVIDER` / `EDITION_DECIDER_PROVIDER` / `EDITION_LLM_PROVIDER` | `lunaroute` | Provider for each AI role: `lunaroute` or `ollama`. See [AI providers](docs/ai-providers.md) |
+| `EDITION_{EMBED,DECIDER,LLM}_BASE_URL` / `_API_KEY` | *(LunaRoute values)* | Per-role endpoint and key. Ollama roles default to `http://localhost:11434/v1`; `OLLAMA_API_KEY` applies only to `https://` endpoints |
 | `EDITION_ALLOW_PRIVATE_FEEDS` | `false` | Allow feed fetches that resolve to private or loopback IP addresses (local testing only) |
 | `EDITION_POLLER_WORKERS` | `8` | Concurrent feed poll workers |
 | `EDITION_CLUSTER_WINDOW_DAYS` | `30` | Lookback window in days for automatic topic discovery |
@@ -127,26 +138,48 @@ See [`.env.example`](.env.example) for the complete list. Key environment variab
 | `EDITION_LINK_READABILITY_THRESHOLD` | `0.65` | Decision probability floor for keeping a socially shared link as a collected article |
 | `EDITION_DIM_THRESHOLD` | `-0.35` | Affinity score threshold below which items soft-dim |
 | `EDITION_EMBED_BACKFILL` | `true` | Embed historical articles missing an embedding in the background |
+| `EDITION_RETENTION_DAYS` | `0` (disabled) | Delete read, unsaved articles older than N days in a daily job (also sets the default social retention window unless overridden) |
+| `EDITION_UNREAD_RETENTION_DAYS` | `0` (disabled) | Optional separate limit to prune unread, unsaved articles older than N days (saved items and manual bookmarks are never deleted) |
+| `EDITION_SOCIAL_RETENTION_DAYS` | *(inherits `EDITION_RETENTION_DAYS`)* | Delete unattached social posts and embeddings older than N days; set `0` explicitly to disable social pruning |
+| `EDITION_RETENTION_VACUUM` | `false` | Run SQLite `VACUUM` and WAL truncation after automatic retention deletes rows |
 | `EDITION_TIMEZONE` | `UTC` | IANA timezone for edition titles and daypart labels |
 
 ## CLI commands
 
-From a fresh checkout, run `npm --prefix web ci` and `make build`. For example:
+From a fresh checkout, run `npm --prefix web ci` and `make build`. Edition's single static binary exposes both an agent-forward HTTP CLI (talking to a running server via `EDITION_URL` + `EDITION_API_TOKEN` or `~/.config/edition/config.json`) and local SQLite admin commands:
 
 ```bash
+# Agent-forward HTTP CLI (auto-JSON when piped; --json, --ndjson, --fields, --full)
+./edition auth configure --url http://127.0.0.1:8080 --token "$EDITION_API_TOKEN"
+./edition health
+./edition stream --scope all --filter unread --limit 20
+./edition search "sqlite wal" --mode hybrid --limit 10
+./edition article get 42 --format markdown
+./edition save https://example.com/post --note "Read tonight" --tags research
+./edition edition latest
+./edition coverage cluster 7
+./edition schema
+./edition agent-guide
+
+# Local database & server commands
 ./edition serve
+./edition import-opml subscriptions.opml
 ./edition import-freshrss --db /path/to/freshrss.sqlite --cluster-days 30
 ./edition recluster --days 30
 ./edition cluster-eval --out ./eval-report --days 7 --embed emb-qwen3 --deciders djev,pplx-decider-v1.3
 ./edition embed-backfill --batch-size 64
+./edition prune --days 30 --social-days 14 --dry-run
 ./edition reset-password
 ./edition version
 ```
 
+- **HTTP commands** (`auth`, `health`, `save`, `saved`, `edition`, `stream`, `search`, `article`, `cluster`, `feedback`, `coverage`, `feeds`, `topics`, `prompts`, `schema`, `agent-guide`): drive a running Edition server over HTTP with Bearer token auth or RFC 8628 device login (`edition auth login`), deterministic exit codes (`0` ok, `1` runtime, `2` usage, `3` auth, `4` not found, `5` unreachable), compact-by-default JSON/NDJSON output, `--fields` projection, stdin batch IDs, and `--dry-run` previews on destructive or bulk actions. Run `edition <command> --help` for examples.
+- **`import-opml`**: reads subscriptions from a local file or standard input (`-`) into the configured Edition database. Its JSON count includes new and reactivated feeds.
 - **`import-freshrss`**: Imports categories, feeds, articles, read state, and starred favorites from a FreshRSS SQLite database, then enqueues embedding and clustering jobs for recent entries.
 - **`recluster`**: Re-runs story clustering and/or topic discovery across the specified lookback window.
 - **`cluster-eval`**: Benchmarks embedding and decision model combinations against your real imported feeds and writes an HTML comparison report.
 - **`embed-backfill`**: Embeds historical articles that are missing an embedding for the configured model, newest first.
+- **`prune`**: Deletes read/unread unsaved articles and unreferenced social posts older than the configured or flag-specified retention windows while keeping FTS5, embeddings, story clusters, and sync state consistent. Supports `--dry-run`, `--vacuum`, and `--json`.
 - **`reset-password`**: Resets a database user's password locally and invalidates existing sessions.
 - **`version`**: Prints the installed Edition release version (`--version` and `-v` also work).
 
@@ -196,6 +229,8 @@ npm --prefix web run build
 # Build standalone binary with embedded SPA
 make build
 ```
+
+With Docker Compose and jq installed, run `scripts/test-compose-ports.sh` to verify the default and custom host bindings without starting Edition.
 
 ### Marketing site
 

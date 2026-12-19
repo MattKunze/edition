@@ -32,6 +32,29 @@ var allEnvVars = []string{
 	"EDITION_PUBLIC_URL",
 	"EDITION_RP_ID",
 	"EDITION_RP_ORIGINS",
+	"EDITION_EMBED_PROVIDER",
+	"EDITION_EMBED_BASE_URL",
+	"EDITION_EMBED_API_KEY",
+	"EDITION_DECIDER_PROVIDER",
+	"EDITION_DECIDER_BASE_URL",
+	"EDITION_DECIDER_API_KEY",
+	"EDITION_LLM_PROVIDER",
+	"EDITION_LLM_BASE_URL",
+	"EDITION_LLM_API_KEY",
+	"OLLAMA_API_KEY",
+	"EDITION_OIDC_ISSUER",
+	"EDITION_OIDC_CLIENT_ID",
+	"EDITION_OIDC_CLIENT_SECRET",
+	"EDITION_OIDC_REDIRECT_URL",
+	"EDITION_OIDC_SCOPES",
+	"EDITION_OIDC_USERNAME_CLAIM",
+	"EDITION_OIDC_ALLOWED_USERS",
+	"EDITION_OIDC_PROVIDER_NAME",
+	"EDITION_OIDC_ONLY",
+	"EDITION_RETENTION_DAYS",
+	"EDITION_UNREAD_RETENTION_DAYS",
+	"EDITION_SOCIAL_RETENTION_DAYS",
+	"EDITION_RETENTION_VACUUM",
 }
 
 func clearEnv(t *testing.T) {
@@ -312,5 +335,134 @@ func TestLoadAuthSettings(t *testing.T) {
 		if cfg.RPOrigins[i] != wantOrigins[i] {
 			t.Errorf("RPOrigins[%d] = %q, want %q", i, cfg.RPOrigins[i], wantOrigins[i])
 		}
+	}
+}
+
+func TestLoadRetentionDefaults(t *testing.T) {
+	clearEnv(t)
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() with no overrides: %v", err)
+	}
+	if cfg.RetentionDays != 0 {
+		t.Errorf("RetentionDays = %d, want 0", cfg.RetentionDays)
+	}
+	if cfg.UnreadRetentionDays != 0 {
+		t.Errorf("UnreadRetentionDays = %d, want 0", cfg.UnreadRetentionDays)
+	}
+	if cfg.SocialRetentionDays != 0 {
+		t.Errorf("SocialRetentionDays = %d, want 0", cfg.SocialRetentionDays)
+	}
+	if cfg.RetentionVacuum {
+		t.Error("RetentionVacuum = true, want false")
+	}
+	if cfg.RetentionEnabled() {
+		t.Error("RetentionEnabled() = true, want false with defaults")
+	}
+}
+
+func TestLoadRetentionSettings(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("EDITION_RETENTION_DAYS", "30")
+	t.Setenv("EDITION_UNREAD_RETENTION_DAYS", "7")
+	t.Setenv("EDITION_RETENTION_VACUUM", "true")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load() with retention overrides: %v", err)
+	}
+	if want := 30; cfg.RetentionDays != want {
+		t.Errorf("RetentionDays = %d, want %d", cfg.RetentionDays, want)
+	}
+	if want := 7; cfg.UnreadRetentionDays != want {
+		t.Errorf("UnreadRetentionDays = %d, want %d", cfg.UnreadRetentionDays, want)
+	}
+	if want := 30; cfg.SocialRetentionDays != want {
+		t.Errorf("SocialRetentionDays = %d, want inherited %d", cfg.SocialRetentionDays, want)
+	}
+	if !cfg.RetentionVacuum {
+		t.Error("RetentionVacuum = false, want true")
+	}
+	if !cfg.RetentionEnabled() {
+		t.Error("RetentionEnabled() = false, want true")
+	}
+}
+
+func TestLoadSocialRetentionExplicitValues(t *testing.T) {
+	t.Run("explicit zero disables social pruning", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("EDITION_RETENTION_DAYS", "30")
+		t.Setenv("EDITION_SOCIAL_RETENTION_DAYS", "0")
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load(): %v", err)
+		}
+		if cfg.RetentionDays != 30 {
+			t.Errorf("RetentionDays = %d, want 30", cfg.RetentionDays)
+		}
+		if cfg.SocialRetentionDays != 0 {
+			t.Errorf("SocialRetentionDays = %d, want 0", cfg.SocialRetentionDays)
+		}
+	})
+
+	t.Run("positive overrides inherited value", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("EDITION_RETENTION_DAYS", "30")
+		t.Setenv("EDITION_SOCIAL_RETENTION_DAYS", "90")
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load(): %v", err)
+		}
+		if cfg.SocialRetentionDays != 90 {
+			t.Errorf("SocialRetentionDays = %d, want 90", cfg.SocialRetentionDays)
+		}
+	})
+
+	t.Run("social only enables retention", func(t *testing.T) {
+		clearEnv(t)
+		t.Setenv("EDITION_SOCIAL_RETENTION_DAYS", "14")
+
+		cfg, err := config.Load()
+		if err != nil {
+			t.Fatalf("Load(): %v", err)
+		}
+		if cfg.SocialRetentionDays != 14 {
+			t.Errorf("SocialRetentionDays = %d, want 14", cfg.SocialRetentionDays)
+		}
+		if !cfg.RetentionEnabled() {
+			t.Error("RetentionEnabled() = false, want true")
+		}
+	})
+}
+
+func TestLoadRetentionNegativeValues(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     string
+		value   string
+		wantErr string
+	}{
+		{name: "negative retention days", env: "EDITION_RETENTION_DAYS", value: "-1", wantErr: "EDITION_RETENTION_DAYS"},
+		{name: "negative unread retention days", env: "EDITION_UNREAD_RETENTION_DAYS", value: "-5", wantErr: "EDITION_UNREAD_RETENTION_DAYS"},
+		{name: "negative social retention days", env: "EDITION_SOCIAL_RETENTION_DAYS", value: "-2", wantErr: "EDITION_SOCIAL_RETENTION_DAYS"},
+		{name: "bad retention days", env: "EDITION_RETENTION_DAYS", value: "forever", wantErr: "EDITION_RETENTION_DAYS"},
+		{name: "bad retention vacuum", env: "EDITION_RETENTION_VACUUM", value: "maybe", wantErr: "EDITION_RETENTION_VACUUM"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv(tt.env, tt.value)
+
+			_, err := config.Load()
+			if err == nil {
+				t.Fatalf("Load() with %s=%q: expected error, got nil", tt.env, tt.value)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("Load() error = %q, want it to mention %s", err, tt.wantErr)
+			}
+		})
 	}
 }

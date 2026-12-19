@@ -18,13 +18,9 @@ Continue only after the clone succeeds. Run the remaining commands from that new
 
 ## Keep the reader on this computer
 
-The stock `compose.yaml` publishes port `8080` on **all network interfaces** (`0.0.0.0`). Before starting Edition for local-only use, edit `compose.yaml`: under `services.edition.ports`, replace the line containing `0.0.0.0` with this loopback mapping and keep it as the only port entry:
+Compose publishes Edition on `127.0.0.1:8080` by default. If that port is in use, set `EDITION_PORT` to a free port in the `.env` file described below and use that port in the URLs.
 
-```yaml
-      - "127.0.0.1:${EDITION_PORT:-8080}:8080"
-```
-
-Leave `EDITION_ADDR` alone: it controls the listener inside the container. If another service already uses host port `8080`, set `EDITION_PORT` to a free port in `.env` and substitute that port in the URLs below.
+For direct access from another network interface, first create your account locally, then set `EDITION_HOST_IP` in `.env` to that interface's IP address and run `docker compose up -d` to apply it. Set `EDITION_HOST_IP=0.0.0.0` only if you intend to publish on every IPv4 interface. Keep the container listener `EDITION_ADDR=:8080`.
 
 If you plan to serve Edition across a private network or Tailscale tailnet, put an HTTPS reverse proxy (such as `tailscale serve`) in front of `127.0.0.1:8080` and set `EDITION_PUBLIC_URL=https://your-host.example` in `.env` so passkeys and mobile PWA sync work over HTTPS.
 
@@ -50,6 +46,16 @@ docker compose port edition 8080
 Expect `127.0.0.1:8080` (or your chosen port). If it prints another address, run `docker compose stop` and fix the mapping before continuing.
 
 Open `http://127.0.0.1:8080/api/health` in your browser (health checks stay public even when login is enabled). Confirm both `"status":"ok"` and `"db_ok":true`. Zero feeds, articles, and embeddings are normal on a fresh install.
+
+## Optionally import subscriptions before account setup
+
+If you already have an OPML export, import it directly into the running container's database from the Docker host:
+
+```sh
+docker compose exec -T edition edition import-opml - < subscriptions.opml
+```
+
+Use the path to your export in place of `subscriptions.opml`. The input limit is 2 MiB. Edition keeps feed titles and folder membership and prints only a count, such as `{"imported":12}`. The count covers new or reactivated subscriptions. Repeating the import returns zero if those feeds are already active. Edition will poll the imported feeds through its normal schedule.
 
 ## Create your account
 
@@ -80,6 +86,10 @@ If you unsubscribe later, Edition stops polling that feed and preserves its arch
 Open **Saved**, paste any public article URL into **Paste a URL to read later...**, and click **Save**. Click **+ Note** first to attach a short reminder. New saves appear at the top, kept separate from your RSS firehose and **Mark all as read**.
 
 Open **Settings → Capture** to copy the desktop browser bookmarklet, view the iOS Share Sheet Shortcut recipe, or mint hashed Bearer API tokens. Headless CLI tools can also sign in through the device approval screen at `/device`.
+
+When upgrading, replace older bookmarklets from **Settings → Capture** and let the installed app update its share target (reinstall if your browser keeps the old one). The new bookmarklet opens Edition without sending the source page as a referrer. The installed app receives shared fields in a POST. With its service worker active, it can open the shared link offline. Keep the tab open and reload when connected to finish saving.
+
+Edition holds the pending link and title in the current tab while you sign in. If your deployment uses a separate sign-in gateway, sign in there before sharing sensitive links. Gateway redirects can discard a POST or carry the bookmarklet fragment into the gateway's own page, where its scripts can read it.
 
 ## Stop and return to your feeds
 

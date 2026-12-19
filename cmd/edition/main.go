@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,12 +22,14 @@ import (
 	"golang.org/x/term"
 
 	"github.com/obra/edition/internal/app"
+	"github.com/obra/edition/internal/cli"
 	"github.com/obra/edition/internal/clustering"
 	"github.com/obra/edition/internal/config"
 	"github.com/obra/edition/internal/db"
+	"github.com/obra/edition/internal/feeds"
 	"github.com/obra/edition/internal/importer"
 	"github.com/obra/edition/internal/jobs"
-	"github.com/obra/edition/internal/lunaroute"
+	"github.com/obra/edition/internal/model"
 	"github.com/obra/edition/internal/service"
 	"github.com/obra/edition/internal/version"
 )
@@ -58,6 +61,9 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 
 	switch args[0] {
 	case "help", "-h", "--help":
+		if args[0] == "help" && len(args) > 1 {
+			return cli.Run(context.Background(), args, cliEnvFor(stdout, stderr))
+		}
 		printUsage(stdout)
 		return 0
 	case "version", "--version", "-v":
@@ -69,6 +75,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "serve":
 		return runServe(args[1:], stderr)
+	case "import-opml":
+		return runImportOPML(args[1:], stdout, stderr)
 	case "import-freshrss":
 		return runImportFreshRSS(args[1:], stdout, stderr)
 	case "cluster-eval":
@@ -77,32 +85,39 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return runRecluster(args[1:], stdout, stderr)
 	case "embed-backfill":
 		return runEmbedBackfill(args[1:], stdout, stderr)
+	case "prune":
+		return runPrune(args[1:], stdout, stderr)
 	case "reset-password":
 		return runResetPassword(args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "edition: unknown command %q\n\n", args[0])
-		printUsage(stderr)
-		return 2
+		return cli.Run(context.Background(), args, cliEnvFor(stdout, stderr))
 	}
+}
+
+// cliEnvFor builds the HTTP CLI environment wired to the command's IO streams.
+func cliEnvFor(stdout, stderr io.Writer) cli.Env {
+	env := cli.DefaultEnv()
+	env.Stdout = stdout
+	env.Stderr = stderr
+	env.Stdin = cliStdin
+	env.StdoutTTY = func() bool { return writerIsTTY(stdout) }
+	env.StderrTTY = func() bool { return writerIsTTY(stderr) }
+	env.StdinTTY = stdinIsTerminal
+	return env
+}
+
+func writerIsTTY(w io.Writer) bool {
+	file, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // printUsage writes the top-level command help.
 func printUsage(w io.Writer) {
-	fmt.Fprint(w, `Edition is a personal feed reader with AI-assisted triage.
-
-Usage:
-  edition serve
-  edition import-freshrss --db <snapshot.sqlite> [--cluster-days 30] [--batch-size 2000]
-  edition cluster-eval --out <dir> [--days 7] [--embed models] [--deciders models]
-                       [--llm model] [--max-articles 0]
-  edition recluster [--days 30] [--topics-only] [--run-now]
-  edition embed-backfill [--batch-size 64] [--limit 0]
-  edition reset-password [--username <name>] [--password-stdin]
-  edition version
-  edition help
-
-Run "edition <command> --help" for command flags.
-`)
+	cli.PrintUsage(w)
 }
 
 // runResetPassword replaces one database user's password and invalidates every
@@ -180,6 +195,92 @@ func runResetPassword(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// runPrune deletes old articles and social posts according to retention
+// limits. Flags default to the loaded configuration, so environment settings
+// drive the command when no flags are given.
+func runPrune(args []string, stdout, stderr io.Writer) int {
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(stderr, "edition prune: load config: %v\n", err)
+		return 1
+	}
+
+	fs := flag.NewFlagSet("prune", flag.ContinueOnError)
+	days := fs.Int("days", cfg.RetentionDays, "delete read, unsaved articles older than N days (0 disables)")
+	unreadDays := fs.Int("unread-days", cfg.UnreadRetentionDays, "delete unread, unsaved articles older than N days (0 disables)")
+	socialDays := fs.Int("social-days", cfg.SocialRetentionDays, "delete unattached social posts older than N days (0 disables)")
+	dryRun := fs.Bool("dry-run", false, "report what would be deleted without modifying the database")
+	vacuum := fs.Bool("vacuum", false, "run VACUUM and truncate the WAL after pruning")
+	jsonOut := fs.Bool("json", false, "print the prune result as JSON")
+	if code, ok := parseFlags(fs, args, stderr); !ok {
+		return code
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "edition prune: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	if *days < 0 || *unreadDays < 0 || *socialDays < 0 {
+		fmt.Fprintln(stderr, "edition prune: retention day flags must not be negative")
+		return 2
+	}
+	if *days == 0 && *unreadDays == 0 && *socialDays == 0 {
+		fmt.Fprintln(stderr, "edition prune: no retention limits set; pass --days, --unread-days, or --social-days (or set EDITION_RETENTION_DAYS)")
+		return 2
+	}
+
+	ctx := context.Background()
+	d, err := openDatabase(ctx, cfg)
+	if err != nil {
+		fmt.Fprintf(stderr, "edition prune: %v\n", err)
+		return 1
+	}
+	defer d.Close()
+
+	result, err := service.NewRetentionService(d).Prune(ctx, service.PruneOptions{
+		ArticleDays:       *days,
+		UnreadArticleDays: *unreadDays,
+		SocialDays:        *socialDays,
+		Vacuum:            *vacuum,
+		DryRun:            *dryRun,
+	})
+	if err != nil {
+		if errors.Is(err, service.ErrInvalidInput) {
+			fmt.Fprintf(stderr, "edition prune: %v\n", err)
+			return 2
+		}
+		fmt.Fprintf(stderr, "edition prune: %v\n", err)
+		return 1
+	}
+
+	if *jsonOut {
+		if err := json.NewEncoder(stdout).Encode(result); err != nil {
+			fmt.Fprintf(stderr, "edition prune: write JSON result: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	yesNo := func(value bool) string {
+		if value {
+			return "yes"
+		}
+		return "no"
+	}
+	fmt.Fprintf(stdout, "Dry run: %s\n", yesNo(result.DryRun))
+	fmt.Fprintf(stdout, "Articles deleted: %d (read %d, unread %d)\n",
+		result.ArticlesDeleted, result.ReadArticlesDeleted, result.UnreadArticlesDeleted)
+	fmt.Fprintf(stdout, "Article embeddings deleted: %d\n", result.ArticleEmbeddingsDeleted)
+	fmt.Fprintf(stdout, "Clusters deleted: %d, updated: %d\n",
+		result.ClustersDeleted, result.ClustersUpdated)
+	fmt.Fprintf(stdout, "Social posts deleted: %d, embeddings deleted: %d, accounts deleted: %d\n",
+		result.SocialPostsDeleted, result.SocialEmbeddingsDeleted, result.SocialAccountsDeleted)
+	fmt.Fprintf(stdout, "Backlink cache entries deleted: %d\n", result.BacklinkCacheDeleted)
+	fmt.Fprintf(stdout, "Coverage cache entries deleted: %d\n", result.CoverageCacheDeleted)
+	fmt.Fprintf(stdout, "Feedback rows deleted: %d\n", result.FeedbackDeleted)
+	fmt.Fprintf(stdout, "Jobs deleted: %d\n", result.JobsDeleted)
+	fmt.Fprintf(stdout, "Vacuumed: %s\n", yesNo(result.Vacuumed))
+	return 0
+}
+
 // parseFlags parses args into fs. It reports the exit code to use and whether
 // parsing succeeded; help requests return (0, false).
 func parseFlags(fs *flag.FlagSet, args []string, stderr io.Writer) (int, bool) {
@@ -233,6 +334,68 @@ func runServe(args []string, stderr io.Writer) int {
 	defer stop()
 	if err := application.RunServer(ctx); err != nil {
 		fmt.Fprintf(stderr, "edition serve: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// runImportOPML imports subscriptions directly into the configured local database.
+func runImportOPML(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("import-opml", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "Usage: edition import-opml [<file> | -] (default: standard input)")
+	}
+	if code, ok := parseFlags(fs, args, stderr); !ok {
+		return code
+	}
+	if fs.NArg() > 1 || (fs.NArg() == 0 && stdinIsTerminal()) {
+		fs.Usage()
+		return 2
+	}
+	source := cliStdin
+	if fs.NArg() == 1 && fs.Arg(0) != "-" {
+		f, err := os.Open(fs.Arg(0))
+		if err != nil {
+			fmt.Fprintln(stderr, "edition import-opml: could not open input file")
+			return 1
+		}
+		defer f.Close()
+		source = f
+	}
+
+	// A decoder can finish after the first root element. Read one byte past
+	// the limit before opening the database so trailing input counts too.
+	document, err := io.ReadAll(io.LimitReader(source, model.MaxOPMLBytes+1))
+	if err != nil {
+		fmt.Fprintln(stderr, "edition import-opml: could not read input")
+		return 1
+	}
+	if len(document) > model.MaxOPMLBytes {
+		fmt.Fprintln(stderr, "edition import-opml: OPML exceeds the 2 MiB input limit")
+		return 1
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintln(stderr, "edition import-opml: invalid Edition configuration")
+		return 1
+	}
+	ctx := context.Background()
+	d, err := openDatabase(ctx, cfg)
+	if err != nil {
+		fmt.Fprintln(stderr, "edition import-opml: could not open or migrate the Edition database")
+		return 1
+	}
+	defer d.Close()
+
+	imported, err := feeds.NewOPMLService(d).ImportOPML(ctx, bytes.NewReader(document))
+	if err != nil {
+		// Codec errors can include subscription URLs and folder names.
+		fmt.Fprintln(stderr, "edition import-opml: import failed; check the OPML document and database write access")
+		return 1
+	}
+	if _, err := fmt.Fprintf(stdout, "{\"imported\":%d}\n", imported); err != nil {
+		fmt.Fprintln(stderr, "edition import-opml: could not write import count")
 		return 1
 	}
 	return 0
@@ -337,8 +500,9 @@ func runClusterEval(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "edition cluster-eval: --out is required")
 		return 2
 	}
-	if strings.TrimSpace(cfg.LunaRouteAPIKey) == "" {
-		fmt.Fprintln(stderr, "edition cluster-eval: LUNAROUTE_API_KEY is required")
+	if !cfg.AIReady() {
+		fmt.Fprintf(stderr, "edition cluster-eval: LUNAROUTE_API_KEY or a provider is required for: %s\n",
+			strings.Join(cfg.MissingAIRoles(), ", "))
 		return 1
 	}
 
@@ -350,10 +514,10 @@ func runClusterEval(args []string, stdout, stderr io.Writer) int {
 	}
 	defer d.Close()
 
-	client := lunaroute.NewClient(cfg.LunaRouteBaseURL, cfg.LunaRouteAPIKey, nil)
-	summary, err := clustering.RunClusterEval(ctx, d, client, client, client, clustering.EvalOptions{
+	clients := app.NewAIClients(cfg, nil)
+	summary, err := clustering.RunClusterEval(ctx, d, clients.Embedder, clients.Decider, clients.LLM, clustering.EvalOptions{
 		Days:          *days,
-		EmbedModels:   splitCSV(*embedModels),
+		EmbedModels:   normalizeEmbedModels(cfg, splitCSV(*embedModels)),
 		DeciderModels: splitCSV(*deciderModels),
 		LLMModel:      *llmModel,
 		OutDir:        *outDir,
@@ -389,7 +553,7 @@ func runClusterEval(args []string, stdout, stderr io.Writer) int {
 func runRecluster(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("recluster", flag.ContinueOnError)
 	days := fs.Int("days", 30, "article window in days")
-	topicsOnly := fs.Bool("topics-only", false, "only rediscover topics and refresh ranking")
+	topicsOnly := fs.Bool("topics-only", false, "only rediscover topics, assign topics, and refresh ranking")
 	runNow := fs.Bool("run-now", false, "drain the queue before exiting")
 	if code, ok := parseFlags(fs, args, stderr); !ok {
 		return code
@@ -418,48 +582,52 @@ func runRecluster(args []string, stdout, stderr io.Writer) int {
 	defer d.Close()
 
 	queue := jobs.NewQueue(d)
-	embedCount, clusterCount := 0, 0
+	type reclusterArticle struct {
+		id            int64
+		embedded      bool
+		topicEligible bool
+	}
 
-	if !*topicsOnly {
-		rows, err := d.Query(ctx, `
-			SELECT a.id,
-			       EXISTS (
-			           SELECT 1 FROM article_embeddings e
-			           WHERE e.article_id = a.id AND e.model = ?
-			       )
-			FROM articles a
-			WHERE a.published_at >= ?
-			ORDER BY a.id`,
-			cfg.EmbedModel,
-			db.FormatTime(time.Now().UTC().Add(-time.Duration(*days)*24*time.Hour)))
-		if err != nil {
-			fmt.Fprintf(stderr, "edition recluster: query recent articles: %v\n", err)
-			return 1
-		}
+	rows, err := d.Query(ctx, `
+		SELECT a.id,
+		       EXISTS (
+		           SELECT 1 FROM article_embeddings e
+		           WHERE e.article_id = a.id AND e.model = ?
+		       ),
+		       f.kind != 'manual'
+		FROM articles a
+		JOIN feeds f ON f.id = a.feed_id
+		WHERE a.published_at >= ?
+		ORDER BY a.id`,
+		cfg.EmbedModel,
+		db.FormatTime(time.Now().UTC().Add(-time.Duration(*days)*24*time.Hour)))
+	if err != nil {
+		fmt.Fprintf(stderr, "edition recluster: query recent articles: %v\n", err)
+		return 1
+	}
 
-		type reclusterArticle struct {
-			id       int64
-			embedded bool
-		}
-		articles := make([]reclusterArticle, 0)
-		for rows.Next() {
-			var article reclusterArticle
-			if err := rows.Scan(&article.id, &article.embedded); err != nil {
-				rows.Close()
-				fmt.Fprintf(stderr, "edition recluster: scan recent article: %v\n", err)
-				return 1
-			}
-			articles = append(articles, article)
-		}
-		if err := rows.Err(); err != nil {
+	articles := make([]reclusterArticle, 0)
+	for rows.Next() {
+		var article reclusterArticle
+		if err := rows.Scan(&article.id, &article.embedded, &article.topicEligible); err != nil {
 			rows.Close()
-			fmt.Fprintf(stderr, "edition recluster: iterate recent articles: %v\n", err)
+			fmt.Fprintf(stderr, "edition recluster: scan recent article: %v\n", err)
 			return 1
 		}
+		articles = append(articles, article)
+	}
+	if err := rows.Err(); err != nil {
 		rows.Close()
+		fmt.Fprintf(stderr, "edition recluster: iterate recent articles: %v\n", err)
+		return 1
+	}
+	rows.Close()
 
-		// Enqueue only after the read cursor is closed, so a slow insert never
-		// holds the article scan open.
+	embedCount, clusterCount, assignmentCount := 0, 0, 0
+
+	// Enqueue only after the read cursor is closed, so a slow insert never
+	// holds the article scan open.
+	if !*topicsOnly {
 		for _, article := range articles {
 			payload := map[string]int64{"article_id": article.id}
 			kind := jobs.KindEmbed
@@ -473,12 +641,6 @@ func runRecluster(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "edition recluster: enqueue %s for article %d: %v\n", kind, article.id, err)
 				return 1
 			}
-			if article.embedded {
-				if err := queue.Enqueue(ctx, jobs.KindTopicAssign, "", payload); err != nil {
-					fmt.Fprintf(stderr, "edition recluster: enqueue topic_assign for article %d: %v\n", article.id, err)
-					return 1
-				}
-			}
 		}
 	}
 
@@ -486,13 +648,29 @@ func runRecluster(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "edition recluster: enqueue topic discovery: %v\n", err)
 		return 1
 	}
+
+	// Topic assignment runs after discovery so a freshly populated database
+	// has topics to assign articles to. Manual saved links are excluded, like
+	// topic discovery and backfill.
+	for _, article := range articles {
+		if !article.embedded || !article.topicEligible {
+			continue
+		}
+		payload := map[string]int64{"article_id": article.id}
+		if err := queue.Enqueue(ctx, jobs.KindTopicAssign, "", payload); err != nil {
+			fmt.Fprintf(stderr, "edition recluster: enqueue topic_assign for article %d: %v\n", article.id, err)
+			return 1
+		}
+		assignmentCount++
+	}
+
 	if err := queue.Enqueue(ctx, jobs.KindRankRefresh, "", struct{}{}); err != nil {
 		fmt.Fprintf(stderr, "edition recluster: enqueue rank refresh: %v\n", err)
 		return 1
 	}
 
-	fmt.Fprintf(stdout, "Enqueued %d embed jobs, %d story cluster jobs, 1 topic discovery job, and 1 rank refresh.\n",
-		embedCount, clusterCount)
+	fmt.Fprintf(stdout, "Enqueued %d embed jobs, %d story cluster jobs, 1 topic discovery job, %d topic assignment jobs, and 1 rank refresh.\n",
+		embedCount, clusterCount, assignmentCount)
 
 	if *runNow {
 		application, err := app.New(ctx, cfg, app.WithDB(d))
@@ -550,8 +728,8 @@ func runEmbedBackfill(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "edition embed-backfill: load config: %v\n", err)
 		return 1
 	}
-	if strings.TrimSpace(cfg.LunaRouteAPIKey) == "" {
-		fmt.Fprintln(stderr, "edition embed-backfill: LUNAROUTE_API_KEY is required")
+	if embedEndpoint, _, _ := cfg.AIEndpoints(); !embedEndpoint.Ready() {
+		fmt.Fprintln(stderr, "edition embed-backfill: LUNAROUTE_API_KEY or EDITION_EMBED_PROVIDER is required")
 		return 1
 	}
 
@@ -565,8 +743,7 @@ func runEmbedBackfill(args []string, stdout, stderr io.Writer) int {
 	}
 	defer d.Close()
 
-	client := lunaroute.NewClient(cfg.LunaRouteBaseURL, cfg.LunaRouteAPIKey, nil)
-	embedder := clustering.NewArticleEmbedder(d, client, jobs.NewQueue(d), cfg.EmbedModel)
+	embedder := clustering.NewArticleEmbedder(d, app.NewAIClients(cfg, nil).Embedder, jobs.NewQueue(d), cfg.EmbedModel)
 
 	embedded := 0
 	for *limit == 0 || embedded < *limit {
@@ -603,4 +780,22 @@ func splitCSV(value string) []string {
 		}
 	}
 	return values
+}
+
+// normalizeEmbedModels gives bare embedding model names the ollama/ storage
+// namespace when the embeddings role uses Ollama, matching config.Load's
+// prefix on EmbedModel so cluster-eval vectors stay isolated from LunaRoute's.
+func normalizeEmbedModels(cfg config.Config, models []string) []string {
+	if cfg.EmbedEndpoint.Provider != config.ProviderOllama {
+		return models
+	}
+	normalized := make([]string, len(models))
+	for i, modelName := range models {
+		if strings.HasPrefix(modelName, config.OllamaEmbedPrefix) {
+			normalized[i] = modelName
+		} else {
+			normalized[i] = config.OllamaEmbedPrefix + modelName
+		}
+	}
+	return normalized
 }

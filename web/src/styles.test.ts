@@ -151,3 +151,13 @@ describe('smoked Liquid Glass dark chrome', () => {
     )
   })
 })
+
+describe('Tailwind layer precedence for responsive display utilities', () => {
+  it('places .edition-action-btn in the components layer so sm:hidden wins at 640px and up', () => {
+    const componentsLayer =
+      stylesCss.match(/^@layer components \{([\s\S]*?)^\}/m)?.[1] ?? ''
+    expect(componentsLayer).toMatch(
+      /\.edition-action-btn\s*\{[\s\S]*?display:\s*inline-flex;/,
+    )
+  })
+})

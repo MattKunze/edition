@@ -35,8 +35,10 @@ type RouterDeps struct {
 	Coverage             *service.CoverageService
 	Prompts              *service.PromptService
 	Saved                *service.SavedService
+	Search               *service.SearchService
 	Tokens               *service.TokenService
 	Social               *service.SocialService
+	OIDC                 *OIDCLogin
 	SPAFS                fs.FS
 }
 
@@ -59,6 +61,7 @@ type handlers struct {
 	coverage             *service.CoverageService
 	prompts              *service.PromptService
 	saved                *service.SavedService
+	searchService        *service.SearchService
 	tokens               *service.TokenService
 	social               *service.SocialService
 }
@@ -90,12 +93,14 @@ func NewRouter(deps RouterDeps) http.Handler {
 		coverage:             deps.Coverage,
 		prompts:              deps.Prompts,
 		saved:                deps.Saved,
+		searchService:        deps.Search,
 		tokens:               deps.Tokens,
 		social:               deps.Social,
 	}
 	mux := http.NewServeMux()
 
 	// Public routes.
+	mux.HandleFunc("POST /share", receiveShare)
 	mux.HandleFunc("GET /api/health", h.health)
 	mux.HandleFunc("GET /api/auth/status", auth.StatusHandler())
 	mux.HandleFunc("POST /api/auth/login", auth.LoginHandler())
@@ -105,6 +110,10 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.HandleFunc("POST /api/auth/passkey/login/finish", h.finishPasskeyLogin)
 	mux.HandleFunc("POST /api/auth/device/start", h.deviceAuthStart)
 	mux.HandleFunc("POST /api/auth/device/token", h.deviceAuthToken)
+	if deps.OIDC != nil {
+		mux.HandleFunc("GET /api/auth/oidc/login", deps.OIDC.LoginHandler())
+		mux.HandleFunc("GET /api/auth/oidc/callback", deps.OIDC.CallbackHandler())
+	}
 
 	// Protected routes. RequireAuth wraps each handler rather than the whole
 	// mux so public paths keep working and protocol adapters can mount on
@@ -112,6 +121,7 @@ func NewRouter(deps RouterDeps) http.Handler {
 	mux.Handle("GET /api/sidebar", auth.RequireAuth(http.HandlerFunc(h.sidebar)))
 	mux.Handle("GET /api/sync", auth.RequireAuth(http.HandlerFunc(h.syncSnapshot)))
 	mux.Handle("GET /api/stream", auth.RequireAuth(http.HandlerFunc(h.streamPage)))
+	mux.Handle("GET /api/search", auth.RequireAuth(http.HandlerFunc(h.search)))
 	mux.Handle("GET /api/articles/{id}", auth.RequireAuth(http.HandlerFunc(h.article)))
 	mux.Handle("POST /api/articles/{id}/read", auth.RequireAuth(http.HandlerFunc(h.articleRead)))
 	mux.Handle("POST /api/articles/{id}/save", auth.RequireAuth(http.HandlerFunc(h.articleSave)))

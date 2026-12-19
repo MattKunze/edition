@@ -174,7 +174,9 @@ const LOCAL_SIGNOUT_WARNING =
   'Signed out on this device. Could not reach server to end the remote session.'
 
 function defaultFilterForScope(scope: StreamScope): StreamFilter {
-  return scope === 'feed' || scope === 'frontpage' ? 'all' : 'unread'
+  return scope === 'feed' || scope === 'frontpage' || scope === 'saved'
+    ? 'all'
+    : 'unread'
 }
 
 export function coverageCacheKey(kind: CoverageKind, id: number): string {

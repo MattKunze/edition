@@ -1,4 +1,5 @@
-import { useEffect, useState, type JSX } from 'react'
+import { useEffect, useRef, useState, type JSX } from 'react'
+import { ImageViewer } from './ImageViewer'
 import type { Article, StoryVoicesSummary } from '../api/types'
 import { sanitizeHtml } from '../lib/sanitizeHtml'
 import { safeExternalUrl } from '../lib/url'
@@ -53,6 +54,57 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback
 }
 
+const ZOOMABLE_MIN_DIMENSION = 64
+const IMAGE_HREF_EXTENSION = /\.(?:jpe?g|png|gif|webp|avif|svg)$/i
+
+function isImageLink(anchor: HTMLAnchorElement, img: HTMLImageElement): boolean {
+  const href = anchor.getAttribute('href')?.trim()
+  const src = img.getAttribute('src')?.trim()
+  if (!href || !src) return false
+  try {
+    const resolvedHref = new URL(href, document.baseURI)
+    if (resolvedHref.href === new URL(src, document.baseURI).href) return true
+    return IMAGE_HREF_EXTENSION.test(resolvedHref.pathname)
+  } catch {
+    return href === src || IMAGE_HREF_EXTENSION.test(href.split(/[?#]/)[0])
+  }
+}
+
+function isZoomableImage(img: HTMLImageElement): boolean {
+  if (!img.getAttribute('src')?.trim()) return false
+  if (img.complete && img.naturalWidth === 0) return false
+  if (
+    img.naturalWidth > 0 &&
+    img.naturalHeight > 0 &&
+    img.naturalWidth < ZOOMABLE_MIN_DIMENSION &&
+    img.naturalHeight < ZOOMABLE_MIN_DIMENSION
+  ) {
+    return false
+  }
+  const anchor = img.closest<HTMLAnchorElement>('a[href]')
+  return !anchor || isImageLink(anchor, img)
+}
+
+function clearZoomAffordances(img: HTMLImageElement): void {
+  img.classList.remove('edition-zoomable-img')
+  if (img.closest('a[href]')) return
+  img.removeAttribute('tabindex')
+  img.removeAttribute('role')
+  img.removeAttribute('aria-label')
+}
+
+function syncZoomAffordances(img: HTMLImageElement): void {
+  if (!isZoomableImage(img)) {
+    clearZoomAffordances(img)
+    return
+  }
+  img.classList.add('edition-zoomable-img')
+  if (img.closest('a[href]')) return
+  img.tabIndex = 0
+  img.setAttribute('role', 'button')
+  img.setAttribute('aria-label', img.alt || 'Open image')
+}
+
 export function ExpandedArticle({
   article,
   onToggleRead,
@@ -76,6 +128,8 @@ export function ExpandedArticle({
   const [noteEditing, setNoteEditing] = useState(false)
   const [noteDraft, setNoteDraft] = useState(article.note ?? '')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [viewerImage, setViewerImage] = useState<HTMLImageElement | null>(null)
+  const proseRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     setNoteDraft(article.note ?? '')
@@ -83,6 +137,10 @@ export function ExpandedArticle({
     setRefetchError('')
     setActionError('')
   }, [article.id, article.note])
+
+  useEffect(() => {
+    setViewerImage(null)
+  }, [article.id])
 
   const canShowExtracted =
     article.extraction_status === 'ok' &&
@@ -96,6 +154,23 @@ export function ExpandedArticle({
       : (article.content_html ?? ''),
   )
   const hasContent = html.trim().length > 0
+  useEffect(() => {
+    const container = proseRef.current
+    if (!container) return
+    const cleanups: Array<() => void> = []
+    container.querySelectorAll('img').forEach((img) => {
+      syncZoomAffordances(img)
+      const onLoad = () => syncZoomAffordances(img)
+      const onError = () => clearZoomAffordances(img)
+      img.addEventListener('load', onLoad)
+      img.addEventListener('error', onError)
+      cleanups.push(() => {
+        img.removeEventListener('load', onLoad)
+        img.removeEventListener('error', onError)
+      })
+    })
+    return () => cleanups.forEach((cleanup) => cleanup())
+  }, [html])
   const externalUrl = safeExternalUrl(article.url)
   const cleanAuthor = article.author
     ? article.author
@@ -250,7 +325,30 @@ export function ExpandedArticle({
 
         {hasContent ? (
           <div
-            className="edition-prose mt-4 max-w-[65ch]"
+            ref={proseRef}
+            className="edition-prose edition-article-prose mt-4 max-w-[65ch]"
+            onClick={(event) => {
+              if (
+                event.target instanceof HTMLImageElement &&
+                isZoomableImage(event.target)
+              ) {
+                event.preventDefault()
+                event.stopPropagation()
+                setViewerImage(event.target)
+              }
+            }}
+            onKeyDown={(event) => {
+              if (
+                event.target instanceof HTMLImageElement &&
+                !event.target.closest('a[href]') &&
+                (event.key === 'Enter' || event.key === ' ') &&
+                isZoomableImage(event.target)
+              ) {
+                event.preventDefault()
+                event.stopPropagation()
+                setViewerImage(event.target)
+              }
+            }}
             dangerouslySetInnerHTML={{ __html: html }}
           />
         ) : (
@@ -330,6 +428,7 @@ export function ExpandedArticle({
         </div>
         {actionError ? <p role="alert" className="mt-2 text-[13px] text-crimson">{actionError}</p> : null}
       </article>
+      {viewerImage && <ImageViewer image={viewerImage} onClose={() => setViewerImage(null)} />}
     </div>
   )
 }

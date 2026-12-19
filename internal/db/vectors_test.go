@@ -1205,3 +1205,61 @@ func TestVectorIndexDegenerateQueryNeverReturnsNaN(t *testing.T) {
 		}
 	}
 }
+
+func TestVectorIndexReloadLoadedReconcilesPrunedBuckets(t *testing.T) {
+	ctx, cancel := testContext(t)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	feedID := insertFeed(t, ctx, d, "https://example.com/feed.xml", "Example")
+	model := "reload-loaded-model"
+	base := time.Date(2026, 11, 29, 7, 0, 0, 0, time.UTC)
+
+	ids := make([]int64, 0, 2)
+	for i, vec := range [][]float32{{1, 0}, {0, 1}} {
+		ids = append(ids, insertArticleWithEmbedding(t, ctx, d, feedID,
+			fmt.Sprintf("reload-%d", i), base.Add(time.Duration(i)*time.Second), model, vec))
+	}
+	if err := d.Vectors().Warm(ctx, model); err != nil {
+		t.Fatalf("Warm: %v", err)
+	}
+
+	// Delete every embedding directly, mimicking a retention prune that takes
+	// the bucket down to zero rows.
+	if _, err := d.Exec(ctx, `DELETE FROM article_embeddings WHERE model = ?`, model); err != nil {
+		t.Fatalf("delete embeddings: %v", err)
+	}
+	if err := d.Vectors().ReloadLoaded(ctx); err != nil {
+		t.Fatalf("ReloadLoaded: %v", err)
+	}
+
+	got, err := d.Vectors().SearchArticles(ctx, db.VectorSearchQuery{
+		Model: model, Query: []float32{1, 0}, Limit: 10,
+	})
+	if err != nil {
+		t.Fatalf("SearchArticles: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("SearchArticles after pruning to zero = %v, want no matches", got)
+	}
+
+	var rowCount int64
+	if err := d.QueryRow(ctx, `
+		SELECT COALESCE((SELECT row_count FROM article_embedding_stats WHERE model = ?), 0)`,
+		model).Scan(&rowCount); err != nil {
+		t.Fatalf("query embedding stats: %v", err)
+	}
+	if rowCount != 0 {
+		t.Fatalf("article_embedding_stats.row_count = %d, want 0", rowCount)
+	}
+	_ = ids
+}
+
+func TestVectorIndexReloadLoadedWithNoLoadedBuckets(t *testing.T) {
+	ctx, cancel := testContext(t)
+	defer cancel()
+	d := db.NewTestDB(t)
+	if err := d.Vectors().ReloadLoaded(ctx); err != nil {
+		t.Fatalf("ReloadLoaded on fresh index: %v", err)
+	}
+}

@@ -102,6 +102,10 @@ func (h *handlers) setup(w http.ResponseWriter, r *http.Request) {
 // changePassword verifies the current password and re-issues the session.
 func (h *handlers) changePassword(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if h.auth.OIDCOnly() {
+		WriteError(w, http.StatusForbidden, "password change is disabled")
+		return
+	}
 	claims, ok := SessionFromContext(r.Context())
 	if !ok || claims.UserID <= 0 || h.authService == nil {
 		WriteError(w, http.StatusBadRequest, "password change requires a database account")

@@ -958,6 +958,255 @@ func TestReclusterReembedsArticlesMissingConfiguredModel(t *testing.T) {
 	}
 }
 
+// TestReclusterTopicsOnlyEnqueuesDiscoverThenAssignThenRank proves
+// --topics-only assigns embedded recent non-manual articles after topic
+// discovery, without re-enqueueing embedding or story clustering work.
+func TestReclusterTopicsOnlyEnqueuesDiscoverThenAssignThenRank(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+	t.Setenv("EDITION_EMBED_MODEL", "emb-qwen3")
+	t.Setenv("LUNAROUTE_API_KEY", "")
+
+	feedID := insertFeed(t, ctx, d, "https://example.com/recluster.xml", "Recluster Feed")
+	manualFeedID := queryID(t, ctx, d, `SELECT id FROM feeds WHERE kind = 'manual'`)
+	now := time.Now().UTC()
+
+	firstID := insertReclusterArticle(t, ctx, d, feedID, "topics-only-1",
+		"Planet Labs launches AGI-8 satellite", now.Add(-2*time.Hour), "emb-qwen3", true)
+	secondID := insertReclusterArticle(t, ctx, d, feedID, "topics-only-2",
+		"Planet Labs wins Pelican-10 contract", now.Add(-time.Hour), "emb-qwen3", true)
+	insertReclusterArticle(t, ctx, d, feedID, "topics-only-unembedded",
+		"Harbor Coffee opens roastery", now.Add(-30*time.Minute), "emb-qwen3", false)
+	insertReclusterArticle(t, ctx, d, manualFeedID, "topics-only-manual",
+		"Planet Labs saved link", now.Add(-20*time.Minute), "emb-qwen3", true)
+	insertReclusterArticle(t, ctx, d, feedID, "topics-only-old",
+		"Planet Labs old story", now.Add(-40*24*time.Hour), "emb-qwen3", true)
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"recluster", "--days", "30", "--topics-only"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI recluster --topics-only = %d, want 0; stderr = %s", code, stderr.String())
+	}
+
+	enqueued := loadReclusterJobs(t, ctx, d)
+	wantKinds := []string{
+		jobs.KindTopicDiscover,
+		jobs.KindTopicAssign,
+		jobs.KindTopicAssign,
+		jobs.KindRankRefresh,
+	}
+	if got := reclusterJobKinds(enqueued); !slices.Equal(got, wantKinds) {
+		t.Fatalf("topics-only job kinds = %v, want %v", got, wantKinds)
+	}
+	if got := decodeArticleIDPayload(t, enqueued[1].payload); got != firstID {
+		t.Errorf("first topic_assign article_id = %d, want %d", got, firstID)
+	}
+	if got := decodeArticleIDPayload(t, enqueued[2].payload); got != secondID {
+		t.Errorf("second topic_assign article_id = %d, want %d", got, secondID)
+	}
+	var discoverPayload map[string]int
+	if err := json.Unmarshal([]byte(enqueued[0].payload), &discoverPayload); err != nil {
+		t.Fatalf("decode topic_discover payload %q: %v", enqueued[0].payload, err)
+	}
+	if discoverPayload["lookback_days"] != 30 {
+		t.Errorf("topic_discover lookback_days = %d, want 30", discoverPayload["lookback_days"])
+	}
+}
+
+// TestReclusterFullEnqueuesTopicWorkAfterEmbedding proves full recluster
+// enqueues embed/story_cluster jobs first, then topic_discover, then
+// topic_assign for embedded articles, and rank_refresh last.
+func TestReclusterFullEnqueuesTopicWorkAfterEmbedding(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+	t.Setenv("EDITION_EMBED_MODEL", "emb-qwen3")
+	t.Setenv("LUNAROUTE_API_KEY", "")
+
+	feedID := insertFeed(t, ctx, d, "https://example.com/recluster-full.xml", "Recluster Full Feed")
+	now := time.Now().UTC()
+
+	embeddedID := insertReclusterArticle(t, ctx, d, feedID, "full-embedded",
+		"Planet Labs launches AGI-8 satellite", now.Add(-2*time.Hour), "emb-qwen3", true)
+	unembeddedID := insertReclusterArticle(t, ctx, d, feedID, "full-unembedded",
+		"Planet Labs launches AGI-9 satellite", now.Add(-time.Hour), "emb-qwen3", false)
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"recluster", "--days", "30"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI recluster = %d, want 0; stderr = %s", code, stderr.String())
+	}
+
+	enqueued := loadReclusterJobs(t, ctx, d)
+	wantKinds := []string{
+		jobs.KindStoryCluster,
+		jobs.KindEmbed,
+		jobs.KindTopicDiscover,
+		jobs.KindTopicAssign,
+		jobs.KindRankRefresh,
+	}
+	if got := reclusterJobKinds(enqueued); !slices.Equal(got, wantKinds) {
+		t.Fatalf("full recluster job kinds = %v, want %v", got, wantKinds)
+	}
+	if got := decodeArticleIDPayload(t, enqueued[0].payload); got != embeddedID {
+		t.Errorf("story_cluster article_id = %d, want %d", got, embeddedID)
+	}
+	if got := decodeArticleIDPayload(t, enqueued[1].payload); got != unembeddedID {
+		t.Errorf("embed article_id = %d, want %d", got, unembeddedID)
+	}
+	if got := decodeArticleIDPayload(t, enqueued[3].payload); got != embeddedID {
+		t.Errorf("topic_assign article_id = %d, want %d", got, embeddedID)
+	}
+}
+
+// TestReclusterTopicsOnlyRunNowPopulatesTopicsAndAssignments proves
+// recluster --topics-only --run-now against a fresh database creates topics
+// and assigns embedded recent non-manual articles to them in one pass.
+func TestReclusterTopicsOnlyRunNowPopulatesTopicsAndAssignments(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	d := db.NewTestDB(t)
+	lunarouteServer := newFakeLunaRoute(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+	t.Setenv("LUNAROUTE_BASE_URL", lunarouteServer.URL+"/v1")
+	t.Setenv("LUNAROUTE_API_KEY", "test-lunaroute-key")
+	t.Setenv("EDITION_EMBED_MODEL", "emb-qwen3")
+	t.Setenv("EDITION_DECIDER_MODEL", "pplx-decider-v1.3")
+	t.Setenv("EDITION_LLM_MODEL", "deepseek-4.1-flash-background")
+	t.Setenv("EDITION_AUTH_DISABLED", "true")
+
+	feedID := insertFeed(t, ctx, d, "https://example.com/recluster-run-now.xml", "Recluster Run Now Feed")
+	manualFeedID := queryID(t, ctx, d, `SELECT id FROM feeds WHERE kind = 'manual'`)
+	now := time.Now().UTC()
+
+	var planetIDs []int64
+	for i := 0; i < 5; i++ {
+		planetIDs = append(planetIDs, insertReclusterArticle(t, ctx, d, feedID,
+			fmt.Sprintf("run-now-planet-%d", i),
+			fmt.Sprintf("Planet Labs satellite story %d", i),
+			now.Add(-time.Duration(i+1)*time.Hour), "emb-qwen3", true))
+	}
+	manualID := insertReclusterArticle(t, ctx, d, manualFeedID, "run-now-manual",
+		"Planet Labs saved satellite link", now.Add(-10*time.Minute), "emb-qwen3", true)
+
+	if got := queryID(t, ctx, d, `SELECT count(*) FROM topics`); got != 0 {
+		t.Fatalf("initial topics = %d, want 0", got)
+	}
+	if got := queryID(t, ctx, d, `SELECT count(*) FROM article_topics`); got != 0 {
+		t.Fatalf("initial article_topics = %d, want 0", got)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"recluster", "--days", "30", "--topics-only", "--run-now"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI recluster --topics-only --run-now = %d, want 0; stderr = %s", code, stderr.String())
+	}
+	assertQueueIdle(t, ctx, d)
+
+	if got := queryID(t, ctx, d, `SELECT count(*) FROM topics WHERE status = 'active'`); got != 1 {
+		t.Fatalf("active topics after recluster = %d, want 1", got)
+	}
+	if got := queryID(t, ctx, d, `SELECT count(*) FROM article_topics`); got != int64(len(planetIDs)) {
+		t.Fatalf("article_topics after recluster = %d, want %d", got, len(planetIDs))
+	}
+	for _, articleID := range planetIDs {
+		if got := queryID(t, ctx, d,
+			`SELECT count(*) FROM article_topics WHERE article_id = ?`, articleID); got != 1 {
+			t.Fatalf("article %d topic assignments = %d, want 1", articleID, got)
+		}
+	}
+	if got := queryID(t, ctx, d,
+		`SELECT count(*) FROM article_topics WHERE article_id = ?`, manualID); got != 0 {
+		t.Fatalf("manual article topic assignments = %d, want 0", got)
+	}
+	if got := queryID(t, ctx, d,
+		`SELECT count(*) FROM jobs WHERE kind IN (?, ?)`, jobs.KindEmbed, jobs.KindStoryCluster); got != 0 {
+		t.Fatalf("embed/story_cluster jobs enqueued by --topics-only = %d, want 0", got)
+	}
+}
+
+type enqueuedReclusterJob struct {
+	id      int64
+	kind    string
+	payload string
+}
+
+func loadReclusterJobs(t *testing.T, ctx context.Context, d *db.DB) []enqueuedReclusterJob {
+	t.Helper()
+
+	rows, err := d.Query(ctx, `SELECT id, kind, payload FROM jobs ORDER BY id`)
+	if err != nil {
+		t.Fatalf("query jobs: %v", err)
+	}
+	defer rows.Close()
+
+	var enqueued []enqueuedReclusterJob
+	for rows.Next() {
+		var job enqueuedReclusterJob
+		if err := rows.Scan(&job.id, &job.kind, &job.payload); err != nil {
+			t.Fatalf("scan job: %v", err)
+		}
+		enqueued = append(enqueued, job)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate jobs: %v", err)
+	}
+	return enqueued
+}
+
+func reclusterJobKinds(enqueued []enqueuedReclusterJob) []string {
+	kinds := make([]string, len(enqueued))
+	for i, job := range enqueued {
+		kinds[i] = job.kind
+	}
+	return kinds
+}
+
+func decodeArticleIDPayload(t *testing.T, payload string) int64 {
+	t.Helper()
+
+	var decoded struct {
+		ArticleID int64 `json:"article_id"`
+	}
+	if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+		t.Fatalf("decode article payload %q: %v", payload, err)
+	}
+	return decoded.ArticleID
+}
+
+func insertReclusterArticle(
+	t *testing.T,
+	ctx context.Context,
+	d *db.DB,
+	feedID int64,
+	guid, title string,
+	published time.Time,
+	modelName string,
+	embed bool,
+) int64 {
+	t.Helper()
+
+	id := queryID(t, ctx, d, `
+		INSERT INTO articles (feed_id, guid, url, title, content_text, published_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		RETURNING id`,
+		feedID, guid, "https://example.com/"+guid, title,
+		strings.Repeat(title+" body text for recluster tests. ", 8),
+		db.FormatTime(published))
+	if embed {
+		if _, err := d.Exec(ctx, `
+			INSERT INTO article_embeddings (article_id, model, dims, embedding)
+			VALUES (?, ?, ?, ?)`,
+			id, modelName, 8, db.EncodeVector(fakeEmbedding(title))); err != nil {
+			t.Fatalf("insert embedding for article %d: %v", id, err)
+		}
+	}
+	return id
+}
+
 func TestEmbedBackfillCLIUsage(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -1361,9 +1610,9 @@ func newFreshRSSSnapshot(t *testing.T) string {
 	return path
 }
 
-// withResetPasswordStdin swaps the CLI input reader and terminal detector used
-// by edition reset-password.
-func withResetPasswordStdin(t *testing.T, input string, terminal bool) {
+// withCLIStdin swaps the CLI input reader and terminal detector used
+// by local maintenance commands.
+func withCLIStdin(t *testing.T, input string, terminal bool) {
 	t.Helper()
 	oldStdin, oldTerminal := cliStdin, stdinIsTerminal
 	cliStdin = strings.NewReader(input)
@@ -1373,10 +1622,106 @@ func withResetPasswordStdin(t *testing.T, input string, terminal bool) {
 	})
 }
 
+func TestImportOPMLCLI(t *testing.T) {
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+	const document = `<opml version="2.0"><body><outline text="Space">
+	  <outline text="Orbital notes" xmlUrl="https://example.org/feeds/orbital" />
+	</outline></body></opml>`
+	path := filepath.Join(t.TempDir(), "subscriptions.opml")
+	if err := os.WriteFile(path, []byte(document), 0600); err != nil {
+		t.Fatal(err)
+	}
+	withCLIStdin(t, document, false)
+
+	for _, tc := range []struct{ input, want string }{
+		{"-", "{\"imported\":1}\n"},
+		{path, "{\"imported\":0}\n"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := runCLI([]string{"import-opml", tc.input}, &stdout, &stderr); code != 0 || stdout.String() != tc.want || stderr.Len() != 0 {
+			t.Fatalf("import-opml returned %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+		}
+	}
+
+	ctx := context.Background()
+	var title, folder string
+	if err := d.QueryRow(ctx, `
+		SELECT f.title, c.name FROM feeds f JOIN categories c ON c.id = f.category_id
+		WHERE f.url = 'https://example.org/feeds/orbital'`).Scan(&title, &folder); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Orbital notes" || folder != "Space" {
+		t.Errorf("imported title %q in folder %q", title, folder)
+	}
+
+	cfg := testConfig()
+	cfg.AuthDisabled = false
+	cfg.LunaRouteAPIKey = ""
+	application, err := app.New(ctx, cfg, app.WithDB(d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	application.Handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/auth/status", nil))
+	var status api.AuthStatusResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK || !status.AuthEnabled || !status.SetupRequired || status.Authenticated {
+		t.Errorf("unexpected first-run status: %d %+v", response.Code, status)
+	}
+	var tokens int
+	if err := d.QueryRow(ctx, "SELECT COUNT(*) FROM api_tokens").Scan(&tokens); err != nil || tokens != 0 {
+		t.Errorf("expected zero API tokens, got %d, err %v", tokens, err)
+	}
+}
+
+func TestImportOPMLCLIInputSize(t *testing.T) {
+	const opml = `<opml><body><outline text="Sample" xmlUrl="https://example.org/atom" /></body></opml>`
+	// Even when the document ends early, count every byte before importing.
+	atLimit := opml + strings.Repeat(" ", (2<<20)-len(opml))
+	oversized := atLimit + " "
+	path := filepath.Join(t.TempDir(), "oversized.opml")
+	if err := os.WriteFile(path, []byte(oversized), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+	for _, input := range []string{"-", path} {
+		withCLIStdin(t, oversized, false)
+		var stdout, stderr bytes.Buffer
+		if code := runCLI([]string{"import-opml", input}, &stdout, &stderr); code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "2 MiB") {
+			t.Fatalf("expected size error, got %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+		}
+	}
+
+	// A successful import at the boundary also proves neither prior invocation
+	// partially inserted the subscription.
+	withCLIStdin(t, atLimit, false)
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"import-opml"}, &stdout, &stderr); code != 0 || stdout.String() != "{\"imported\":1}\n" || stderr.Len() != 0 {
+		t.Fatalf("import at limit returned %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestImportOPMLCLIInvalidDocument(t *testing.T) {
+	d := db.NewTestDB(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+	withCLIStdin(t, "<private-feed-name />", false)
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"import-opml", "-"}, &stdout, &stderr); code != 1 || stdout.Len() != 0 || stderr.Len() == 0 {
+		t.Fatalf("expected import failure, got %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+	if strings.Contains(stderr.String(), "private-feed-name") {
+		t.Error("import error exposed document contents")
+	}
+}
+
 func TestResetPasswordCLIEmptyDatabase(t *testing.T) {
 	d := db.NewTestDB(t)
 	t.Setenv("EDITION_DB_PATH", d.Path())
-	withResetPasswordStdin(t, "brand new password\n", false)
+	withCLIStdin(t, "brand new password\n", false)
 
 	var stdout, stderr bytes.Buffer
 	if code := runCLI([]string{"reset-password", "--password-stdin"}, &stdout, &stderr); code != 1 {
@@ -1391,7 +1736,7 @@ func TestResetPasswordCLIEmptyDatabase(t *testing.T) {
 func TestResetPasswordCLIRequiresStdinFlagWhenNotTerminal(t *testing.T) {
 	d := db.NewTestDB(t)
 	t.Setenv("EDITION_DB_PATH", d.Path())
-	withResetPasswordStdin(t, "", false)
+	withCLIStdin(t, "", false)
 
 	var stdout, stderr bytes.Buffer
 	if code := runCLI([]string{"reset-password"}, &stdout, &stderr); code != 2 {
@@ -1414,7 +1759,7 @@ func TestResetPasswordCLIUpdatesPassword(t *testing.T) {
 	}
 
 	const newPassword = "brand new password 456"
-	withResetPasswordStdin(t, newPassword+"\n", false)
+	withCLIStdin(t, newPassword+"\n", false)
 
 	var stdout, stderr bytes.Buffer
 	if code := runCLI([]string{"reset-password", "--password-stdin"}, &stdout, &stderr); code != 0 {
@@ -1495,7 +1840,7 @@ func TestResetPasswordCLITerminalReadsHiddenPassword(t *testing.T) {
 func TestResetPasswordCLIUnknownUsername(t *testing.T) {
 	d := db.NewTestDB(t)
 	t.Setenv("EDITION_DB_PATH", d.Path())
-	withResetPasswordStdin(t, "brand new password\n", false)
+	withCLIStdin(t, "brand new password\n", false)
 
 	var stdout, stderr bytes.Buffer
 	if code := runCLI([]string{"reset-password", "--username", "ghost", "--password-stdin"}, &stdout, &stderr); code != 1 {
@@ -1523,7 +1868,7 @@ func TestResetPasswordCLIAmbiguousUser(t *testing.T) {
 		`INSERT INTO users (username, password_hash) VALUES ('other', 'x')`); err != nil {
 		t.Fatalf("insert second user: %v", err)
 	}
-	withResetPasswordStdin(t, "brand new password\n", false)
+	withCLIStdin(t, "brand new password\n", false)
 
 	var stdout, stderr bytes.Buffer
 	if code := runCLI([]string{"reset-password", "--password-stdin"}, &stdout, &stderr); code != 2 {
@@ -1564,5 +1909,184 @@ func TestCLIVersionCommandAndFlags(t *testing.T) {
 	}
 	if !strings.Contains(extraErr.String(), "unexpected argument") {
 		t.Fatalf("version extra stderr = %q, want unexpected argument", extraErr.String())
+	}
+}
+
+func clearPruneEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("EDITION_RETENTION_DAYS", "")
+	t.Setenv("EDITION_UNREAD_RETENTION_DAYS", "")
+	t.Setenv("EDITION_SOCIAL_RETENTION_DAYS", "")
+	t.Setenv("EDITION_RETENTION_VACUUM", "")
+}
+
+func TestPruneCLIUsage(t *testing.T) {
+	tests := []struct {
+		name       string
+		args       []string
+		wantCode   int
+		wantStderr string
+	}{
+		{
+			name:       "help",
+			args:       []string{"prune", "--help"},
+			wantCode:   0,
+			wantStderr: "Usage of prune:",
+		},
+		{
+			name:       "no limits",
+			args:       []string{"prune"},
+			wantCode:   2,
+			wantStderr: "no retention limits set",
+		},
+		{
+			name:       "negative days",
+			args:       []string{"prune", "--days", "-1"},
+			wantCode:   2,
+			wantStderr: "must not be negative",
+		},
+		{
+			name:       "negative unread days",
+			args:       []string{"prune", "--unread-days", "-2"},
+			wantCode:   2,
+			wantStderr: "must not be negative",
+		},
+		{
+			name:       "negative social days",
+			args:       []string{"prune", "--social-days", "-3"},
+			wantCode:   2,
+			wantStderr: "must not be negative",
+		},
+		{
+			name:       "unexpected argument",
+			args:       []string{"prune", "--days", "30", "extra"},
+			wantCode:   2,
+			wantStderr: "unexpected argument",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			clearPruneEnv(t)
+			var stdout, stderr bytes.Buffer
+			if code := runCLI(tc.args, &stdout, &stderr); code != tc.wantCode {
+				t.Fatalf("runCLI(%v) = %d, want %d; stderr = %s", tc.args, code, tc.wantCode, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.wantStderr) {
+				t.Fatalf("runCLI(%v) stderr = %q, want it to contain %q", tc.args, stderr.String(), tc.wantStderr)
+			}
+		})
+	}
+}
+
+func seedPruneCLIArticle(t *testing.T, d *db.DB, feedID int64, suffix string, published time.Time, isRead, isSaved bool) int64 {
+	t.Helper()
+	ctx := context.Background()
+	return queryID(t, ctx, d, `
+		INSERT INTO articles (feed_id, guid, url, title, content_text, published_at, is_read, is_saved)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		feedID, "prune-"+suffix, "https://example.com/prune/"+suffix, "Prune "+suffix,
+		"prune body "+suffix, db.FormatTime(published), isRead, isSaved)
+}
+
+func TestPruneCLIDryRunJSONAndHuman(t *testing.T) {
+	ctx := context.Background()
+	d := db.NewTestDB(t)
+	clearPruneEnv(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+
+	feedID := insertFeed(t, ctx, d, "https://example.com/prune-cli.xml", "Prune Feed")
+	now := time.Now().UTC()
+	old := now.Add(-40 * 24 * time.Hour)
+	readOld := seedPruneCLIArticle(t, d, feedID, "read-old", old, true, false)
+	unreadOld := seedPruneCLIArticle(t, d, feedID, "unread-old", old, false, false)
+	savedOld := seedPruneCLIArticle(t, d, feedID, "saved-old", old, true, true)
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"prune", "--days", "30", "--dry-run", "--json"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI prune --dry-run --json = %d, want 0; stderr = %s", code, stderr.String())
+	}
+	var result service.PruneResult
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatalf("decode prune JSON %q: %v", stdout.String(), err)
+	}
+	if !result.DryRun || result.ArticlesDeleted != 1 || result.ReadArticlesDeleted != 1 || result.Vacuumed {
+		t.Fatalf("prune --dry-run --json result = %+v", result)
+	}
+	var count int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE id = ?`, readOld).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatal("dry run deleted the old read article")
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runCLI([]string{"prune", "--days", "30", "--dry-run"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI prune --dry-run = %d, want 0; stderr = %s", code, stderr.String())
+	}
+	human := stdout.String()
+	for _, want := range []string{"Dry run", "Articles deleted: 1"} {
+		if !strings.Contains(human, want) {
+			t.Errorf("human prune output = %q, want it to contain %q", human, want)
+		}
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runCLI([]string{"prune", "--days", "30", "--unread-days", "30"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI prune real = %d, want 0; stderr = %s", code, stderr.String())
+	}
+	for name, id := range map[string]int64{"read-old": readOld, "unread-old": unreadOld} {
+		if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE id = ?`, id).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Errorf("%s article still exists after real prune", name)
+		}
+	}
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE id = ?`, savedOld).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Error("saved article deleted by CLI prune")
+	}
+}
+
+func TestPruneCLIVacuumJSONAndConfigDefaults(t *testing.T) {
+	ctx := context.Background()
+	d := db.NewTestDB(t)
+	clearPruneEnv(t)
+	t.Setenv("EDITION_DB_PATH", d.Path())
+	t.Setenv("EDITION_RETENTION_DAYS", "30")
+
+	feedID := insertFeed(t, ctx, d, "https://example.com/prune-vacuum.xml", "Prune Vacuum")
+	old := time.Now().UTC().Add(-40 * 24 * time.Hour)
+	oldArticle := seedPruneCLIArticle(t, d, feedID, "old", old, true, false)
+
+	var stdout, stderr bytes.Buffer
+	if code := runCLI([]string{"prune", "--vacuum", "--json"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI prune --vacuum --json = %d, want 0; stderr = %s", code, stderr.String())
+	}
+	var result service.PruneResult
+	if err := json.Unmarshal(stdout.Bytes(), &result); err != nil {
+		t.Fatalf("decode prune JSON %q: %v", stdout.String(), err)
+	}
+	if result.DryRun || !result.Vacuumed || result.ArticlesDeleted != 1 {
+		t.Fatalf("prune --vacuum --json result = %+v", result)
+	}
+	var count int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM articles WHERE id = ?`, oldArticle).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Error("old article still exists after prune --vacuum")
+	}
+	var integrity string
+	if err := d.QueryRow(ctx, `PRAGMA integrity_check`).Scan(&integrity); err != nil {
+		t.Fatalf("integrity_check: %v", err)
+	}
+	if integrity != "ok" {
+		t.Fatalf("integrity_check = %q, want ok", integrity)
 	}
 }

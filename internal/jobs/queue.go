@@ -33,6 +33,7 @@ const (
 	// KindSocialReadabilityBackfill re-judges previously collected social
 	// link promotions through the readability gate, once per install.
 	KindSocialReadabilityBackfill = "social_readability_backfill"
+	KindRetentionPrune            = "retention_prune"
 )
 
 const (

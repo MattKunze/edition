@@ -214,6 +214,32 @@ func (v *VectorIndex) Warm(ctx context.Context, model string) error {
 	return nil
 }
 
+// ReloadLoaded reconciles every bucket already present in memory with the
+// current article_embeddings counters. Warm only discovers buckets that still
+// have rows, so a bucket pruned down to zero rows needs this to release its
+// slab and match the empty database state.
+func (v *VectorIndex) ReloadLoaded(ctx context.Context) error {
+	v.mu.RLock()
+	keys := make([]bucketKey, 0, len(v.buckets))
+	for key := range v.buckets {
+		keys = append(keys, key)
+	}
+	v.mu.RUnlock()
+
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].model != keys[j].model {
+			return keys[i].model < keys[j].model
+		}
+		return keys[i].dims < keys[j].dims
+	})
+	for _, key := range keys {
+		if _, err := v.syncBucket(ctx, key.model, key.dims); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Upsert updates or appends a loaded bucket in place. It does not bypass the
 // database reconciliation performed by SearchArticles, so database truth
 // still wins when a stale bucket is detected. upsertGen lets a concurrent

@@ -28,7 +28,7 @@ const (
 
 // allowedSavedVia lists the client identifiers accepted in saved_via.
 var allowedSavedVia = map[string]struct{}{
-	"web": {}, "shortcut": {}, "share": {}, "bookmarklet": {}, "api": {},
+	"web": {}, "shortcut": {}, "share": {}, "bookmarklet": {}, "api": {}, "cli": {},
 }
 
 // SavedService implements the read-it-later queue: saving arbitrary web URLs
@@ -56,12 +56,13 @@ func NewSavedService(d *db.DB, httpClient *http.Client, queue model.JobEnqueuer,
 
 // SaveURLInput is the request for saving one web URL.
 type SaveURLInput struct {
-	URL         string `json:"url"`
-	Title       string `json:"title,omitempty"`
-	Note        string `json:"note,omitempty"`
-	ContentHTML string `json:"content_html,omitempty"`
-	SavedVia    string `json:"saved_via,omitempty"`
-	Wait        *bool  `json:"wait,omitempty"`
+	URL         string   `json:"url"`
+	Title       string   `json:"title,omitempty"`
+	Note        string   `json:"note,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	ContentHTML string   `json:"content_html,omitempty"`
+	SavedVia    string   `json:"saved_via,omitempty"`
+	Wait        *bool    `json:"wait,omitempty"`
 }
 
 // SaveURLResult reports the stored article plus whether the URL was new.
@@ -97,6 +98,7 @@ func (s *SavedService) SaveURL(ctx context.Context, input SaveURLInput) (SaveURL
 	if err != nil {
 		return SaveURLResult{}, err
 	}
+	input.Tags = normalizeSavedTags(input.Tags)
 	input.SavedVia = strings.ToLower(strings.TrimSpace(input.SavedVia))
 	if input.SavedVia != "" {
 		if _, ok := allowedSavedVia[input.SavedVia]; !ok {
@@ -345,6 +347,9 @@ func (s *SavedService) saveExistingTarget(ctx context.Context, target savedTarge
 		if via := strings.TrimSpace(input.SavedVia); via != "" {
 			meta["saved_via"] = via
 		}
+		if len(input.Tags) > 0 {
+			meta["tags"] = input.Tags
+		}
 		titleUpdate := ""
 		if manual && title != "" {
 			titleUpdate = title
@@ -438,6 +443,9 @@ func (s *SavedService) saveNewTarget(ctx context.Context, input SaveURLInput, sa
 	}
 	if via := strings.TrimSpace(input.SavedVia); via != "" {
 		meta["saved_via"] = via
+	}
+	if len(input.Tags) > 0 {
+		meta["tags"] = input.Tags
 	}
 	rowTitle := title
 	titleSource := "fallback"
@@ -636,4 +644,23 @@ func encodeSavedMeta(meta map[string]any) any {
 		return nil
 	}
 	return string(raw)
+}
+
+// normalizeSavedTags trims, drops empty entries, and deduplicates tags while
+// preserving their first-seen order.
+func normalizeSavedTags(tags []string) []string {
+	normalized := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, tag := range tags {
+		trimmed := strings.TrimSpace(tag)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; ok {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		normalized = append(normalized, trimmed)
+	}
+	return normalized
 }

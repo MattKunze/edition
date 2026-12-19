@@ -2,6 +2,26 @@
 
 All notable user-facing changes to Edition are documented here. **Settings -> Releases** renders these release notes directly from this file, including offline.
 
+## 2026-12-19: Agent CLI, Hybrid Search, Retention Cleanup, OIDC, Pluggable AI, and Image Viewer
+
+### Added
+- **Agent-forward HTTP CLI and hybrid archive search:** Added `GET /api/search` (`fts`, `semantic`, and Reciprocal Rank Fusion `hybrid` modes across all archive scopes including story clusters and saved bookmarks) and a full HTTP-backed `edition` CLI (`auth`, `health`, `save`, `saved`, `edition`, `stream`, `search`, `article`, `cluster`, `feedback`, `coverage`, `feeds`, `topics`, `prompts`, `schema`, `agent-guide`) with auto-JSON/NDJSON, compact summaries, `--fields` projection, stdin batching, `--dry-run` safety previews, and deterministic exit codes.
+- **Automatic retention cleanup and `edition prune`:** Added opt-in retention limits (`EDITION_RETENTION_DAYS`, `EDITION_UNREAD_RETENTION_DAYS`, `EDITION_SOCIAL_RETENTION_DAYS`, `EDITION_RETENTION_VACUUM`), a daily background pruning job, and the `edition prune` CLI command (`--dry-run`, `--vacuum`, `--json`) that removes old unsaved articles and unreferenced social posts while keeping FTS5, embeddings, live vector search, story clusters, and client sync state consistent. Saved items and manual bookmarks are never deleted.
+- **OpenID Connect sign-in:** Configure `EDITION_OIDC_ISSUER`, a client ID, and `EDITION_OIDC_ALLOWED_USERS` to sign in through an identity provider (such as Kanidm, Authentik, or Keycloak) using the authorization code flow with PKCE. Email username claims require a verified email (`email_verified=true`), first sign-in bootstraps the owner account, and `EDITION_OIDC_ONLY=true` disables password and passkey sign-in and hides those controls in **Settings -> Account**.
+- **Independent AI providers per role:** Choose LunaRoute or Ollama (local or hosted) separately for embeddings, story and topic decisions, and briefing generation via `EDITION_EMBED_PROVIDER`, `EDITION_DECIDER_PROVIDER`, and `EDITION_LLM_PROVIDER` (see `docs/ai-providers.md`). Ollama embeddings are stored under an `ollama/` namespace so existing vectors stay intact, and `OLLAMA_API_KEY` is only sent to `https://` endpoints.
+- **Fullscreen article image viewer:** Click or tap article images to expand them fullscreen with pinch, wheel, double-click, and keyboard zoom and drag-to-pan, while leaving tiny icons, broken images, and non-image hyperlinks untouched.
+- **Local OPML import before account setup:** Run `edition import-opml` with a file path or standard input (`-`) to preload subscriptions and folders into the local SQLite database while keeping first-run account setup available to the owner.
+
+### Changed
+- **Docker Compose loopback default:** `compose.yaml` now binds Edition to `127.0.0.1:8080` by default. Set `EDITION_HOST_IP` to publish on another host interface and `EDITION_PORT` to choose a different host port.
+- **Saved defaults to All:** Opening **Saved** now shows all saved articles by default (including articles saved while reading), while the **Unread** toggle still filters to unread saves.
+
+### Fixed
+- **Private link sharing:** The PWA share target now submits via `POST /share` and the updated bookmarklet uses a URL fragment with `noreferrer,noopener`, keeping shared URLs and titles out of HTTP request URLs, `Referer` headers, and Cache Storage. Copy the updated bookmarklet from **Settings -> Capture**.
+- **Feed discovery log privacy:** Failed feed discovery lookups now log a safe failure category without recording private subscription URLs, credentials, or upstream redirect details.
+- **Recluster topic assignment:** `edition recluster` now runs topic assignment after topic discovery in both full and `--topics-only` modes so freshly discovered topics populate `article_topics` before ranking and edition generation.
+- **Tablet card footer and header layout:** The mobile-only **Tune** button now stays hidden on tablet and desktop widths, and the desktop header wraps cleanly at tablet widths so **Mark all as read**, search, and feed actions stay visible without clipping.
+
 ## 2026-12-10: Social Links Mark-All-Read and Noise Gate
 
 ### Added

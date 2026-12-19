@@ -19,7 +19,6 @@ import (
 	"github.com/obra/edition/internal/db"
 	"github.com/obra/edition/internal/feeds"
 	"github.com/obra/edition/internal/jobs"
-	"github.com/obra/edition/internal/lunaroute"
 	"github.com/obra/edition/internal/model"
 	"github.com/obra/edition/internal/ranking"
 	"github.com/obra/edition/internal/service"
@@ -80,6 +79,8 @@ const (
 	// socialNoiseBackfillFlag marks the one-time social link noise backfill
 	// as done in app_settings so it runs exactly once per database.
 	socialNoiseBackfillFlag = "social_link_noise_backfill_v1"
+	// retentionInterval is how often automatic retention runs when enabled.
+	retentionInterval = 24 * time.Hour
 )
 
 // App holds every wired subsystem of an Edition server.
@@ -91,7 +92,6 @@ type App struct {
 	Hydrator         *feeds.Hydrator
 	Discoverer       *feeds.Discoverer
 	OPML             *feeds.OPMLService
-	LunaRoute        *lunaroute.Client
 	Embedder         *clustering.ArticleEmbedder
 	Clusterer        *clustering.StoryClusterer
 	Overviewer       *clustering.OverviewGenerator
@@ -108,6 +108,8 @@ type App struct {
 	Coverage         *service.CoverageService
 	PromptService    *service.PromptService
 	Social           *service.SocialService
+	Retention        *service.RetentionService
+	Search           *service.SearchService
 	Auth             *api.AuthManager
 	AuthService      *service.AuthService
 	Passkeys         *service.PasskeyService
@@ -148,8 +150,8 @@ func WithBlueskyOptions(opts social.BlueskyOptions) Option {
 	return func(o *options) { o.blueskyOpts = opts }
 }
 
-// WithLunaRouteClients replaces the LunaRoute-backed AI clients. Any nil
-// client falls back to the LunaRoute client.
+// WithLunaRouteClients replaces the configured AI clients. Any nil client
+// falls back to the client built from the configuration.
 func WithLunaRouteClients(embedder model.Embedder, decider model.Decider, llm model.TextGenerator) Option {
 	return func(o *options) {
 		o.embedder = embedder
@@ -193,23 +195,22 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		httpClient = feeds.NewSafeHTTPClient(feedHTTPTimeout, cfg.AllowPrivateFeeds)
 	}
 
-	baseURL := o.baseURL
-	if baseURL == "" {
-		baseURL = cfg.LunaRouteBaseURL
+	if o.baseURL != "" {
+		cfg = withLunaRouteBaseURL(cfg, o.baseURL)
 	}
-	lunarouteClient := lunaroute.NewClient(baseURL, cfg.LunaRouteAPIKey, o.httpClient)
+	aiClients := NewAIClients(cfg, o.httpClient)
 
 	embedder := o.embedder
 	if embedder == nil {
-		embedder = lunarouteClient
+		embedder = aiClients.Embedder
 	}
 	decider := o.decider
 	if decider == nil {
-		decider = lunarouteClient
+		decider = aiClients.Decider
 	}
 	llm := o.llm
 	if llm == nil {
-		llm = lunarouteClient
+		llm = aiClients.LLM
 	}
 
 	queue := jobs.NewQueue(d)
@@ -242,7 +243,7 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 	}).WithEmbedder(embedder).WithPromptResolver(promptService)
 	ranker := ranking.NewRanker(d, cfg.EmbedModel, cfg.DimThreshold)
 
-	aiReady := cfg.LunaRouteAPIKey != "" || (o.embedder != nil && o.decider != nil && o.llm != nil)
+	aiReady := cfg.AIReady() || (o.embedder != nil && o.decider != nil && o.llm != nil)
 	// Coverage only talks to the embedding and decider models when AI is
 	// configured; otherwise interactive lookups fall back to stored vectors.
 	var coverageEmbedder model.Embedder
@@ -281,7 +282,9 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		linkGate = service.NewLinkReadabilityGate(d, decider, promptService, cfg.DeciderModel, cfg.LinkReadabilityThreshold)
 	}
 	stream := service.NewStreamService(d).WithEditions(editionService).WithSocial(socialService)
+	searchService := service.NewSearchService(d, coverageEmbedder, cfg.EmbedModel, stream)
 	mutations := service.NewMutationService(d, ranker)
+	retentionService := service.NewRetentionService(d)
 	feedService := service.NewFeedService(d, discoverer, poller, opml).
 		WithEmbedModel(cfg.EmbedModel)
 	topicService := service.NewTopicService(d, queue)
@@ -326,7 +329,21 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		WithSecureCookies(strings.HasPrefix(strings.ToLower(cfg.PublicURL), "https://")).
 		WithPasskeysEnabled(func(r *http.Request) bool {
 			return passkeyService.PasskeysEnabledForOrigin(api.RequestOrigin(r))
-		})
+		}).
+		WithOIDC(cfg.OIDC.Enabled(), cfg.OIDC.Only, cfg.OIDC.ProviderName)
+
+	var oidcLogin *api.OIDCLogin
+	if cfg.OIDC.Enabled() {
+		oidcLogin = api.NewOIDCLogin(api.OIDCSettings{
+			Issuer:        cfg.OIDC.Issuer,
+			ClientID:      cfg.OIDC.ClientID,
+			ClientSecret:  cfg.OIDC.ClientSecret,
+			RedirectURL:   cfg.OIDC.RedirectURL,
+			Scopes:        cfg.OIDC.Scopes,
+			UsernameClaim: cfg.OIDC.UsernameClaim,
+			AllowedUsers:  cfg.OIDC.AllowedUsers,
+		}, auth, authService, loginLimiter, nil)
+	}
 
 	spaFS, err := web.DistFS()
 	if err != nil {
@@ -354,8 +371,10 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Coverage:             coverageService,
 		Prompts:              promptService,
 		Saved:                savedService,
+		Search:               searchService,
 		Tokens:               tokenService,
 		Social:               socialService,
+		OIDC:                 oidcLogin,
 		SPAFS:                spaFS,
 	})
 
@@ -367,7 +386,6 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Hydrator:         hydrator,
 		Discoverer:       discoverer,
 		OPML:             opml,
-		LunaRoute:        lunarouteClient,
 		Embedder:         articleEmbedder,
 		Clusterer:        clusterer,
 		Overviewer:       overviewer,
@@ -384,6 +402,8 @@ func New(ctx context.Context, cfg config.Config, opts ...Option) (*App, error) {
 		Coverage:         coverageService,
 		PromptService:    promptService,
 		Social:           socialService,
+		Retention:        retentionService,
+		Search:           searchService,
 		Auth:             auth,
 		AuthService:      authService,
 		Passkeys:         passkeyService,
@@ -726,6 +746,35 @@ func (a *App) registerHandlers() {
 		}
 		return nil
 	})
+
+	a.Queue.Register(jobs.KindRetentionPrune, func(ctx context.Context, _ []byte) error {
+		res, err := a.Retention.Prune(ctx, service.PruneOptions{
+			ArticleDays:         a.Cfg.RetentionDays,
+			UnreadArticleDays:   a.Cfg.UnreadRetentionDays,
+			SocialDays:          a.Cfg.SocialRetentionDays,
+			Vacuum:              a.Cfg.RetentionVacuum,
+			VacuumOnlyIfDeleted: true,
+		})
+		if err != nil {
+			return fmt.Errorf("retention prune: %w", err)
+		}
+		slog.Info("retention prune complete",
+			"articles_deleted", res.ArticlesDeleted,
+			"read_articles_deleted", res.ReadArticlesDeleted,
+			"unread_articles_deleted", res.UnreadArticlesDeleted,
+			"article_embeddings_deleted", res.ArticleEmbeddingsDeleted,
+			"clusters_deleted", res.ClustersDeleted,
+			"clusters_updated", res.ClustersUpdated,
+			"social_posts_deleted", res.SocialPostsDeleted,
+			"social_embeddings_deleted", res.SocialEmbeddingsDeleted,
+			"social_accounts_deleted", res.SocialAccountsDeleted,
+			"backlink_cache_deleted", res.BacklinkCacheDeleted,
+			"coverage_cache_deleted", res.CoverageCacheDeleted,
+			"feedback_deleted", res.FeedbackDeleted,
+			"jobs_deleted", res.JobsDeleted,
+			"vacuumed", res.Vacuumed)
+		return nil
+	})
 }
 
 // editionEmptyContent reports whether the generator found nothing to publish.
@@ -781,7 +830,7 @@ func (a *App) runSocialNoiseBackfill(ctx context.Context) {
 }
 
 // registerAIHandler installs an AI-backed handler that no-ops when the app has
-// no LunaRoute credentials. Jobs left over from an import or from a server
+// no AI provider configured. Jobs left over from an import or from a server
 // that previously had a key then finish cleanly instead of dead-lettering.
 func (a *App) registerAIHandler(kind string, fn func(ctx context.Context, payload []byte) error) {
 	a.Queue.Register(kind, func(ctx context.Context, payload []byte) error {
@@ -851,7 +900,8 @@ func (a *App) RunServer(ctx context.Context) error {
 	}()
 
 	if !a.aiReady {
-		slog.Warn("AI jobs are disabled: set LUNAROUTE_API_KEY to run embedding, clustering, and topic jobs")
+		slog.Warn("AI jobs are disabled: set LUNAROUTE_API_KEY, or choose a provider for each AI role, to run embedding, clustering, and topic jobs",
+			"missing_roles", strings.Join(a.Cfg.MissingAIRoles(), ", "))
 	}
 
 	wg.Add(1)
@@ -859,6 +909,14 @@ func (a *App) RunServer(ctx context.Context) error {
 		defer wg.Done()
 		a.runSocialScheduler(ctx)
 	}()
+
+	if a.Cfg.RetentionEnabled() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.runRetentionScheduler(ctx)
+		}()
+	}
 
 	if a.aiReady {
 		wg.Add(1)
@@ -934,6 +992,33 @@ func (a *App) runSocialScheduler(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// runRetentionScheduler enqueues one retention pass at startup and every
+// retentionInterval thereafter.
+func (a *App) runRetentionScheduler(ctx context.Context) {
+	if err := a.enqueueRetentionPrune(ctx, time.Now().UTC()); err != nil && ctx.Err() == nil {
+		slog.Error("enqueue initial retention prune", "error", err)
+	}
+
+	ticker := time.NewTicker(retentionInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := a.enqueueRetentionPrune(ctx, time.Now().UTC()); err != nil && ctx.Err() == nil {
+				slog.Error("enqueue periodic retention prune", "error", err)
+			}
+		}
+	}
+}
+
+// enqueueRetentionPrune queues one retention pass deduped per UTC day.
+func (a *App) enqueueRetentionPrune(ctx context.Context, now time.Time) error {
+	dedupeKey := fmt.Sprintf("retention_prune:%s", now.UTC().Format("2006-01-02"))
+	return a.Queue.Enqueue(ctx, jobs.KindRetentionPrune, dedupeKey, struct{}{})
 }
 
 // enqueueDueSocialJobs schedules due timeline polls, follow syncs, and
@@ -1269,4 +1354,15 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+// withLunaRouteBaseURL points every LunaRoute role at baseURL.
+func withLunaRouteBaseURL(cfg config.Config, baseURL string) config.Config {
+	cfg.LunaRouteBaseURL = baseURL
+	for _, endpoint := range []*config.AIEndpoint{&cfg.EmbedEndpoint, &cfg.DeciderEndpoint, &cfg.LLMEndpoint} {
+		if endpoint.Provider == config.ProviderLunaRoute {
+			endpoint.BaseURL = baseURL
+		}
+	}
+	return cfg
 }

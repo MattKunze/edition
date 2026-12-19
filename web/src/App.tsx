@@ -69,6 +69,12 @@ function streamTitle(store: ReaderStore): string {
   return store.filter === 'all' ? 'All Stories' : 'All Unread'
 }
 
+function pendingShareNotice(isOffline: boolean): string | undefined {
+  if (isOffline && window.history.state?.editionShare) {
+    return 'Offline. Keep this tab open until your shared link is saved.'
+  }
+}
+
 function extractSharedUrl(params: URLSearchParams): string | null {
   const direct = safeExternalUrl(params.get('url') ?? '')
   if (direct) {
@@ -80,6 +86,41 @@ function extractSharedUrl(params: URLSearchParams): string | null {
     return null
   }
   return safeExternalUrl(match[0].replace(/[.,)!?\]]+$/, ''))
+}
+
+interface PendingShare {
+  url: string | null
+  title: string
+}
+
+function takePendingShare(): void {
+  // A share survives Edition login and a refresh after a failed save. Keep
+  // only the URL and title in this history entry, including for old bookmarks.
+  // Run synchronously during render so Reader's effects cannot miss it.
+  const fragment = new URLSearchParams(window.location.hash.slice(1))
+  const params = fragment.get('share') === '1'
+    ? fragment
+    : new URLSearchParams(window.location.search)
+  if (params.get('share') !== '1') return
+  const editionShare: PendingShare = {
+    url: extractSharedUrl(params),
+    title: (params.get('title') ?? '').trim(),
+  }
+  window.history.replaceState(
+    { ...window.history.state, editionShare },
+    '',
+    window.location.pathname,
+  )
+}
+
+function clearPendingShare(): void {
+  const state = window.history.state
+  const next: Record<string, unknown> =
+    state && typeof state === 'object' && !Array.isArray(state)
+      ? { ...state }
+      : {}
+  delete next.editionShare
+  window.history.replaceState(next, '', window.location.pathname)
 }
 
 function StreamOptionButton({
@@ -152,6 +193,7 @@ function isDeviceRoute(pathname: string): boolean {
 }
 
 export default function App(): JSX.Element {
+  takePendingShare()
   const store = useReaderStore()
   const { settings, updateSettings, resetSettings } = useUxSettings()
   useThemeSync(settings.theme)
@@ -179,10 +221,11 @@ export default function App(): JSX.Element {
     })
   }
 
+  const offlineShareNotice = pendingShareNotice(Boolean(store.isOffline))
   if (!store.auth) {
     return (
       <div className="edition-app-shell flex items-center justify-center bg-canvas safe-px-4 text-sm text-muted">
-        Loading...
+        {offlineShareNotice ?? 'Loading...'}
       </div>
     )
   }
@@ -197,7 +240,7 @@ export default function App(): JSX.Element {
         auth={store.auth}
         onLogin={store.login}
         onPasskeyLogin={store.loginWithPasskey}
-        error={store.error}
+        error={offlineShareNotice ?? store.error}
       />
     )
   }
@@ -284,6 +327,7 @@ function Reader({
   const mobileStreamMenuRef = useRef<HTMLDivElement>(null)
   const desktopMarkAllRef = useRef<HTMLDivElement>(null)
   const navLockRef = useRef(false)
+  const offlineShareNotice = pendingShareNotice(Boolean(store.isOffline))
   const shareHandledRef = useRef(false)
   const shareInFlightRef = useRef(false)
 
@@ -455,14 +499,14 @@ function Reader({
 
   useEffect(() => {
     if (shareHandledRef.current || shareInFlightRef.current) return
-    if (!store.authVerified) return
-    const params = new URLSearchParams(window.location.search)
-    if (params.get('share') !== '1') return
-    const sharedUrl = extractSharedUrl(params)
-    const sharedTitle = (params.get('title') ?? '').trim()
+    if (!store.authVerified || store.isOffline) return
+    const share = window.history.state?.editionShare as PendingShare | undefined
+    if (!share) return
+    const sharedUrl = safeExternalUrl(share.url ?? '')
+    const sharedTitle = share.title
     if (!sharedUrl) {
       shareHandledRef.current = true
-      window.history.replaceState({}, '', window.location.pathname)
+      clearPendingShare()
       setSaveToast('Could not find a URL in that share')
       return
     }
@@ -478,7 +522,7 @@ function Reader({
         (result) => {
           shareHandledRef.current = true
           shareInFlightRef.current = false
-          window.history.replaceState({}, '', window.location.pathname)
+          clearPendingShare()
           setSaveToast(
             result.deduplicated
               ? 'Already saved — moved to top'
@@ -490,7 +534,7 @@ function Reader({
           setSaveToast('Could not save URL')
         },
       )
-  }, [store.authVerified, store.saveUrl])
+  }, [store.authVerified, store.isOffline, store.saveUrl])
 
   useEffect(() => {
     if (saveToast === null) return
@@ -1191,59 +1235,70 @@ function Reader({
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="edition-desktop-header sticky top-0 z-20 hidden min-h-[56px] items-center gap-2 border-b border-border bg-canvas/92 pt-[var(--safe-top)] pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] backdrop-blur-xl md:flex lg:gap-3 lg:pl-[calc(1.5rem+var(--safe-left))] lg:pr-[calc(1.5rem+var(--safe-right))]">
-          <h1 className="min-w-0 truncate text-base font-semibold tracking-[-0.015em] text-ink">
-            {title}
-          </h1>
-          {store.scope !== 'frontpage' ? (
-            <>
-              <div
-                role="group"
-                aria-label="Sort order"
-                className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
-              >
-                <button
-                  type="button"
-                  aria-pressed={sort === 'ranked'}
-                  onClick={() => store.setSort('ranked')}
-                  className={segmentClass(sort === 'ranked')}
+        <header
+          data-testid="desktop-header"
+          className="edition-desktop-header sticky top-0 z-20 hidden min-h-[56px] flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-border bg-canvas/92 pb-2 pl-[calc(1rem+var(--safe-left))] pr-[calc(1rem+var(--safe-right))] pt-[calc(0.5rem+var(--safe-top))] backdrop-blur-xl md:flex lg:gap-x-3 lg:pl-[calc(1.5rem+var(--safe-left))] lg:pr-[calc(1.5rem+var(--safe-right))]"
+        >
+          <div
+            data-testid="desktop-header-primary"
+            className="flex min-w-[20rem] flex-1 items-center gap-2"
+          >
+            <h1 className="min-w-0 truncate text-base font-semibold tracking-[-0.015em] text-ink">
+              {title}
+            </h1>
+            {store.scope !== 'frontpage' ? (
+              <>
+                <div
+                  role="group"
+                  aria-label="Sort order"
+                  className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
                 >
-                  Ranked
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={sort === 'chrono'}
-                  onClick={() => store.setSort('chrono')}
-                  className={segmentClass(sort === 'chrono')}
+                  <button
+                    type="button"
+                    aria-pressed={sort === 'ranked'}
+                    onClick={() => store.setSort('ranked')}
+                    className={segmentClass(sort === 'ranked')}
+                  >
+                    Ranked
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={sort === 'chrono'}
+                    onClick={() => store.setSort('chrono')}
+                    className={segmentClass(sort === 'chrono')}
+                  >
+                    Chrono<span className="hidden xl:inline">logical</span>
+                  </button>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Read filter"
+                  className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
                 >
-                  Chrono<span className="hidden xl:inline">logical</span>
-                </button>
-              </div>
-              <div
-                role="group"
-                aria-label="Read filter"
-                className="flex shrink-0 items-center rounded-lg bg-surface p-0.5 ring-1 ring-inset ring-border/80"
-              >
-                <button
-                  type="button"
-                  aria-pressed={filter === 'unread'}
-                  onClick={() => store.setFilter('unread')}
-                  className={segmentClass(filter === 'unread')}
-                >
-                  Unread
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={filter === 'all'}
-                  onClick={() => store.setFilter('all')}
-                  className={segmentClass(filter === 'all')}
-                >
-                  All
-                </button>
-              </div>
-            </>
-          ) : null}
-          <div className="ml-auto flex min-w-0 items-center gap-1.5 lg:gap-2">
+                  <button
+                    type="button"
+                    aria-pressed={filter === 'unread'}
+                    onClick={() => store.setFilter('unread')}
+                    className={segmentClass(filter === 'unread')}
+                  >
+                    Unread
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={filter === 'all'}
+                    onClick={() => store.setFilter('all')}
+                    className={segmentClass(filter === 'all')}
+                  >
+                    All
+                  </button>
+                </div>
+              </>
+            ) : null}
+          </div>
+          <div
+            data-testid="desktop-header-actions"
+            className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5 lg:gap-2"
+          >
             {isActiveSocialFeed ? (
               <div className="flex shrink-0 items-center gap-1">
                 <button
@@ -1339,7 +1394,7 @@ function Reader({
                 )}
               </div>
             ) : null}
-            <div className="relative">
+            <div className="relative shrink-0">
               <IconSearch className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle" />
               <input
                 ref={searchRef}
@@ -1668,8 +1723,8 @@ function Reader({
               ) : (
                 <IconCloudOff className="h-3.5 w-3.5 shrink-0 text-subtle" />
               )}
-              <span className="truncate">
-                {store.syncing
+              <span className={offlineShareNotice ? undefined : 'truncate'}>
+                {offlineShareNotice ?? (store.syncing
                   ? 'Syncing changes...'
                   : store.isOffline
                     ? store.pendingSyncCount > 0
@@ -1677,7 +1732,7 @@ function Reader({
                       : store.syncMeta && store.syncMeta.articleCount > 0
                         ? `Offline · ${store.syncMeta.articleCount} stories ready`
                         : 'Offline · Reading cached stories'
-                    : `${store.pendingSyncCount} ${store.pendingSyncCount === 1 ? 'change' : 'changes'} waiting to sync`}
+                    : `${store.pendingSyncCount} ${store.pendingSyncCount === 1 ? 'change' : 'changes'} waiting to sync`)}
               </span>
             </span>
             {!store.isOffline && !store.syncing && store.pendingSyncCount > 0 ? (

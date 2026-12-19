@@ -1332,10 +1332,11 @@ describe('SettingsModal Capture tab', () => {
 
     const bookmarklet = screen.getByTestId('bookmarklet-snippet')
     expect(bookmarklet).toHaveTextContent(
-      `javascript:void(window.open('${origin}/?share=1&url='`,
+      `javascript:void(window.open('${origin}/#share=1&url='`,
     )
     expect(bookmarklet).toHaveTextContent('encodeURIComponent(location.href)')
     expect(bookmarklet).toHaveTextContent('encodeURIComponent(document.title)')
+    expect(bookmarklet).toHaveTextContent("'_blank','noreferrer,noopener,")
     expect(
       screen.getByText(
         'Save the current page with your existing browser session. Copy and save as a browser bookmark.',
@@ -1474,6 +1475,30 @@ describe('SettingsModal Account tab', () => {
     expect(
       within(session).getByRole('button', { name: 'Sign out everywhere' }),
     ).toBeInTheDocument()
+  })
+
+  it('hides passkeys and password change for OIDC-only accounts and names the provider', async () => {
+    const user = userEvent.setup()
+    const auth: AuthStatus = {
+      auth_enabled: true,
+      authenticated: true,
+      username: 'jesse',
+      auth_method: 'oidc',
+      oidc_enabled: true,
+      oidc_only: true,
+      oidc_provider_name: 'Kanidm',
+    }
+    renderAccountModal({ auth })
+    await user.click(screen.getByRole('tab', { name: 'Account' }))
+    const session = await screen.findByRole('region', { name: 'Session' })
+
+    expect(within(session).getByText('Signed in with Kanidm')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Passkeys' })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('region', { name: 'Change password' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText('Passkeys')).not.toBeInTheDocument()
+    expect(screen.queryByText('Change password')).not.toBeInTheDocument()
   })
 
   it('describes passkey sign-in and omits sign out everywhere without a username', async () => {
