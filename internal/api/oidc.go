@@ -73,6 +73,10 @@ type oidcState struct {
 	Nonce     string `json:"n"`
 	Verifier  string `json:"v"`
 	ExpiresAt int64  `json:"exp"`
+	// Retry marks a login that the callback started itself, after the
+	// provider bounced a recoverable error. It caps the automatic retry
+	// at one so a persistently failing provider renders the failure page.
+	Retry bool `json:"r,omitempty"`
 }
 
 func (o *OIDCLogin) context(ctx context.Context) context.Context {
@@ -130,6 +134,7 @@ func (o *OIDCLogin) LoginHandler() http.HandlerFunc {
 			Nonce:     randomToken(),
 			Verifier:  oauth2.GenerateVerifier(),
 			ExpiresAt: time.Now().Add(oidcStateMaxAge).Unix(),
+			Retry:     r.URL.Query().Get("oidc_retry") == "1",
 		}
 		payload, _ := json.Marshal(state)
 		encoded := base64.RawURLEncoding.EncodeToString(payload)
@@ -162,6 +167,14 @@ func (o *OIDCLogin) CallbackHandler() http.HandlerFunc {
 		query := r.URL.Query()
 		if providerErr := query.Get("error"); providerErr != "" {
 			slog.Warn("oidc provider error", "error", providerErr, "description", query.Get("error_description"))
+			if !state.Retry && recoverableOIDCError(providerErr, query.Get("error_description")) {
+				// The provider bounced a stale or duplicated broker callback
+				// but kept the browser's SSO session (Keycloak's documented
+				// ALREADY_LOGGED_IN recovery is for the client to restart
+				// authentication). One silent restart lands signed in.
+				http.Redirect(w, r, "/api/auth/oidc/login?oidc_retry=1", http.StatusFound)
+				return
+			}
 			oidcFail(w, http.StatusUnauthorized, "The identity provider refused the sign-in: "+providerErr)
 			return
 		}
@@ -323,6 +336,23 @@ func randomToken() string {
 	raw := make([]byte, 32)
 	_, _ = rand.Read(raw)
 	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// recoverableOIDCError reports provider errors worth one silent login
+// restart. Keycloak bounces a duplicated or stale identity-broker callback
+// as already_logged_in (or temporarily_unavailable with
+// authentication_expired) while the browser's SSO session is in fact
+// fine; the documented recovery is for the client to retry
+// authentication, which then completes from the session. Any other
+// provider error renders the failure page as before.
+func recoverableOIDCError(err, description string) bool {
+	switch err {
+	case "already_logged_in":
+		return true
+	case "temporarily_unavailable":
+		return description == "authentication_expired"
+	}
+	return false
 }
 
 // oidcFail renders a minimal page for a browser that arrived by redirect and

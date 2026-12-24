@@ -483,3 +483,77 @@ func TestOIDCEmailClaimRequiresVerifiedEmail(t *testing.T) {
 		})
 	}
 }
+
+// callbackError hits the callback with a provider error instead of a code.
+func (s *oidcTestServer) callbackError(t *testing.T, errCode, description, state string) *http.Response {
+	t.Helper()
+	return s.get(t, "/api/auth/oidc/callback?"+url.Values{
+		"error":             {errCode},
+		"error_description": {description},
+		"state":             {state},
+	}.Encode())
+}
+
+func TestOIDCCallbackRetriesRecoverableProviderError(t *testing.T) {
+	srv := newOIDCTestServer(t, false)
+
+	// Keycloak's ALREADY_LOGGED_IN bounce: the browser's session is fine,
+	// the callback is stale. The handler restarts the flow once instead of
+	// rendering a dead failure page.
+	_, state := srv.startLogin(t)
+	resp := srv.callbackError(t, "already_logged_in", "", state)
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/api/auth/oidc/login?oidc_retry=1" {
+		t.Fatalf("callback error = %d -> %q, want 302 -> login retry", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if status := srv.status(t); status.Authenticated {
+		t.Fatal("bounce should not have signed in")
+	}
+
+	// The restarted flow completes from the same browser as a normal login.
+	code, retryState := srv.startLogin(t)
+	if code == "" || retryState == "" {
+		t.Fatalf("retry login returned code=%q state=%q", code, retryState)
+	}
+	if resp := srv.callback(t, code, retryState); resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/" {
+		t.Fatalf("retry callback = %d -> %q, want 302 -> /", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if status := srv.status(t); !status.Authenticated {
+		t.Fatalf("not signed in after retry: %+v", status)
+	}
+}
+
+func TestOIDCCallbackRetryCapsAtOne(t *testing.T) {
+	srv := newOIDCTestServer(t, false)
+
+	// A login that the callback itself started must not loop: the second
+	// recoverable error renders the failure page.
+	resp := srv.get(t, "/api/auth/oidc/login?oidc_retry=1")
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("retry login status = %d, want 302", resp.StatusCode)
+	}
+	location := resp.Header.Get("Location")
+	code, state := srv.issuer.authorize(location)
+	if code == "" || state == "" {
+		t.Fatalf("authorize returned code=%q state=%q", code, state)
+	}
+	if resp := srv.callbackError(t, "already_logged_in", "", state); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("second recoverable error = %d, want 401 failure page", resp.StatusCode)
+	}
+}
+
+func TestOIDCCallbackDoesNotRetryUnrecoverableProviderError(t *testing.T) {
+	srv := newOIDCTestServer(t, false)
+
+	_, state := srv.startLogin(t)
+	if resp := srv.callbackError(t, "access_denied", "", state); resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("access_denied = %d, want 401 failure page", resp.StatusCode)
+	}
+
+	// Unrelated temporarily_unavailable errors are not retried either. The
+	// state cookie is single use, so start a fresh login for this one.
+	_, state = srv.startLogin(t)
+	resp := srv.callbackError(t, "temporarily_unavailable", "server_error", state)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unrelated temporarily_unavailable = %d, want 401 failure page", resp.StatusCode)
+	}
+}
